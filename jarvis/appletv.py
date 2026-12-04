@@ -1083,6 +1083,8 @@ class Desktop:
         cursor = wintypes.POINT()
         user32.GetCursorPos(ctypes.byref(cursor))
         try:
+            from . import inputwatch
+            inputwatch.own("click", x, y)
             user32.SetCursorPos(x, y)
             time.sleep(0.05)
             user32.mouse_event(0x0002, 0, 0, 0, 0)

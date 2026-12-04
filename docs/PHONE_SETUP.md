@@ -78,8 +78,12 @@ speaker = "<Speaker device id>"
 
 What you can say: "open popcorn" / "close popcorn", "turn on (off) the projector and
 speaker", "projector on" / "projector off", "turn on (off) the speaker", "open jukebox".
-Works from Telegram too. Sinric Pro only confirms it got the request; your IR app has to check
-the speaker itself and retry.
+Works from Telegram too. Sinric Pro only confirms it got the request. If the speaker is a
+Bluetooth output of this PC, set `speaker_device` (part of its Windows name) and keep
+`speaker_check = true`: Jarvis then watches Windows' output list and, for a power code that
+toggles, presses again (up to `speaker_retoggles`, 2) only when Windows knows the speaker and
+saw it stay off for the whole wait, never sooner than `speaker_boot_s` after the last press.
+A speaker on a cable (line-in, HDMI) has no such signal: set `speaker_check = false`.
 
 ## 3. Everything (find files by name)
 

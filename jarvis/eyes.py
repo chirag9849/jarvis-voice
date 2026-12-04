@@ -213,6 +213,8 @@ def png_bytes(img: np.ndarray) -> bytes:
 # ---- acting -------------------------------------------------------------------------------
 
 def _click(x: int, y: int, double: bool = False) -> None:
+    from . import inputwatch
+    inputwatch.own("click", x, y)             # so the input watch knows it isn't his
     user32.SetCursorPos(x, y)
     time.sleep(0.05)
     for _ in range(2 if double else 1):
@@ -230,6 +232,8 @@ def _scroll(direction: str, amount: int) -> None:
 
 
 def _key(vk: int, times: int) -> None:
+    from . import inputwatch
+    inputwatch.own("key")
     for _ in range(times):
         user32.keybd_event(vk, 0, 0, 0)
         user32.keybd_event(vk, 0, 2, 0)

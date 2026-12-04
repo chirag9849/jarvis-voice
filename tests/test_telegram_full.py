@@ -337,6 +337,151 @@ class PowerTest(HooksBase):
         self.assertIn("can't turn off the computer", got[1]["text"])
 
 
+class VoiceNoteOkTest(HooksBase):
+    """A Telegram voice note (heard=True) is heard, not typed: its "allowed, allowed" is
+    never the OK for the PC's power, a delete or a waiting question (rule 81; safety
+    apply 2026-12-04). The note may still ask; the typed OK then runs it."""
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(apphooks, "_power_cmd", return_value=True)
+        self.cmd = p.start()
+        self.addCleanup(p.stop)
+
+    def test_ok_in_the_note_asks_instead_of_powering(self):
+        for text, what in (("restart my pc, allowed allowed", "Restart"),
+                           ("allowed allowed restart my pc", "Restart"),
+                           ("Allowed, allowed. Shut down the computer.", "Shut down"),
+                           ("allowed allowed restart my pc allowed allowed", "Restart")):
+            self.cmd.reset_mock()
+            h, app, seen = self.hooks()
+            out = h.run_command(text, "telegram", heard=True)
+            self.cmd.assert_not_called()
+            self.assertTrue(out.startswith(apphooks.VOICE_OK), out)
+            self.assertIn(f"{what} the PC? Reply", out)
+            self.assertEqual(h._pending_delete["kind"], "power")
+            self.assertEqual(seen, [])
+
+    def test_typed_ok_after_a_voice_request_runs_it(self):
+        h, app, seen = self.hooks()
+        h.run_command("restart my pc, allowed allowed", "telegram", heard=True)
+        h._clock.t += 30
+        self.assertIn("Restarting the PC", h.run_command("allowed, allowed", "telegram"))
+        self.cmd.assert_called_once_with("restart")
+
+    def test_typed_ok_still_works_as_before(self):
+        h, app, seen = self.hooks()
+        self.assertIn("Restarting the PC",
+                      h.run_command("restart my pc, allowed allowed", "telegram"))
+        self.cmd.assert_called_once_with("restart")
+
+    def test_spoken_ok_to_a_waiting_power_question_doesnt_count(self):
+        h, app, seen = self.hooks()
+        h.run_command("shut down the computer", "telegram")
+        h._clock.t += 10
+        for said in ("allowed, allowed", "Allowed. Allowed."):
+            self.assertEqual(h.run_command(said, "telegram", heard=True), apphooks.VOICE_OK)
+        self.cmd.assert_not_called()
+        self.assertEqual(h._pending_delete["kind"], "power")
+        # The question still waits for his typed OK.
+        self.assertIn("Shutting down", h.run_command("allowed allowed", "telegram"))
+        self.cmd.assert_called_once_with("shutdown")
+
+    def test_spoken_ok_with_words_while_a_question_waits_runs_nothing(self):
+        h, app, seen = self.hooks()
+        h.run_command("shut down the computer", "telegram")
+        out = h.run_command("yes do it, allowed allowed", "telegram", heard=True)
+        self.assertTrue(out.startswith(apphooks.VOICE_OK), out)
+        self.cmd.assert_not_called()
+        self.assertEqual(seen, [])
+        app._decide_words.assert_not_called()
+        self.assertEqual(h._pending_delete["kind"], "power")
+
+    def test_ok_in_the_note_asks_before_a_delete(self):
+        h, app, seen = self.hooks(REFUSED)
+        out = h.run_command("delete the old screenshots folder, allowed allowed",
+                            "telegram", heard=True)
+        self.assertTrue(out.startswith(apphooks.VOICE_OK), out)
+        self.assertIn("Delete the old screenshots folder? Reply", out)
+        self.assertTrue(all(not s["delete"] for s in seen))
+        self.assertFalse(app.tools.delete_allowed)
+        self.assertIsNotNone(h._pending_delete)
+
+    def test_spoken_ok_to_a_waiting_delete_doesnt_count(self):
+        h, app, seen = self.hooks(REFUSED)
+        h.run_command("delete the old screenshots folder", "telegram")
+        n = len(seen)
+        self.assertEqual(h.run_command("allowed allowed", "telegram", heard=True),
+                         apphooks.VOICE_OK)
+        self.assertEqual(len(seen), n)
+        self.assertIsNotNone(h._pending_delete)
+        # His typed OK still answers it.
+        self.assertEqual(h.run_command("allowed allowed", "telegram"), "Done.")
+        self.assertTrue(seen[-1]["delete"])
+
+    def test_other_voice_notes_run_as_before(self):
+        h, app, seen = self.hooks(("media", {"action": "pause"}), result="Paused.")
+        self.assertEqual(h.run_command("pause the music", "telegram", heard=True), "Paused.")
+        self.assertTrue(seen[0]["pre_allowed"])          # full access: easier tier, as typed
+        self.assertIn("Cancelled", h.run_command("cancel shutdown", "telegram", heard=True))
+        self.cmd.assert_called_once_with("cancel")
+        # A voice note asking for power with no OK asks, as typed words do.
+        self.assertTrue(h.run_command("restart my pc", "telegram", heard=True)
+                        .startswith("Restart the PC? Reply"))
+        h, app, seen = self.hooks(("app", {"name": "spotify"}), result="Opened.")
+        # An OK said with an ordinary command changes nothing for it.
+        self.assertEqual(h.run_command("open spotify allowed allowed", "telegram",
+                                       heard=True), "Opened.")
+        self.assertEqual(len(seen), 1)
+
+    def test_limited_mode_refuses_the_spoken_ok_too(self):
+        # `[telegram_link] full_access = false`: any "allowed, allowed" is refused.
+        with mock.patch.object(apphooks.AppHooks, "_full_access", staticmethod(lambda: False)):
+            h, app, seen = self.hooks(result="Paused.")
+            self.assertEqual(h.run_command("restart my pc allowed allowed", "telegram",
+                                           heard=True), apphooks.PHONE_TIER)
+        self.assertEqual(seen, [])
+        self.cmd.assert_not_called()
+
+    def test_without_spoken_ok(self):
+        w = apphooks.AppHooks._without_spoken_ok
+        self.assertEqual(w("restart my pc, allowed allowed"), ("restart my pc", True))
+        self.assertEqual(w("allowed allowed"), ("", True))
+        self.assertEqual(w("pause the music"), ("pause the music", False))
+        words, said = w("allowed allowed restart my pc allowed allowed")
+        self.assertTrue(said)
+        self.assertIsNone(agent.allowed_ahead(words))
+        self.assertFalse(agent.confirms(words))
+
+
+class LimitedModeLogTest(HooksBase):
+    """`[telegram_link] full_access = false`: the words are logged only when they can't
+    hold a password (the full-access path already did this)."""
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(apphooks.AppHooks, "_full_access", staticmethod(lambda: False))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def logged(self, h, text):
+        with self.assertLogs("jarvis", logging.INFO) as cm:
+            h.run_command(text, "telegram")
+        return "\n".join(cm.output)
+
+    def test_a_password_never_reaches_the_log(self):
+        h, app, seen = self.hooks(decided=("type_text", {"text": "Hunter2!x"}))
+        out = self.logged(h, "type my password Hunter2!x in the box")
+        self.assertNotIn("Hunter2!x", out)
+        self.assertIn("words not logged", out)
+        h, app, seen = self.hooks(decided=("answer", {"text": "No."}))
+        out = self.logged(h, "my wifi password is Tr0ub4dor&3")
+        self.assertNotIn("Tr0ub4dor", out)
+
+    def test_ordinary_words_are_still_logged(self):
+        h, app, seen = self.hooks(result="Paused.")
+        self.assertIn("'pause the music' -> media", self.logged(h, "pause the music"))
+        self.assertFalse(app._busy.locked())
+
+
 # ---- telegram_link: the filter and the switch -------------------------------------------------
 
 class LinkTest(unittest.TestCase):
@@ -858,6 +1003,21 @@ class TyperTelegramTest(unittest.TestCase):
         self.assertNotIn("Hunter2!", "\n".join(cm.output))
         self.assertEqual(redact.mask("Hunter2!"), redact.DOTS)
 
+    def test_letters_only_password_is_typed_into_a_password_box_only(self):
+        # Design note: "type my password X" with X all letters, exactly as typed.
+        w = self.on(pw_box())
+        typer._tools.heard = "type my password SunShine"
+        with self.assertLogs("jarvis", level="INFO") as cm:
+            out = self.run_plan("my password SunShine")
+        self.assertEqual(out, typer.TYPED_SECRET)
+        self.assertEqual(w.typed, ["SunShine"])
+        self.assertNotIn("SunShine", "\n".join(cm.output))
+        self.assertEqual(redact.mask("SunShine"), redact.DOTS)
+        w = self.on(box("Search"))
+        typer._tools.heard = "type my password SunShine"
+        self.assertEqual(self.run_plan("my password SunShine"), typer.NOT_PW_BOX)
+        self.assertEqual(w.typed, [])
+
     def test_my_password_is_x_types_x_only_into_a_password_box(self):
         w = self.on(pw_box())
         self.assertEqual(self.run_plan("my password is Hunter2!"), typer.TYPED_SECRET)
@@ -1346,3 +1506,217 @@ class LoosenedMoneyTest(unittest.TestCase):
                      "pay my electricity bill", "open my bank", "log into hdfcbank.com",
                      "play song and pay rohan 500", "play lofi and send 500 to mom on gpay"):
             self.assertTrue(money_words(text), text)
+
+
+# ---- safety defaults, 2026-12-04 (orchestrator's choice; the owner was told) ----------------
+
+class SafetyDefaultsTest(HooksBase):
+    def test_all_letter_password_in_other_shapes_is_refused_with_the_one_form(self):
+        for text in ("type my password Sunshine in the box",
+                     "my password is sunshine, log into netflix",
+                     "type my password in the box", "type my password here",
+                     "type my password for Gmail", "type my password please"):
+            h, app, seen = self.hooks(("type_text", {"text": "sunshine"}))
+            out = h.run_command(text, "telegram")
+            self.assertEqual(out, apphooks.ASK_PW_FORM, text)
+            self.assertIn("type my password X", out)
+            self.assertNotIn("Send it as", out)
+            self.assertEqual(len(out.splitlines()), 1)
+            self.assertEqual(seen, [], text)
+        for text in ("type my password in", "type my password here", "type my password x"):
+            self.assertIsNone(apphooks.letters_password(text), text)
+
+    def test_letters_only_password_in_the_exact_form_is_accepted_and_masked(self):
+        for text, pw in (("type my password sunshine", "sunshine"),
+                         ("Type my password SunShine", "SunShine"),
+                         ("TYPE MY PASSWORD Bluesky", "Bluesky")):
+            redact.clear()
+            during = []
+
+            def result(name, args, said, pw=pw, during=during):
+                # While the command runs: the island's text and any log line show dots.
+                during.append(redact.mask("box: " + pw))
+                logging.getLogger("jarvis.typer").info("typing %r", pw)
+                return typer.TYPED_SECRET
+            h, app, seen = self.hooks(("type_text", {"text": "my password " + pw}),
+                                      result=result)
+            with self.assertLogs("jarvis", level="DEBUG") as cm:
+                out = h.run_command(text, "telegram")
+                logging.getLogger("jarvis.app").info("command %r", text)
+            self.assertEqual(out, typer.TYPED_SECRET, text)
+            self.assertEqual(len(seen), 1, text)
+            self.assertTrue(seen[0]["secrets"], text)
+            self.assertNotIn(pw, "\n".join(cm.output), text)      # held before any log
+            self.assertEqual(during, ["box: " + redact.DOTS], text)
+
+    def test_letters_only_password_from_a_voice_note_is_refused(self):
+        h, app, seen = self.hooks(("type_text", {"text": "my password sunshine"}))
+        self.assertEqual(h.run_command("type my password sunshine", "telegram", heard=True),
+                         apphooks.VOICE_PW)
+        self.assertEqual(seen, [])
+        self.assertFalse(redact.active())
+
+    def test_card_length_number_is_refused_with_its_reason(self):
+        for text in ("type 4111 1111 1111 1111", "type 4111-1111-1111-1111 in the box",
+                     "type 378282246310005 in the search box"):
+            h, app, seen = self.hooks(("type_text", {"text": "x"}))
+            out = h.run_command(text, "telegram")
+            self.assertEqual(out, apphooks.CARD_NO, text)
+            self.assertEqual(len(out.splitlines()), 1)
+            self.assertEqual(seen, [], text)
+        # Other money words keep the general line; a shorter number is typed.
+        h, app, seen = self.hooks()
+        self.assertEqual(h.run_command("pay the electricity bill", "telegram"),
+                         apphooks.PHONE_NEVER)
+        h, app, seen = self.hooks(("type_text", {"text": "1234 5678 9012"}), result="Typed.")
+        self.assertEqual(h.run_command("type 1234 5678 9012", "telegram"), "Typed.")
+        self.assertEqual(len(seen), 1)
+
+    def test_a_voice_note_never_types_a_password(self):
+        for text in ("type my password Hunter2! in the box",
+                     "log into netflix, password Hunter2!", "enter the otp 482913"):
+            h, app, seen = self.hooks(("type_text", {"text": "Hunter2!"}))
+            redact.clear()
+            self.assertEqual(h.run_command(text, "telegram", heard=True), apphooks.VOICE_PW)
+            self.assertEqual(seen, [], text)
+            app._decide_words.assert_not_called()
+            # Its password-like words are held before the reply is built (check finding
+            # M1): the "Heard:" line of the reply can never carry them.
+            self.assertTrue(redact.held("482913" if "otp" in text else "Hunter2!"), text)
+            self.assertNotIn("Hunter2", redact.mask(f"Heard: \"{text}\""), text)
+            self.assertNotIn("482913", redact.mask(f"Heard: \"{text}\""), text)
+        # A heard command with no password word still runs, but never with the password
+        # box allowed; a typed one keeps it (put back after both).
+        h, app, seen = self.hooks(("type_text", {"text": "hello"}), result="Typed.")
+        self.assertEqual(h.run_command("type hello in the box", "telegram", heard=True),
+                         "Typed.")
+        self.assertFalse(seen[0]["secrets"])
+        self.assertEqual(h.run_command("type hello in the box", "telegram"), "Typed.")
+        self.assertTrue(seen[1]["secrets"])
+        self.assertFalse(app.tools.secrets_allowed)
+        # The typed password still works.
+        h, app, seen = self.hooks(("type_text", {"text": "Hunter2!"}), result="Typed.")
+        self.assertEqual(h.run_command("type my password Hunter2! in the box", "telegram"),
+                         "Typed.")
+        self.assertTrue(seen[0]["secrets"])
+
+
+class JoinFixesTest(HooksBase):
+    """The independent check's findings M1 and M2 (join 2026-12-04). Made-up passwords."""
+
+    def test_m2_a_letters_only_password_is_held_for_its_own_run_only(self):
+        seen_in_run = []
+
+        def result(name, args, said):
+            seen_in_run.append((redact.held("spotify"), redact.in_run(),
+                                redact.mask("Typed spotify into the box")))
+            return "Typed spotify into the box"       # a reply that would show it
+        h, app, seen = self.hooks(("type_text", {"text": "my password spotify"}),
+                                  result=result)
+        with self.assertLogs("jarvis", level="DEBUG") as cm:
+            out = h.run_command("type my password spotify", "telegram")
+        self.assertEqual(seen_in_run, [(True, True, f"Typed {redact.DOTS} into the box")])
+        self.assertEqual(out, f"Typed {redact.DOTS} into the box")     # masked in the reply
+        self.assertNotIn("spotify", "\n".join(cm.output).lower())      # and in the log
+        # The run ended: the ordinary word works again, and nothing shows it as dots.
+        self.assertFalse(redact.in_run())
+        self.assertFalse(redact.held("open spotify"))
+        self.assertEqual(redact.mask("Playing Spotify Wrapped on netflix"),
+                         "Playing Spotify Wrapped on netflix")
+        self.assertNotIn("spotify", json.dumps(h.last_remote).lower())  # the tap buttons' note
+        h2, app2, seen2 = self.hooks(("open_app", {"app": "spotify"}), result="Opened Spotify.")
+        self.assertEqual(h2.run_command("open spotify", "telegram"), "Opened Spotify.")
+        self.assertEqual(len(seen2), 1)
+        # The same sentence again is held again, before anything logs it.
+        with self.assertLogs("jarvis", level="DEBUG") as cm:
+            h.run_command("type my password spotify", "telegram")
+        self.assertNotIn("spotify", "\n".join(cm.output).lower())
+
+    def test_m2_the_run_ends_even_when_the_command_fails(self):
+        def boom(name, args, said):
+            raise RuntimeError("typing failed")
+        h, app, seen = self.hooks(("type_text", {"text": "my password spotify"}), result=boom)
+        with self.assertRaises(RuntimeError):
+            h.run_command("type my password spotify", "telegram")
+        self.assertFalse(redact.in_run())
+        self.assertFalse(redact.held("open spotify"))
+
+    def test_m2_a_password_like_secret_stays_held_for_good(self):
+        h, app, seen = self.hooks(("type_text", {"text": "my password Hunter2!"}),
+                                  result="Typed your password.")
+        h.run_command("type my password Hunter2!", "telegram")
+        self.assertTrue(redact.held("the word Hunter2! again"))
+        self.assertEqual(redact.mask("Hunter2!"), redact.DOTS)
+        h.run_command("Type my password SunShine", "telegram")       # a capital inside
+        self.assertEqual(redact.mask("SunShine"), redact.DOTS)
+
+    def test_m2_a_password_too_short_to_mask_is_refused_in_one_line(self):
+        for text in ("type my password ab", "Type my password Zq", "type my password x"):
+            h, app, seen = self.hooks(("type_text", {"text": "my password ab"}))
+            with self.assertLogs("jarvis", level="DEBUG") as cm:
+                logging.getLogger("jarvis.hooks").debug("start")
+                out = h.run_command(text, "telegram")
+            self.assertEqual(out, apphooks.PW_SHORT, text)
+            self.assertEqual(len(out.splitlines()), 1)
+            self.assertIn(str(redact.MIN_LEN), out)
+            self.assertEqual(seen, [], text)
+            app._decide_words.assert_not_called()
+            self.assertNotIn(text.split()[-1], " ".join(cm.output).split(), text)
+            self.assertIsNone(apphooks.letters_password(text), text)
+        self.assertTrue(redact.too_short("ab"))
+        self.assertFalse(redact.too_short("abc"))
+
+    def test_m2_words_about_a_password_are_not_one(self):
+        for text in ("type my password Password", "type my password otp",
+                     "type my password login", "type my password submit"):
+            h, app, seen = self.hooks(("type_text", {"text": "x"}))
+            self.assertEqual(h.run_command(text, "telegram"), apphooks.ASK_PW_FORM, text)
+            self.assertEqual(seen, [], text)
+            self.assertFalse(redact.active(), text)
+
+    def test_m2_wordlike(self):
+        for w in ("sunshine", "Spotify", "NETFLIX"):
+            self.assertTrue(redact.wordlike(w), w)
+        for w in ("Hunter2!", "SunShine", "tR0ub4dor", "two words", "482913", ""):
+            self.assertFalse(redact.wordlike(w), w)
+        # Outside a run a word is kept for good, as before (nothing would end the hold).
+        redact.hold("sunshine")
+        self.assertTrue(redact.held("sunshine"))
+        with redact.run():
+            redact.hold("moonlight")
+            with redact.run():                       # the reply builder's run around it
+                self.assertTrue(redact.held("moonlight"))
+            self.assertTrue(redact.held("moonlight"))
+        self.assertFalse(redact.held("moonlight"))
+        self.assertTrue(redact.held("sunshine"))
+
+    def test_m2_typer_never_types_a_secret_too_short_to_mask(self):
+        self.addCleanup(typer.disable)
+        w = MiniWorld(pw_box(), exe="someapp.exe", title="Sign in", url="")
+        t = SimpleNamespace(screen_allowed=True, secrets_allowed=True, heard=None)
+        typer.enable({"focus_wait_s": 0.0, "check_s": 0.0, "settle_s": 0.0},
+                     hooks=SimpleNamespace(cancelled=lambda: False), tools=t, world=w)
+        for words in ("ab", "my password ab", "my otp is 12"):
+            out = typer.plan("type_text", {"text": words}).run()
+            self.assertEqual(out, redact.TOO_SHORT_MSG, words)
+            self.assertIsInstance(out, typer.Restricted)
+        self.assertEqual(w.typed, [])
+
+    def test_m1_words_aimed_at_a_password_box_are_held_before_the_reply(self):
+        # A voice note with no password word, but the cursor is in a password box: the
+        # typer refuses the box, and the words are held so the "Heard:" line shows dots.
+        h, app, seen = self.hooks(("type_text", {"text": "Zebra9!x"}),
+                                  result=typer.Restricted(typer.SECRET_BOX))
+        with redact.run():
+            out = h.run_command("type Zebra9!x", "telegram", heard=True)
+            lead = tg.heard_lead("type Zebra9!x")
+        self.assertEqual(out, typer.SECRET_BOX)
+        self.assertFalse(seen[0]["secrets"])
+        self.assertNotIn("Zebra9", lead)
+        self.assertIn(redact.DOTS, lead)
+        # An ordinary typed word aimed at an ordinary box is shown back as before.
+        h, app, seen = self.hooks(("type_text", {"text": "hello"}), result="Typed \"hello\".")
+        with redact.run():
+            out = h.run_command("type hello", "telegram", heard=True)
+            lead = tg.heard_lead("type hello")
+        self.assertEqual((out, lead), ("Typed \"hello\".", "Heard: \"type hello\"\n"))

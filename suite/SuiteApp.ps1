@@ -24,8 +24,11 @@ if (-not $Python) {
 }
 
 function Run-Suite {
-    # One quick command; returns its output as text.
-    $text = & $Python -u -E -s -m suite --root $Root @args 2>&1 | Out-String
+    # One quick command; returns its standard output as text. No 2>&1: under "Stop", Windows PowerShell 5.1 turns a
+    # native program's first stderr line (a Python warning) into an error when stderr is redirected, so stderr goes
+    # nowhere here and the preference is relaxed in this function only (check 2026-12-04).
+    $ErrorActionPreference = "Continue"
+    $text = & $Python -u -E -s -m suite --root $Root @args | Out-String
     return $text
 }
 
@@ -135,8 +138,10 @@ function Refresh-All($quick = $false) {
         }
         if ($s.message) { $banner.Text = $s.message; $banner.Visibility = "Visible" } else { $banner.Visibility = "Collapsed" }
         # buttons for the agents only when this install has them (a Jarvis-only pack has none)
-        if ($s.can_add_agent) { $addBtn.Visibility = "Visible" } else { $addBtn.Visibility = "Collapsed" }
-        if ($s.can_make_site) { $siteBtn.Visibility = "Visible" } else { $siteBtn.Visibility = "Collapsed" }
+        if ($s.can_add_agent -and -not $s.trial) { $addBtn.Visibility = "Visible" } else { $addBtn.Visibility = "Collapsed" }
+        if ($s.can_make_site -and -not $s.trial) { $siteBtn.Visibility = "Visible" } else { $siteBtn.Visibility = "Collapsed" }
+        # a trial: no Update, no website, no new agent (each also refuses in "python -m suite"; check 2026-12-04)
+        if ($s.trial) { $updateBtn.Visibility = "Collapsed" }
         if (@($s.parts).Count -eq 0 -and -not $s.message) {
             $message.Text = "Nothing is installed yet. Run Install-Suite.cmd in the suite folder of your download."
         }
@@ -181,7 +186,7 @@ function Refresh-All($quick = $false) {
                 $btn.Tag = $row.id
             }
         }
-        if (-not $quick) {
+        if (-not $quick -and -not $s.trial) {
             $u = Run-Json update --status --json
             # open mode with no app that names its repository: no Update button, just how to update by hand
             if ($u -and $u.mode -eq "open" -and -not $u.can_update) { $updateBtn.Visibility = "Collapsed" }
@@ -202,7 +207,7 @@ function Refresh-All($quick = $false) {
     }
 }
 
-$updateBtn.Add_Click({ Run-InConsole "update" })
+$updateBtn.Add_Click({ Run-InConsole "update" })        # in a trial these are hidden, and the commands refuse anyway
 $siteBtn.Add_Click({ Run-InConsole "site" })
 $window.FindName("RefreshBtn").Add_Click({ Refresh-All })
 $addBtn.Add_Click({
@@ -210,7 +215,7 @@ $addBtn.Add_Click({
     if (-not $id) { return }
     $title = [Microsoft.VisualBasic.Interaction]::InputBox("A title people will see (for example: Weather Watcher).", "Add an agent", "")
     if (-not $title) { return }
-    $out = & $Python -u -E -s -m suite --root $Root add-agent $id $title 2>&1 | Out-String
+    $out = Run-Suite add-agent $id $title
     [System.Windows.MessageBox]::Show($out.Trim(), "Add an agent") | Out-Null
     Refresh-All
 })

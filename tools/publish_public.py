@@ -90,7 +90,12 @@ def find_gitleaks():
 
 
 def default_run(cmd, cwd=None, timeout=600):
-    """Run a command. Returns (returncode, combined output). Never uses a personal git identity."""
+    """Run a command. Returns (returncode, output). Never uses a personal git identity.
+
+    The output of a command that worked is its stdout only: that is what gets parsed (file lists, refs,
+    JSON), and what a program prints to stderr next to a good answer must never be read as part of it (git
+    on Windows with core.autocrlf prints "LF will be replaced by CRLF" there, 2026-12-04). A command that
+    failed gives stdout and stderr together, for the error message and the "not found" checks."""
     if cmd and cmd[0] == "gitleaks":
         exe = find_gitleaks()
         if not exe:
@@ -101,6 +106,8 @@ def default_run(cmd, cwd=None, timeout=600):
                            encoding="utf-8", errors="replace", timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as e:
         return 127, str(e)
+    if p.returncode == 0:
+        return 0, p.stdout or ""
     return p.returncode, (p.stdout or "") + (p.stderr or "")
 
 

@@ -10,11 +10,12 @@ import getpass
 import sys
 from pathlib import Path
 
-from . import addagent, friend, keys, site, status, updates
+from . import addagent, friend, guard, keys, site, status, updates
 from .context import make_ctx
 from .contract import ContractError, no_parts_hint
-from .layout import ModeError
+from .layout import Layout, ModeError, read_json
 from .plan import PlanError, apply_plan, build_plan
+from .state import State
 from .world import RealWorld, check_account
 
 STOPPED_FLAG = "stopped_by_check"       # install.json: the parts the hourly check switched off, started again once
@@ -38,8 +39,13 @@ def _parser() -> argparse.ArgumentParser:
     add("parts", flags=("--json",))
     s = add("plan", flags=("--json",))
     s.add_argument("--select", nargs="*", help="part ids (default: the ones that are on by default)")
-    s = add("apply", flags=("--force",))
+    s = add("apply", flags=("--force", "--trial", "--skip-setup"))
     s.add_argument("--select", nargs="*")
+    s = add("preflight", flags=("--trial",), kw={"help": "before the installer copies or changes anything: may this "
+                                                        "install go ahead in this folder on this PC?"})
+    s.add_argument("--select", nargs="*")
+    s.add_argument("--into", default="", help="the install folder, when --root is the unzipped pack (the installer "
+                   "asks before it copies anything)")
     add("status", flags=("--json", "--quick"))
     add("checks", flags=("--json",))
     s = add("fix")
@@ -62,6 +68,8 @@ def _parser() -> argparse.ArgumentParser:
     add("keys", flags=("--json",))
     s = add("set-key")
     s.add_argument("env")
+    s = add("note-shortcut", kw={"help": "record a shortcut the installer made, so remove deletes it"})
+    s.add_argument("path")
     return p
 
 
@@ -124,9 +132,21 @@ def _pick(ctx, wanted):
     return [p.id for p in ctx.parts if p.default_on]
 
 
+# Commands a trial refuses: they reach past the trial folder (a release copied over it, a website deployed, a new
+# agent with its own task) or use up a PIN (check 2026-12-04, M2).
+TRIAL_REFUSES = ("activate", "update", "site", "add-agent")
+TRIAL_REFUSAL = ("This is a trial install: Activate, Update, My agent website and Add an agent are switched off in a "
+                 "trial. Install the Suite normally (not as a trial) to use them.")
+
+
 def _run(args, ctx, world, io) -> int:
     cmd = args.cmd
     say = print
+    if ctx.trial and cmd in TRIAL_REFUSES and not (cmd == "update" and args.status):
+        say(TRIAL_REFUSAL)
+        return 1
+    if cmd == "preflight":
+        return _preflight(args, ctx, say)
     if cmd == "parts":
         rows = [{"id": p.id, "title": p.title, "about": p.about, "default_on": p.default_on, "needs": p.needs,
                  "platforms": p.platforms, "runs_here": p.runs_on(ctx.platform),
@@ -147,8 +167,16 @@ def _run(args, ctx, world, io) -> int:
 
     if cmd in ("plan", "apply"):
         plat = world.platform() if cmd == "apply" else ctx.platform
+        trial = ctx.trial
+        if cmd == "apply" and args.trial and not trial:
+            if ctx.state.read().get("selected"):
+                say("This folder already has a normal install, so it cannot become a trial. Use a new, empty folder "
+                    "for a trial.")
+                return 1
+            trial = True
+        skip = cmd == "apply" and args.skip_setup
         plan = build_plan(ctx.parts, ctx.layout, plat, _pick(ctx, args.select), friend=ctx.mode == "friend",
-                          user=world.account(), python_exe=world.python_exe())
+                          user=world.account(), python_exe=world.python_exe(), trial=trial, skip_setup=skip)
         if not ctx.parts and not getattr(args, "json", False):
             say(no_parts_hint(ctx.layout.root))
             return 1
@@ -163,7 +191,13 @@ def _run(args, ctx, world, io) -> int:
                 for n in plan.notes:
                     print(n)
             return 0
-        if ctx.mode == "friend" and ctx.access.status() != "ok":
+        if not trial:
+            why = guard.other_install(ctx, plan.selected)
+            if why:
+                say(why)
+                return 1
+        # a trial needs no PIN: it never starts anything, so it uses none up (check 2026-12-04, MINOR 9)
+        if ctx.mode == "friend" and not trial and ctx.access.status() != "ok":
             say(ctx.access.block_message() or "The Suite is not activated on this PC.")
             return 1
         for _, why in plan.skipped:
@@ -173,6 +207,10 @@ def _run(args, ctx, world, io) -> int:
             return 1
         for n in plan.notes:
             say(n)
+        if trial:
+            ctx.state.set_flag("trial", True)      # sticky: written first, so a cut-short trial stays a trial
+        if ctx.mode == "friend":
+            ctx.state.set_flag("mode", "friend")    # make_ctx refuses this folder if its PIN files go missing later
         results = apply_plan(world, plan, ctx.layout, ctx.parts, say, force=args.force)
         ctx.state.record_install(plat, plan.selected, world.python_exe(), world.now())
         status.drop_left_out(ctx, plan.selected, say)
@@ -212,7 +250,10 @@ def _run(args, ctx, world, io) -> int:
         return 0 if ok else 1
 
     if cmd == "activate":
-        return friend.interactive_activate(ctx.access, io.ask, say)
+        code = friend.interactive_activate(ctx.access, io.ask, say)
+        if code == 0 and ctx.mode == "friend":
+            ctx.state.set_flag("mode", "friend")
+        return code
 
     if cmd == "check":
         if ctx.mode != "friend":
@@ -282,16 +323,55 @@ def _run(args, ctx, world, io) -> int:
     if cmd == "set-key":
         value = io.stdin.readline().rstrip("\r\n")
         try:
-            keys.save_key(world, ctx.parts, args.env, value)
+            keys.save_key(world, ctx.parts, args.env, value, trial=ctx.trial)
         except keys.KeyProblem as err:
             say(str(err))
             return 1
         say(f"{args.env} is saved.")
         return 0
+
+    if cmd == "note-shortcut":
+        why = status.note_shortcut(ctx, args.path)
+        if why:
+            say(why)
+            return 1
+        return 0
     return 1
 
 
+def _preflight(args, ctx, say) -> int:
+    """The installer asks this before it copies anything into the folder (check 2026-12-04, M1 and MINOR 8). 0 = go
+    ahead; 1 = one plain line saying why not, and nothing was changed."""
+    state = State(Layout(args.into)) if args.into else ctx.state
+    recorded = state.read()
+    unreadable = state.path.exists() and not isinstance(read_json(state.path), dict)
+    if args.trial:
+        if unreadable or (recorded.get("selected") and recorded.get("trial") is not True):
+            say("This folder already has a normal install, so it cannot become a trial. Use a new, empty folder "
+                "for a trial.")
+            return 1
+        return 0
+    if unreadable or recorded.get("trial") is True:
+        say("This folder holds a trial install. Run Install-Suite-Trial.cmd again, or use a new, empty folder for a "
+            "normal install.")
+        return 1
+    try:
+        plan = build_plan(ctx.parts, ctx.layout, ctx.world.platform(), _pick(ctx, args.select))
+        ids = plan.selected
+    except PlanError:
+        ids = _pick(ctx, args.select)
+    why = guard.other_install(ctx, ids, state=state)
+    if why:
+        say(why)
+        return 1
+    return 0
+
+
 def _update(args, ctx, world, say) -> int:
+    if ctx.trial:          # only --status gets here in a trial: the window hides Update
+        print(status.as_json({"mode": ctx.mode, "trial": True, "version": "", "newer": "", "can_update": False,
+                              "how": ""}) if args.json else TRIAL_REFUSAL)
+        return 0
     if ctx.mode == "friend":
         if args.status:
             data = updates.friend_status(ctx.layout, ctx.access, ask=not args.offline)

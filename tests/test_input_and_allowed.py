@@ -178,6 +178,57 @@ class InputWatchTest(unittest.TestCase):
         self.assertTrue(w.event("key"))
         self.assertEqual(fired, ["click", "key"])
 
+    def armed_watch(self):
+        inputwatch._own.clear()
+        self.addCleanup(inputwatch._own.clear)
+        clock, fired = Clock(), []
+        w = inputwatch.InputWatch(lambda: True, fired.append, clock=clock)
+        w.tick()
+        clock.t += 2.0
+        return w, clock, fired
+
+    def test_a_click_right_after_jarvis_own_click_is_not_his(self):
+        # Audit 2026-12-04 17:34: "he clicked" 2.2 s after the eyes' own click.
+        w, clock, fired = self.armed_watch()
+        inputwatch.own("click", 136, 716, clock=clock)
+        clock.t += 0.3
+        self.assertFalse(w.event("click", (138, 714), device=0x1234))
+        self.assertEqual(fired, [])
+
+    def test_his_click_elsewhere_or_later_still_stops(self):
+        w, clock, fired = self.armed_watch()
+        inputwatch.own("click", 136, 716, clock=clock)
+        clock.t += 0.3
+        self.assertTrue(w.event("click", (900, 300), device=7))        # another spot
+        self.assertEqual(fired, ["click"])
+        w, clock, fired = self.armed_watch()
+        inputwatch.own("click", 136, 716, clock=clock)
+        clock.t += inputwatch.OWN_WINDOW_S + 0.1                        # too long after
+        self.assertTrue(w.event("click", (136, 716), device=7))
+        w, clock, fired = self.armed_watch()                            # nothing of ours
+        self.assertTrue(w.event("click", (136, 716), device=7))
+
+    def test_own_keys_and_any(self):
+        w, clock, fired = self.armed_watch()
+        inputwatch.own("key", clock=clock)
+        self.assertFalse(w.event("key"))
+        self.assertTrue(w.event("click", (5, 5)))       # a key of ours is no click cover
+        w, clock, fired = self.armed_watch()
+        inputwatch.own("any", clock=clock)              # SendInput in jarvis.agent
+        self.assertFalse(w.event("click", (5, 5)))
+
+    def test_the_eyes_click_registers_before_it_sends(self):
+        from jarvis import eyes
+        inputwatch._own.clear()
+        self.addCleanup(inputwatch._own.clear)
+        seen = []
+        fake = SimpleNamespace(
+            SetCursorPos=lambda x, y: seen.append(("pos", inputwatch.is_own("click", (x, y)))),
+            mouse_event=lambda *a: None)
+        with mock.patch.object(eyes, "user32", fake), mock.patch.object(eyes.time, "sleep"):
+            eyes._click(136, 716)
+        self.assertEqual(seen, [("pos", True)])
+
     def bare_app(self, state="idle", busy=False, taken=None):
         a = app_mod.Jarvis.__new__(app_mod.Jarvis)
         a._stopping, a.follow_up = False, None

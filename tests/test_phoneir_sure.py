@@ -150,6 +150,22 @@ class PresentTests(unittest.TestCase):
         self.assertFalse(pcaudio.speaker_present("Sound Slick",
                                                  names=lambda: ["Speakers (Realtek)"]))
 
+    def test_only_an_active_endpoint_counts_as_on(self):
+        # Audit 2026-12-04: Windows lists his paired speaker while it is off.
+        for state, on in (("Active", True), ("Unplugged", False), ("NotPresent", False),
+                          ("Disabled", False), ("Unknown", False)):
+            got = pcaudio.speaker_present(
+                "Sound Slick", states=lambda st=state: [("Speakers (Realtek)", "Active"),
+                                                       (NAME, st)])
+            self.assertIs(got, on, state)
+
+    def test_the_report_names_the_device_and_its_state(self):
+        self.assertEqual(pcaudio.speaker_report("Sound Slick",
+                                                states=lambda: [(NAME, "Unplugged")]),
+                         f"{NAME} (Unplugged)")
+        self.assertEqual(pcaudio.speaker_report("Sound Slick", states=lambda: []),
+                         "no device matches")
+
     def test_cant_tell(self):
         def broken():
             raise OSError("COM")
@@ -337,15 +353,28 @@ class StopWord(Base):
 
 class BlindFeedback(Base):
     """The speaker turns on but never shows in the list (the PC's Bluetooth is off, or
-    it joined the phone instead). The toggle goes once: "could not confirm"."""
+    it joined the phone instead). Windows can't tell this from "the press was missed".
+    With retoggles 0 the toggle goes once ("could not confirm"); with the default 2 the
+    two extra presses cancel out, so it ends ON, and the box says it may be linked
+    elsewhere (residual risk, written in the 4 Dec wave3 report)."""
 
-    def test_toggle_sent_once(self):
+    def test_toggle_sent_once_with_retoggles_off(self):
+        phoneir.enable({"speaker_check": True, "speaker_retoggles": 0})
         self.speaker.hits = [True, True, True]
         self.speaker.connect_s = 10_000.0
         out = self.run_plan("speaker")
         self.assertTrue(out.endswith("Could not confirm the speaker came on."), out)
         self.assertEqual(len(self.speaker_posts()), 1)
         self.assertTrue(self.speaker.on)
+
+    def test_default_even_presses_end_where_they_began(self):
+        self.speaker.hits = [True, True, True]
+        self.speaker.connect_s = 10_000.0
+        out = self.run_plan("speaker")
+        self.assertEqual(len(self.speaker_posts()), 3)
+        self.assertTrue(self.speaker.on)
+        self.assertIn("after 3 presses", out)
+        self.assertIn("linked to another device", out)
 
 
 class CheckFixes(Base):
@@ -362,6 +391,8 @@ class CheckFixes(Base):
         self.assertGreater(phoneir.DEFAULTS["speaker_wait_s"], 15.0)
 
     def test_timeout_with_a_toggle_says_could_not_confirm(self):
+        # retoggles 0 = the 4 Dec behaviour, kept as a setting.
+        phoneir.enable({"speaker_check": True, "speaker_retoggles": 0})
         self.speaker.hits = [False, True]
         out = self.run_plan("popcorn")
         self.assertTrue(out.endswith("Could not confirm the speaker came on."), out)
@@ -379,6 +410,172 @@ class CheckFixes(Base):
         self.assertIn("can't find a sound device", out)
         self.assertEqual(self.speaker_posts(), [])
         self.assertIn(("POST", f"/devices/{PROJ}/action"), self.api.calls)
+
+
+class ToggleRepress(Base):
+    """Audit M2 (4 Dec): his "up to 2 more times" for the TOGGLE code, only when a press
+    cannot switch a working speaker off."""
+
+    def proj_posts(self):
+        return [c for c in self.api.calls if c == ("POST", f"/devices/{PROJ}/action")]
+
+    def test_defaults(self):
+        self.assertEqual(phoneir.DEFAULTS["speaker_retoggles"], 2)
+        self.assertEqual(phoneir.DEFAULTS["speaker_code"], "toggle")
+        self.assertGreaterEqual(phoneir.DEFAULTS["speaker_boot_s"], 10.0)
+
+    def test_popcorn_missed_first_press_comes_on_with_the_second(self):
+        self.speaker.hits = [False, True]
+        out = self.run_plan("popcorn")
+        self.assertEqual(out, "Told your phone to turn the projector on. Speaker is on.")
+        self.assertEqual(len(self.speaker_posts()), 2)
+        self.assertEqual(len(self.proj_posts()), 1)          # projector never again
+        self.assertTrue(self.speaker.on)
+        self.assertTrue(any("Sending again (2 of 3)" in t for t in self.world.said))
+
+    def test_jukebox_two_misses_then_on(self):
+        self.speaker.hits = [False, False, True]
+        out = self.run_plan("speaker")
+        self.assertTrue(out.endswith("Speaker is on."), out)
+        self.assertEqual(len(self.speaker_posts()), 3)
+
+    def test_never_more_than_two_extra_presses(self):
+        self.speaker.hits = [False] * 10
+        out = self.run_plan("popcorn")
+        self.assertEqual(len(self.speaker_posts()), 3)
+        self.assertEqual(len(self.proj_posts()), 1)
+        self.assertIn("after 3 presses", out)
+        self.assertFalse(self.speaker.on)
+
+    def test_retoggles_setting(self):
+        phoneir.enable({"speaker_check": True, "speaker_retoggles": 1})
+        self.speaker.hits = [False] * 10
+        out = self.run_plan("speaker")
+        self.assertEqual(len(self.speaker_posts()), 2)
+        self.assertIn("after 2 presses", out)
+
+    def test_presses_are_spaced_by_the_boot_time(self):
+        # A short wait must not bring the second toggle sooner than the boot time.
+        phoneir.enable({"speaker_check": True, "speaker_wait_s": 3.0,
+                        "speaker_boot_s": 15.0})
+        times = []
+        orig = self.api.__call__
+
+        def api(method, path, key, body, timeout):
+            if method == "POST" and path == f"/devices/{SPK}/action":
+                times.append(self.clock.t)
+            return orig(method, path, key, body, timeout)
+        with mock.patch.object(phoneir, "_request", side_effect=api):
+            self.speaker.hits = [False] * 10
+            self.run_plan("speaker")
+        self.assertEqual(len(times), 3)
+        for a, b in zip(times, times[1:]):
+            self.assertGreaterEqual(b - a, 15.0)
+
+    def test_popcorn_first_gap_counts_the_phone_hold(self):
+        # In popcorn the phone fires the speaker ~4.5 s after Jarvis sends it: the second
+        # press comes at least hold + boot after the first.
+        phoneir.enable({"speaker_check": True, "speaker_wait_s": 3.0,
+                        "speaker_boot_s": 15.0})
+        times = []
+        orig = self.api.__call__
+
+        def api(method, path, key, body, timeout):
+            if method == "POST" and path == f"/devices/{SPK}/action":
+                times.append(self.clock.t)
+            return orig(method, path, key, body, timeout)
+        with mock.patch.object(phoneir, "_request", side_effect=api):
+            self.speaker.hits = [False, True]
+            self.speaker.fire_delay_s = 4.5
+            self.run_plan("popcorn")
+        self.assertEqual(len(times), 2)
+        self.assertGreaterEqual(times[1] - times[0], 4.5 + 15.0)
+
+    def test_slow_speaker_inside_boot_time_never_toggled_off(self):
+        # It came on with the first press but Bluetooth shows it only after 17 s; a wait
+        # of 5 s alone would have pressed again at 5 s and turned it OFF.
+        phoneir.enable({"speaker_check": True, "speaker_wait_s": 5.0,
+                        "speaker_boot_s": 18.0})
+        self.speaker.connect_s = 17.0
+        out = self.run_plan("speaker")
+        self.assertTrue(out.endswith("Speaker is on."), out)
+        self.assertEqual(len(self.speaker_posts()), 1)
+        self.assertTrue(self.speaker.on)
+
+    def test_unknown_to_windows_mid_check_never_repressed(self):
+        # Windows knew it at the start (so the first press went), then can't say: no
+        # second toggle, and the box says why.
+        self.speaker.hits = [False, True]
+        calls = {"n": 0}
+
+        def known(name):
+            calls["n"] += 1
+            return True if calls["n"] == 1 else None
+        self.world.known = known
+        out = self.run_plan("speaker")
+        self.assertEqual(len(self.speaker_posts()), 1)
+        self.assertIn("didn't press its power again", out)
+
+    def test_known_check_error_never_repressed(self):
+        self.speaker.hits = [False, True]
+        calls = {"n": 0}
+
+        def known(name):
+            calls["n"] += 1
+            if calls["n"] > 1:
+                raise OSError("COM")
+            return True
+        self.world.known = known
+        out = self.run_plan("popcorn")
+        self.assertEqual(len(self.speaker_posts()), 1)
+        self.assertIn("didn't press its power again", out)
+
+    def test_a_cant_tell_look_mid_wait_stops_the_presses(self):
+        # One unreadable look during the wait = not "absent the whole wait": no resend.
+        self.speaker.hits = [False, True]
+        orig = self.world.sleep
+        state = {"done": False}
+
+        def sleep(s):
+            orig(s)
+            if not state["done"] and self.clock.t > 1010:
+                state["done"] = True
+                self.world.busy = "Zoom"
+        self.world.sleep = sleep
+        out = self.run_plan("speaker")
+        self.assertEqual(out, "Told your phone to turn the speaker on.")
+        self.assertEqual(len(self.speaker_posts()), 1)
+
+    def test_terminate_during_the_second_wait(self):
+        self.speaker.hits = [False, False, True]
+        self.world.stop_at = 1000.0 + 30.0
+        out = self.run_plan("speaker")
+        self.assertTrue(out.endswith("Stopped checking the speaker."), out)
+        self.assertEqual(len(self.speaker_posts()), 2)
+
+    def test_off_still_listed_is_pressed_again(self):
+        self.speaker.on, self.speaker.listed_from = True, 0.0
+        self.speaker.hits = [False, True]
+        out = self.run_plan("speaker", "Off")
+        self.assertTrue(out.endswith("Speaker is off."), out)
+        self.assertEqual(len(self.speaker_posts()), 2)
+        self.assertFalse(self.speaker.on)
+
+    def test_off_slow_to_leave_the_list_not_toggled_back_on(self):
+        # It went off with the first press but Windows drops it only after 12 s.
+        self.speaker.on, self.speaker.listed_from = True, 0.0
+        self.speaker.drop_s = 12.0
+        out = self.run_plan("speaker", "Off")
+        self.assertTrue(out.endswith("Speaker is off."), out)
+        self.assertEqual(len(self.speaker_posts()), 1)
+        self.assertFalse(self.speaker.on)
+
+    def test_projector_alone_is_never_checked_or_repeated(self):
+        out = self.run_plan("projector")
+        self.assertEqual(out, "Told your phone to turn the projector on.")
+        self.assertEqual(len(self.proj_posts()), 1)
+        self.assertEqual(self.speaker_posts(), [])
+        self.assertEqual(self.world.said, [])
 
 
 class OffByDefault(unittest.TestCase):

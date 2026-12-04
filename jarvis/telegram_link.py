@@ -13,7 +13,8 @@ no webhook, nothing listening on this PC.
   first private chat that sends exactly that code is his (chat id in data/telegram.json).
   Every other chat is ignored with no reply. 5 wrong codes cancel the pairing.
 - His typed commands go to hooks.run_command(text, source="telegram"), which enforces
-  the phone rules (apphooks). Full access (`full_access`, default True, owner
+  the phone rules (apphooks). A voice note's words go the same way with heard=True: its
+  "allowed, allowed" never counts as his OK (rule 81: typed only). Full access (`full_access`, default True, owner
   2026-11-22): every command voice can run, the easier tier without asking, deleting
   after his typed "allowed, allowed" (asked in the chat, 2 minutes); since 12:50 his
   password / sign-in code into its own box and sending email too (replies and the
@@ -627,11 +628,44 @@ def handle(update: dict) -> None:
     _run_and_reply(cid, text, clock)
 
 
+# A voice note that names a password or code: its words are never sent back (which word
+# is the password can't be known: "sunshine" reads like any word). Join 2026-12-04, check
+# finding M1: the "Heard:" line sent a heard password back in clear text.
+HEARD_SECRET = "Heard a voice note that names a password or code, so I won't repeat its words."
+
+
+def heard_lead(heard: str) -> str:
+    """The first line of a voice note's reply: what was heard, masked (jarvis.redact),
+    and never the words at all when they name a password or code."""
+    from .redact import mask
+    try:
+        from .apphooks import names_secret
+        secret = names_secret(heard)
+    except Exception:
+        secret = True                    # can't tell: say nothing of the words
+    if secret:
+        return HEARD_SECRET + "\n"
+    return mask(f"Heard: \"{heard}\"\n")
+
+
 def _run_and_reply(cid: int, text: str, clock: float, heard: str | None = None,
                    tapped: bool = False, rated: bool = False) -> None:
     """Run his words (typed, heard in a voice note, or a tapped button) and reply with the
-    result and tap buttons for what fits next."""
-    lead = f"Heard: \"{heard}\"\n" if heard is not None else (f"{text}\n" if tapped else "")
+    result and tap buttons for what fits next. One redact.run() around the command AND
+    the building of its reply (join 2026-12-04): a letters-only password is held until
+    the reply is built, masked, and not after."""
+    from . import redact
+    with redact.run():
+        _run_and_reply_in_run(cid, text, clock, heard, tapped, rated)
+
+
+def _run_and_reply_in_run(cid: int, text: str, clock: float, heard: str | None,
+                          tapped: bool, rated: bool) -> None:
+    from .redact import mask
+    if heard is not None:
+        lead = heard_lead(heard)
+    else:
+        lead = mask(f"{text}\n") if tapped else ""
     if len(_ALLOWED.findall(text)) >= 2 and not full_access():
         # With full access (2026-11-22) a typed "allowed, allowed" is his OK for a delete
         # (apphooks checks it); without it, it never counts.
@@ -648,13 +682,17 @@ def _run_and_reply(cid: int, text: str, clock: float, heard: str | None = None,
     hooks = _st.get("hooks")
     t0 = time.perf_counter()
     try:
-        out = hooks.run_command(text, source="telegram") if hooks is not None else None
+        # A voice note is heard, not typed: the hooks never count its "allowed, allowed"
+        # as his OK (a design rule). Typed words and taps go as before.
+        extra = {"heard": True} if heard is not None else {}
+        out = hooks.run_command(text, source="telegram", **extra) if hooks is not None else None
     except Exception as e:
         log.info("telegram: the command failed (%s)", type(e).__name__)
         out = "That didn't work."
     out = str(out).strip() if out is not None else ""
-    from .redact import mask
     out = mask(out) or "Done."                  # never a password back (design note)
+    if heard is not None:
+        lead = heard_lead(heard)                # again: what the run held is masked now
     _reply(cid, mask(lead) + out, _buttons_for(text, out, hooks))
     log.info("telegram: %s ran in %.0f ms", "tap" if tapped else (
         "voice note" if heard is not None else "typed command"),

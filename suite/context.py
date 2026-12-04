@@ -7,7 +7,7 @@ from pathlib import Path
 from . import signing
 from .contract import Part, load_parts
 from .friend import Access
-from .layout import Layout, ModeError, mode as detect_mode
+from .layout import Layout, ModeError, mode as detect_mode, read_json
 from .state import State
 from .world import World
 
@@ -26,6 +26,14 @@ class Ctx:
     def platform(self) -> str:
         """The platform recorded at install (a design rule); this PC's own when nothing was installed yet."""
         return self.state.platform(self.world.platform())
+
+    @property
+    def trial(self) -> bool:
+        """A trial install (apply --trial): tasks switched off and named "Suite Trial - ", no keys saved, no app
+        started or stopped, and nothing probed that another install on this PC could own (ports, mutexes)."""
+        if self.state.path.exists() and not isinstance(read_json(self.state.path), dict):
+            return True        # fail closed: an install.json that cannot be read refuses like a trial (check 2026-12-04)
+        return self.state.read().get("trial") is True
 
     def part(self, part_id: str) -> Part | None:
         return next((p for p in self.parts if p.id == part_id), None)
@@ -46,5 +54,11 @@ def make_ctx(root, world: World, suite_dir=None) -> Ctx:
         except ValueError:
             raise ModeError("This copy of the Suite has a damaged activation file. Ask whoever gave it to you for a "
                             "fresh download.") from None
+    state = State(layout)
+    if kind == "open" and state.read().get("mode") == "friend":
+        # installed with a PIN, and both PIN files are gone: deleting them must not turn the copy into one with no
+        # PIN check and no kill switch (check 2026-12-04)
+        raise ModeError("This copy of the Suite was installed with a PIN, and its PIN files are missing. Ask whoever "
+                        "gave it to you for a fresh download.")
     parts, problems = load_parts(layout.root)
-    return Ctx(layout, world, kind, Access(layout, world, policy), parts, problems, State(layout))
+    return Ctx(layout, world, kind, Access(layout, world, policy), parts, problems, state)

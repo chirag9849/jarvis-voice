@@ -161,15 +161,62 @@ def _failed_pick(out, where: str, nth: str):
 
 
 def _tap(vk: int, times: int = 1) -> None:
+    from . import inputwatch
+    inputwatch.own("key")
     for _ in range(times):
         user32.keybd_event(vk, 0, 0, 0)
         user32.keybd_event(vk, 0, 2, 0)  # key up
         time.sleep(0.01)
 
 
-def _spotify_eyes(job: str, what: str, tried=()) -> str | None:
+class ListGuard:
+    """page_ok for the eyes on a song list (audit 2026-12-04 17:17: a double-click on a
+    song's row landed on its album link and the page became the album). Once a song list
+    shows, a different list or no list after an action means a wrong click: the job
+    stops ("left the list") and the caller goes back and tries once more. Never blocks
+    an action itself, so opening the list from the library still works."""
+
+    def __init__(self, win=None, world=None, expect: str = ""):
+        self.win, self.world = win, world
+        self.expect = expect.strip().lower()   # the list he named: the one to stay on
+        self.list_name = ""
+
+    def __call__(self, hwnd) -> bool:
+        return True
+
+    def _grid_name(self) -> str:
+        if self.world is not None:
+            return self.world(self.win)
+        from . import spotify
+        g = spotify.track_grid(self.win)
+        return (g.Name or "").strip() if g is not None else ""
+
+    def after_act(self, hwnd) -> None:
+        from . import eyes
+        try:
+            now = self._grid_name()
+        except Exception:
+            return
+        if not self.list_name:
+            # With a named list, only that list is the one to stay on (the first looks
+            # may still show Home while the library row is clicked).
+            if now and (not self.expect or now.lower() == self.expect):
+                self.list_name = now
+        elif now != self.list_name:
+            raise eyes.Stop("left the list")
+
+
+NTH_ROW_RULE = ("Click only on the song's row number at the far left of the row (the "
+                "number turns into a play triangle when the mouse is over it) or on the "
+                "play triangle itself, with a single click. Never click a song's title, "
+                "an artist's name or an album's name (they are links that leave the "
+                "list), and do not double-click.")
+
+
+def _spotify_eyes(job: str, what: str, tried=(), guard: bool | str = False) -> str | None:
     """Spotify's own buttons didn't start it: the eyes look at Spotify and click. None if
-    music plays afterwards, else a message for the box."""
+    music plays afterwards, else a message for the box. guard: on a song list, a click
+    that leaves the list is undone (Spotify's own Go back) and tried once more."""
     from . import eyes, spotify
     from .media import shared
     from .winfocus import bring_to_front
@@ -195,9 +242,22 @@ def _spotify_eyes(job: str, what: str, tried=()) -> str | None:
                 return False
             time.sleep(0.4)
         return False
-    worked, res = eyes.fallback(job, hwnd, check=playing, what=what)
+    expect = guard if isinstance(guard, str) else ""
+    pg = ListGuard(win, expect=expect) if guard else None
+    worked, res = eyes.fallback(job, hwnd, check=playing, page_ok=pg, what=what)
     if worked:
         return None
+    if guard and res is not None and res.stopped == "left the list":
+        log.info("eyes: a click left the song list for %s; going back, one more try", what)
+        try:
+            spotify.go_back(win)
+            time.sleep(0.8)
+        except Exception:
+            log.debug("spotify: couldn't go back", exc_info=True)
+        pg = ListGuard(win, expect=expect)
+        worked, res = eyes.fallback(job, hwnd, check=playing, page_ok=pg, what=what)
+        if worked:
+            return None
     tried = list(tried) + [f"the eyes looked at Spotify for {what}: "
                            f"{'nothing matched' if res is not None and res.said == 'NOT_FOUND' else 'clicking did not start it'}"]
     if res is not None and res.said == "NOT_FOUND":
@@ -1899,10 +1959,10 @@ class Tools:
             where = (f"First open {named} from Your Library on the left (one click on "
                      "it). Then play" if named else "Play")
             job = (f"This is the Spotify app. {where} the {word} song in the list of songs, "
-                   "counting from the top of the list: double-click that song's row (or "
-                   "hover it and click its play button). If there is no such list of "
-                   "songs, answer NOT_FOUND. Click nothing else.")
-            return _spotify_eyes(job, f"the {word} song" + (f" of {named}" if named else ""))
+                   f"counting from the top of the list. {NTH_ROW_RULE} If there is no such "
+                   "list of songs, answer NOT_FOUND. Click nothing else.")
+            return _spotify_eyes(job, f"the {word} song" + (f" of {named}" if named else ""),
+                                 guard=named or True)
         return Plan(f"♫  Spotify  ·  the {word} song" + (f"  ·  {named}" if named else ""),
                     run)
 
@@ -3195,15 +3255,19 @@ class Tools:
                       if field(g, "hwnd", 0)), 0)
         if window is None and bound:
             window = bound                      # the window he said "allowed" for
+        switches = self._switch_limit()
         task = agent.ScreenTask(goal, window, progress.say, self.cancel,
                                 cfg=self.cfg.get("agent"), grants=grants,
-                                command=spend.current_command())
+                                command=spend.current_command(), switch_apps=switches,
+                                opener=self._switch_open if switches else None)
         res = task.run()
         self.agent_report = {"goal": goal, "app": app or "", "done": res.done,
                              "message": res.message, "steps": res.steps,
                              "cost": round(res.cost, 5),
                              "tries": [f"{t.tier}: {t.status}" for t in res.tries],
                              "grants": [g.describe() for g in task.grants]}
+        if getattr(task, "switched", None):
+            self.agent_report["switched"] = list(task.switched)   # program names only
         if res.confirm:
             c = res.confirm
             new = {"kind": c["kind"], "text": c.get("text", ""), "word": c.get("word", ""),
@@ -3213,6 +3277,46 @@ class Tools:
             return Confirm(c["question"], lambda: self._run_screen(goal, app, [new]),
                            c["kind"])
         return res.message
+
+    def _switch_limit(self) -> int:
+        """How many times a screen task may move to another app: only a task from his
+        Telegram chat with full access (`remote`; design note: "it's fine if it
+        switches apps through the Telegram thing"), `[agent] remote_switch_apps` on,
+        at most `remote_max_switches`. 0 for every voice task."""
+        if not self.remote:
+            return 0
+        a = (self.cfg.get("agent") or {}) if isinstance(getattr(self, "cfg", None),
+                                                       dict) else {}
+        if not a.get("remote_switch_apps", True):
+            return 0
+        try:
+            return max(0, int(a.get("remote_max_switches", 3)))
+        except (TypeError, ValueError):
+            return 0
+
+    def _switch_open(self, name: str) -> None:
+        """Opens an app the screen task names and wants (Telegram only): a web app in
+        Brave (its tab reused), else the installed app. The never-list is checked again
+        on the app found."""
+        from . import agent
+        why = agent.switch_refusal(name)
+        if why:
+            raise ToolError(why)
+        site = web_app(name, self.cfg)
+        if site is not None:
+            label, url, title = site
+            if agent.switch_refusal(label):
+                raise ToolError(agent.switch_refusal(label))
+            self._browse_how(url, title)
+            return
+        app = self.find_app(name)
+        if app is None:
+            raise ToolError(f"I couldn't find an app called {name}.")
+        exe = (_app_exe(app) or "").replace("/", "\\").rsplit("\\", 1)[-1].lower()
+        if agent.switch_refusal(str(app.get("Name", ""))) or exe in agent.BLOCKED_EXES:
+            raise ToolError(agent.switch_refusal(str(app.get("Name", "")))
+                            or "Jarvis never switches to a system tool.")
+        self._launch_app(app, self.cancel)
 
     @classmethod
     def _screen_window(cls, app: str | None):

@@ -1022,6 +1022,9 @@ def _type_secret(w, ctx: Ctx, f: dict, text: str, enter: bool) -> str:
     """His password / sign-in code from Telegram into its box: exactly as given (no
     trimming), never in a log, the box or the reply (jarvis.redact)."""
     from . import redact
+    if redact.too_short(text):
+        # Too short to mask (join 2026-12-04): refused, never typed unmasked.
+        return Restricted(redact.TOO_SHORT_MSG)
     redact.hold(text)
     try:
         w.type_text(text)
@@ -1317,6 +1320,9 @@ def run(text: str, enter: bool = False, where: str = "", app: str = "",
             return Restricted(SECRET_WORDS_MSG)
         value = raw_secret(getattr(_tools, "heard", None), value)
         from . import redact
+        if redact.too_short(value):
+            # Too short to mask (join 2026-12-04): refused, never typed unmasked.
+            return Restricted(redact.TOO_SHORT_MSG)
         redact.hold(text, value)
         text, secret, check = value, True, False
     if len(text) > int(_cfg.get("max_chars", 300)):

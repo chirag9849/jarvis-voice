@@ -51,9 +51,11 @@ class Hooks:
     def __init__(self):
         self.commands = []
         self.shown = []
+        self.voice_notes = []         # heard=True: the words came from a voice note
 
-    def run_command(self, text, source):
+    def run_command(self, text, source, heard=False):
         self.commands.append((text, source))
+        self.voice_notes.append(heard)
         return f"did: {text}"
 
     def show(self, text, **kw):

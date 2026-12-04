@@ -2073,6 +2073,10 @@ def volume_back(text: str, last: dict | None) -> dict | None:
     return out
 
 
+_SAME_LIST = re.compile(r"\b(?:again|same (?:list|playlist)|that (?:list|playlist)|this "
+                        r"(?:list|playlist)|try (?:it )?again|once more)\b")
+
+
 def continues_last(text: str, tool: str, args: dict, last: dict | None) -> bool:
     """Details or the next step for the command just before (design note:
     "keep track of the last four or five commands ... It might be linked"): the same
@@ -2828,6 +2832,13 @@ def sanity_check(text: str, tool: str, args: dict, context: str | None = None,
         return tool, args
     if continues_last(text, tool, args, last):
         log.info("%r continues the last command (%s); %s", text, last.get("tool"), tool)
+        # A continuation keeps what the last command named and these words don't override
+        # (audit 2026-12-04: "the third song again" after a stopped try had lost its list).
+        was = last.get("args") or {}
+        if tool == "pick_song" and last.get("tool") == "pick_song" and was.get("list") \
+                and not args.get("list") and _SAME_LIST.search(_clean(text)):
+            args = dict(args, list=was["list"])
+            log.info("pick_song keeps the last list: %r", was["list"])
         return tool, args
     # Last: the words must ask for the action ...
     if tool == "web_search" and _OPEN_A_PAGE.search(said.lower()):
@@ -3263,6 +3274,20 @@ def nth_song(said: str) -> dict | None:
                    r"playlist\b", low)
     if pl and pl.group(1) not in ("spotify", "liked"):
         return {"n": n, "list": pl.group(1).strip()}
+    # The same request said another way (audit 2026-12-04 17:33: a repeat of "Play the
+    # third song from my Hindi playlist" came out as pick_song {n: 3}, the list lost):
+    # no "my / the", no "playlist" word, "list" only. Only a list he has by name counts,
+    # so "from the top" or "on the list" never become one.
+    from .playlists import resolve
+    for m2 in re.finditer(r"\b(?:from|on|in|of|inside)\s+(?:(?:my|the)\s+)?"
+                          r"([a-z0-9][\w' +&-]{0,40}?)(?:\s+(?:playlist|play ?list|list|"
+                          r"songs?))?\s*[.!?]*(?=\s*$|\s+(?:and|then|please|on|in)\b)", low):
+        name = m2.group(1).strip()
+        if name in ("spotify", "liked", "the", "my", "top", "list", "screen"):
+            continue
+        got = resolve(name)
+        if got and got[0] != "Liked Songs":
+            return {"n": n, "list": name}
     return {"n": n}
 
 
@@ -3471,8 +3496,14 @@ def _sanity(text: str, tool: str, args: dict, context: str | None = None,
         log.info("%s %r -> %r from his %s", tool, args, named["song"], named["list"])
         return "playlist_song", dict(named, **monitor)
     song = nth_song(said)
+    if song and "list" not in song and heard_all and heard_all.lower() != said:
+        other = nth_song(heard_all.lower())        # the other hearing may name the list
+        if other and other.get("n") == song["n"] and other.get("list"):
+            song = other
     if song and tool in ("spotify_resume", "spotify_play", "media", "pick_video",
-                         "youtube_play", "video", "app_control", "ignore", "ask"):
+                         "youtube_play", "video", "app_control", "ignore", "ask",
+                         "playlist_song"):
+        # (playlist_song too: "the third song" is a place on the list, never a title.)
         log.info("%s %r -> song number %d on Spotify's list", tool, args, song["n"])
         return "pick_song", song
     pick = nth_pick(said)

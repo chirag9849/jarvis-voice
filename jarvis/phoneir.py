@@ -21,11 +21,17 @@ Works with the phone locked; the phone must be in the room pointing at them.
   speaker command Jarvis watches Windows' output list (`pcaudio.speaker_present`) for
   `speaker_wait_s` (20 s: Home IR's own 15 s plus a margin). Home IR's speaker code is a
   power TOGGLE and Home IR ignores On / Off (it fires the same code for both), so:
-  nothing is sent when the speaker is already in the wanted state, and a toggle is
-  never sent a second time: a check that can't confirm says "Could not confirm ...".
-  Resends happen only with `speaker_code = "discrete"`. A `speaker_device` name Windows
-  doesn't know at all (`pcaudio.speaker_known`, any state) says so and sends nothing
-  to the speaker.
+  nothing is sent when the speaker is already in the wanted state. A toggle is pressed
+  again (at most `speaker_retoggles`, 2: design note "sure, can test this" to "up
+  to 2 more times") ONLY when a press cannot switch a working speaker the wrong way:
+  Windows positively knows the device (`speaker_known` True), every look of the whole
+  wait was a clear "not there yet" (no "can't tell", no call or dictation holding the
+  audio), and at least `speaker_boot_s` passed since the phone fired the last press;
+  a last look comes right before. Otherwise it says "Could not confirm ..." and why.
+  `speaker_retoggles = 0` = the 4 Dec behaviour (never twice). Discrete codes keep
+  `speaker_tries`. A `speaker_device` name Windows doesn't know at all
+  (`pcaudio.speaker_known`, any state) says so and sends nothing to the speaker. The
+  projector is never pressed again by this check.
 - Off until enable() (app startup) and until the key is set.
 """
 from __future__ import annotations
@@ -82,6 +88,14 @@ DEFAULTS = {
     # Home IR's speaker code (Ir.SPEAKER_POWER, NEC 0x01) toggles. "discrete" only if a
     # real "on" code is ever added there: resends may then come sooner.
     "speaker_code": "toggle",
+    # Toggle code only: more presses after the first, each only when Windows knows the
+    # speaker, saw it clearly absent (on) / still there (off) for the whole wait, and
+    # `speaker_boot_s` passed since the phone fired the last press (design note:
+    # "up to 2 more times"; audit M2). 0 = never press a toggle twice.
+    "speaker_retoggles": 2,
+    # The speaker's own power-on plus Bluetooth reconnect, counted from when the phone
+    # fires the code: no second toggle before this, whatever speaker_wait_s says.
+    "speaker_boot_s": 15.0,
     "speaker_poll_s": 0.5,
 }
 
@@ -316,6 +330,11 @@ class World:
         from .pcaudio import speaker_present
         return speaker_present(name)
 
+    def report(self, name: str) -> str:
+        """The matching devices and their Windows states, for the log."""
+        from .pcaudio import speaker_report
+        return speaker_report(name)
+
     def known(self, name: str) -> bool | None:
         """Does Windows know a device by that name at all, in any state? None = can't
         tell."""
@@ -385,6 +404,13 @@ def _not_found() -> str | None:
     return None
 
 
+def _report() -> str:
+    try:
+        return WORLD.report(_device())
+    except Exception:
+        return "unreadable"
+
+
 def _speaker_now() -> bool | None:
     """The speaker's state as far as Windows can tell, or None (behave as before)."""
     w = WORLD
@@ -417,23 +443,45 @@ def _watch(want: bool, seconds: float) -> bool | None:
         w.sleep(min(step, max(0.0, end - w.now())) or step)
 
 
+def _known_for_sure() -> bool:
+    """Windows positively knows the speaker device (any state). None / False / an error
+    = no: a second toggle needs this proof."""
+    try:
+        return WORLD.known(_device()) is True
+    except Exception:
+        log.debug("speaker name check failed", exc_info=True)
+        return False
+
+
 def _make_sure(want: bool, hold_s: float = 0.0) -> str:
     """After the first speaker command: watch, send again while it didn't switch.
-    Returns the sentence for the box ("" = can't tell: say nothing new)."""
+    Returns the sentence for the box ("" = can't tell: say nothing new).
+
+    A toggle code is pressed again only when that press cannot switch a working
+    speaker the wrong way (see the module notes): Windows knows the device, every look
+    of the wait was a clear "not switched", and `speaker_boot_s` passed since the phone
+    fired the last press. Never the projector."""
     from .tools import ToolError
     w = WORLD
     state = "On" if want else "Off"
     word = "on" if want else "off"
     toggle = str(_cfg.get("speaker_code", "toggle")).lower() != "discrete"
-    # A toggle is sent once only: a resend after a timeout could undo a late switch.
-    tries = 1 if toggle else max(1, int(_cfg.get("speaker_tries", 3)))
+    if toggle:
+        tries = 1 + max(0, int(_cfg.get("speaker_retoggles", 2)))
+    else:
+        tries = max(1, int(_cfg.get("speaker_tries", 3)))
     wait = max(0.0, float(_cfg.get("speaker_wait_s", 20.0)))
-    first_wait = wait + max(0.0, hold_s)
+    boot = max(0.0, float(_cfg.get("speaker_boot_s", 15.0))) if toggle else 0.0
+    # When the phone fired the last press (Home IR holds the first one in popcorn).
+    fired_at = w.now() + max(0.0, hold_s)
     sent = 1
     while True:
         w.say("Phone", f"Checking the speaker came {word}" if want
               else "Checking the speaker went off")
-        got = _watch(want, first_wait if sent == 1 else wait)
+        # Watch the full wait, and never less than the speaker's boot time.
+        until = max(w.now() + (wait + max(0.0, hold_s) if sent == 1 else wait),
+                    fired_at + boot)
+        got = _watch(want, max(0.0, until - w.now()))
         if got is True:
             log.info("speaker %s after %d send(s)", word, sent)
             return ON_TEXT if want else OFF_TEXT
@@ -443,30 +491,46 @@ def _make_sure(want: bool, hold_s: float = 0.0) -> str:
                 return STOPPED
             log.info("speaker check: can't tell any more after %d send(s)", sent)
             return ""
-        if toggle:
-            log.info("speaker check: couldn't confirm %s (toggle code, not resent)", word)
-            return (f"Could not confirm the speaker came {word}." if want
-                    else "Could not confirm the speaker went off.")
         if sent >= tries:
             log.info("speaker didn't go %s after %d sends", word, sent)
+            if toggle and sent == 1:
+                return (f"Could not confirm the speaker came {word}." if want
+                        else "Could not confirm the speaker went off.")
+            if toggle:
+                return (f"Speaker did not show as {word} after {sent} presses. If it is "
+                        f"{word} anyway, it may be linked to another device; if not, the "
+                        f"phone's signal may not be reaching it.")
             if want:
                 return (f"Speaker did not come on after {sent} tries. The phone's "
                         f"signal may not be reaching it.")
             return (f"Speaker did not go off after {sent} tries. The phone's signal "
                     f"may not be reaching it.")
+        if toggle and not _known_for_sure():
+            log.info("speaker check: Windows can't confirm it knows %r: toggle not resent",
+                     _device())
+            return (f"Could not confirm the speaker came {word}. Windows can't tell me "
+                    f"whether it knows the speaker, so I didn't press its power again."
+                    if want else
+                    f"Could not confirm the speaker went off. Windows can't tell me "
+                    f"whether it knows the speaker, so I didn't press its power again.")
         # One more look right before a resend: a toggle must never undo a slow switch.
         last = _speaker_now()
         if last is None:
             return STOPPED if w.cancelled() else ""
         if last == want:
             return ON_TEXT if want else OFF_TEXT
+        if w.now() < fired_at + boot:        # never sooner than the boot time
+            continue
         sent += 1
         w.say("Phone", f"Speaker didn't come {word}. Sending again ({sent} of {tries})"
               if want else f"Speaker is still on. Sending again ({sent} of {tries})")
+        log.info("speaker %s: press %d of %d (%s code)", word, sent, tries,
+                 "toggle" if toggle else "discrete")
         try:
             run_scene("speaker", state)
         except ToolError as e:
             return f"Sending to the speaker again failed: {e}"
+        fired_at = w.now()
 
 
 def _speaker_alone(state: str) -> str:
@@ -478,7 +542,8 @@ def _speaker_alone(state: str) -> str:
     before = _speaker_now()
     if before is not None and before == want:
         # Already there: the code toggles, so sending would switch it back.
-        log.info("speaker already %s: nothing sent", "on" if want else "off")
+        log.info("speaker already %s: nothing sent (Windows: %s)", "on" if want else "off",
+                 _report())
         return "Speaker is already on." if want else "Speaker is already off."
     out = run_scene("speaker", state)
     if before is None:
@@ -517,7 +582,8 @@ def run_popcorn(state: str = "On", sleep=None) -> str:
     (sleep or time.sleep)(float(_cfg.get("split_gap_s", 1.5)))
     want = word == "on"
     if before is not None and before == want:
-        log.info("popcorn: speaker already %s, nothing sent to it", word)
+        log.info("popcorn: speaker already %s, nothing sent to it (Windows: %s)", word,
+                 _report())
         return f"{first} The speaker was already {word}, so I left it alone."
     try:
         run_scene("speaker", state)

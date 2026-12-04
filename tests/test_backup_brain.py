@@ -330,6 +330,13 @@ class OnDemandTest(Base):
         self.assertEqual(self.w.events, ["start"])                   # loaded once
         self.assertEqual(len(self.w.asked), 1)                       # asked once
 
+    def test_claude_is_not_cut_off_when_the_backup_warms_up(self):
+        # Audit 2026-12-04: the client timeout (4.0) equalled backup_warm_after_s, so the
+        # call died the second the backup began to load. The default limit is longer now.
+        b = self.claude_brain(FakeClaude())
+        self.assertGreater(b.timeout, b.warm_after)
+        self.assertEqual(b.warm_after, 4.0)
+
     def test_backup_off_and_always(self):
         off = self.claude_brain(FakeClaude(error=ConnectionError("offline")),
                                 start=False, backup="off")

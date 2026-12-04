@@ -150,7 +150,7 @@ def verify_reply(policy: dict, reply, platform: str) -> tuple[dict, bytes]:
             or not isinstance(body.get("sha256"), str) or not SHA_RE.fullmatch(body["sha256"])
             or not isinstance(body.get("notes"), str) or len(body["notes"]) > MAX_NOTES):
         raise UpdateError(refused)
-    if "platform" in body and body["platform"] != platform:
+    if body.get("platform") != platform:      # required: sign_pack.py always writes it (check 2026-12-04)
         raise UpdateError("The update is for a different kind of PC, so nothing was installed.")
     try:
         packed = base64.b64decode(reply.get("pack"), validate=True)

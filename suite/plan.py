@@ -138,19 +138,24 @@ def suite_argv(python_exe: str, layout: Layout, *command) -> list:
 
 
 def build_plan(parts: list, layout: Layout, platform: str, selected=None, friend: bool = False, user: str = "",
-               python_exe: str = "python") -> Plan:
+               python_exe: str = "python", trial: bool = False, skip_setup: bool = False) -> Plan:
+    """trial: the tasks get "Suite Trial - " names and are registered switched off (they never run by themselves).
+    skip_setup: leave out the parts' Python packages and setup steps (a test run that must not download packages or
+    models; check 2026-12-04: the packages alone are several hundred MB for Jarvis)."""
     chosen, skipped, notes = select(parts, platform, selected)
+    if trial:
+        notes.append("Trial install: its tasks are made switched off, no key is saved, and no app is started.")
     steps = []
     for p in chosen:
         folder = str(p.folder)
         steps.append(Step(f"venv:{p.id}", "venv", p.id, f"{p.title}: its own Python environment",
                           [python_exe, "-m", "venv", str(layout.venv(p.id))], folder))
-        if p.requirements:
+        if p.requirements and not skip_setup:
             req = str(p.folder / p.requirements)
             steps.append(Step(f"deps:{p.id}", "deps", p.id, f"{p.title}: its Python packages",
                               [str(layout.venv_python(p.id, platform)), "-m", "pip", "install", "-r", req], folder,
                               requirements=req))
-        for i, argv in enumerate(p.setup):
+        for i, argv in enumerate(() if skip_setup else p.setup):
             steps.append(Step(setup_id(p.id, argv), "setup", p.id, f"{p.title}: setup step {i + 1}",
                               resolve_argv(p, argv, layout, platform), folder))
         if p.at_sign_in:
@@ -162,15 +167,17 @@ def build_plan(parts: list, layout: Layout, platform: str, selected=None, friend
                 else:
                     argv, cwd = resolve_argv(p, p.start, layout, platform), folder
                 steps.append(Step(f"task:{p.id}", "task", p.id, f"{p.title}: start at sign-in", argv, cwd,
-                                  task=tasks.task_name(p.id, p.task_name),
-                                  xml=tasks.sign_in_xml(user, argv, cwd, f"Starts {p.title} when you sign in.")))
+                                  task=tasks.task_name(p.id, p.task_name, trial),
+                                  xml=tasks.sign_in_xml(user, argv, cwd, f"Starts {p.title} when you sign in.",
+                                                        enabled=not trial)))
             else:
                 notes.append(f"{p.title}: starting at sign-in is only set up on Windows for now.")
     if friend and platform == "windows":
         argv = suite_argv(python_exe, layout, "check", "--quiet")
         steps.append(Step("task:check", "task", "", "Suite: the hourly access check", argv, str(layout.root),
-                          task=tasks.CHECK_TASK,
-                          xml=tasks.hourly_xml(user, argv, str(layout.root), "Checks that this Suite is still allowed.")))
+                          task=tasks.check_task(trial),
+                          xml=tasks.hourly_xml(user, argv, str(layout.root), "Checks that this Suite is still allowed.",
+                                               enabled=not trial)))
     return Plan(steps, [p.id for p in chosen], skipped, notes)
 
 
@@ -276,9 +283,21 @@ def _run_step(world, step, part, layout, state, say, force, platform):
         # made, so re-registering an unchanged task could only fail.
         digest = hashlib.sha256(step.xml.encode("utf-8")).hexdigest()
         had = entry.get("task") if step.part else state.read().get("check_task")
-        if had == digest and not force and world.task_exists(step.task):
+        exists = world.task_exists(step.task)       # True, False, or None when Windows could not say
+        if had == digest and not force and exists is True:
             say(f"  {step.title}: already there.")
             return None
+        if not had and exists is None:
+            # fail closed: an unknown answer is never read as "no such task" (check 2026-12-04)
+            return (f"{step.title}: Windows could not say whether a task called '{step.task}' already exists, so "
+                    "nothing was registered. Run the installer again from a normal (not elevated) window, or check "
+                    "Task Scheduler.")
+        if not had and exists:
+            # A task by this name that this install did not make belongs to someone else (on the owner's own PC, his
+            # live "Sub-Agent 01 - ..." tasks have the agents' names): never overwrite it, and so never delete it later.
+            return (f"{step.title}: a task called '{step.task}' already exists and this Suite did not make it, so it "
+                    "is left alone. Use a trial install (its tasks have their own names), or delete that task in Task "
+                    "Scheduler if it is an old copy of this Suite.")
         say(f"  {step.title}: registering the task...")
         if not world.task_register(step.task, step.xml):
             return f"{step.title}: Windows did not accept the task. Run the installer again with 'Run as administrator'."
@@ -286,5 +305,6 @@ def _run_step(world, step, part, layout, state, say, force, platform):
             state.set_part(step.part, task=digest, task_name=step.task)       # remove finds it by this name
         else:
             state.set_flag("check_task", digest)
+            state.set_flag("check_task_name", step.task)
         return None
     return f"unknown step {step.id}"

@@ -457,6 +457,8 @@ def _press_page_key(win, vk: int) -> bool:
     _focus_page(win)
     if user32.GetForegroundWindow() != win.NativeWindowHandle:
         return False
+    from . import inputwatch
+    inputwatch.own("key")
     user32.keybd_event(vk, 0, 0, 0)
     user32.keybd_event(vk, 0, 2, 0)
     return True

@@ -47,7 +47,7 @@ class Own(unittest.TestCase):
         part = check(ROOT / "suite.json")
         self.assertEqual(part.id, "jarvis")
         self.assertEqual(part.stop, {"kind": "event", "value": "Local\\JarvisStop"})
-        self.assertEqual(part.stop_fallback["kind"], "command")
+        self.assertIsNone(part.stop_fallback)
 
     def test_jarvis_gets_its_config_from_the_example_once(self):
         # config.toml is not in git, and without it Jarvis falls back to the local brain on the GPU (not Claude, as

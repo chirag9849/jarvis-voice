@@ -34,6 +34,43 @@ RI_KEY_BREAK = 0x01
 MOUSE_DOWNS = 0x0001 | 0x0004 | 0x0010 | 0x0040 | 0x0100
 
 
+# Jarvis's own clicks and keys (audit 2026-12-04: "stopped: he clicked" came 2.2 s after the
+# eyes' own click, and while Spotify was starting). Raw input with no device handle is
+# ignored, but not every driver / injection path leaves the handle empty, so each click or
+# key Jarvis sends registers here first; a press within OWN_WINDOW_S of a registered one
+# (a click: also at the same spot) is not his. A real press of his, with nothing of
+# Jarvis's just before it, still stops the command.
+OWN_WINDOW_S = 0.6
+OWN_SPOT_PX = 12
+_own: list = []                           # (time, kind, x, y), newest last
+_own_lock = threading.Lock()
+
+
+def own(kind: str = "any", x: int | None = None, y: int | None = None,
+        clock=None) -> None:
+    """Jarvis is about to send a click ("click"), a key ("key") or either ("any"), at
+    (x, y) when it is a click at a known spot. Call it BEFORE sending."""
+    now = (clock or time.monotonic)()
+    with _own_lock:
+        _own[:] = [o for o in _own if now - o[0] < 5.0][-30:]
+        _own.append((now, kind, x, y))
+
+
+def is_own(kind: str, pos=None, clock=None) -> bool:
+    """Is this press (kind "click" / "key", the cursor at `pos` for a click) Jarvis's
+    own, by a registered action within OWN_WINDOW_S?"""
+    now = (clock or time.monotonic)()
+    with _own_lock:
+        for t, k, x, y in _own:
+            if not 0 <= now - t <= OWN_WINDOW_S or k not in ("any", kind):
+                continue
+            if kind == "click" and x is not None and pos is not None and \
+                    (abs(pos[0] - x) > OWN_SPOT_PX or abs(pos[1] - y) > OWN_SPOT_PX):
+                continue
+            return True
+    return False
+
+
 def classify(kind: int, device: int, buttons: int = 0, key_flags: int = 0) -> str | None:
     """"click" / "key" for the owner's own press, None for anything else (software input
     with no device, the mouse moving or scrolling, a key let go)."""
@@ -73,12 +110,18 @@ class InputWatch:
             return False
         return None
 
-    def event(self, kind: str | None) -> bool:
-        """One raw input event, classified; True when it stopped the command."""
+    def event(self, kind: str | None, pos=None, device: int = 0) -> bool:
+        """One raw input event, classified; True when it stopped the command. pos: the
+        cursor then; device: the raw input's device handle (logged)."""
         if kind is None or self.armed_at is None or self._fired:
             return False
         if self.clock() - self.armed_at < GRACE_S:
             return False
+        if is_own(kind, pos, self.clock):
+            log.info("input watch: a %s at %s right after Jarvis's own action; not his",
+                     kind, pos)
+            return False
+        log.info("input watch: his %s (device %#x, cursor %s)", kind, device or 0, pos)
         self._fired = True                # once per command
         try:
             self.on_input(kind)
@@ -181,7 +224,9 @@ class InputWatch:
                         kind = classify(h.dwType, h.hDevice or 0,
                                         ri.data.mouse.usButtonFlags,
                                         ri.data.keyboard.Flags)
-                        self.event(kind)
+                        pt = wt.POINT()
+                        user32.GetCursorPos(ctypes.byref(pt))
+                        self.event(kind, (pt.x, pt.y), int(h.hDevice or 0))
                 elif msg == WM_TIMER:
                     change = self.tick()
                     if change is not None:

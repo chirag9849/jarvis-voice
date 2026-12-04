@@ -208,6 +208,8 @@ def _press(hwnd: int, mods: list[str], key: str, times: int, site: str | None = 
                 log.info("control: Brave's tab changed (%r -> %r); keys stopped", tab, now)
                 raise RuntimeError("The tab changed, so I stopped.")
             _check_site(hwnd, site)
+        from . import inputwatch
+        inputwatch.own("key")
         try:
             for m in vk_mods:
                 user32.keybd_event(m, 0, 0, 0)

@@ -29,6 +29,8 @@ import re
 import threading
 import time
 
+from .redact import TOO_SHORT_MSG
+
 log = logging.getLogger("jarvis.hooks")
 
 # From the phone (Telegram). Changed 2026-11-20 18:14 (owner: "it didn't even open
@@ -59,12 +61,29 @@ REMOTE_FLAGS = ("screen_allowed", "remote", "secrets_allowed", "email_allowed",
                 "delete_allowed", "heard")
 DELETE_MOVED = ("The window in front changed since you asked, so I didn't delete anything. "
                 "Send the delete again.")
-ASK_PW_FORM = ("I couldn't tell which word is the password, so I did nothing. Send it as: "
-               "type my password X")
+# Safety defaults 2026-12-04 (orchestrator's choice, the owner was told): an all-letter
+# password stays refused, and the reply no longer tells him to resend it in a form that
+# is refused again; a card-length number is refused with its reason; a voice note never
+# types a password (a typed message still does).
+# Changed 2026-12-04 (owner: "Yes" to accepting a letters-only password when he types
+# exactly "type my password X"): the reply names that one form, which now works.
+ASK_PW_FORM = ("I did nothing, because I couldn't find a password in that. A password made "
+               "only of letters works only when typed exactly as: type my password X")
+CARD_NO = ("I did nothing, because that holds a number as long as a card number, and "
+           "those are never typed or sent from Telegram.")
+VOICE_PW = ("A voice note never types a password or code, so I did nothing. Type the "
+            "command in the chat instead.")
+# A secret too short to mask (jarvis.redact.MIN_LEN) is refused, never typed unmasked
+# (join 2026-12-04, check finding M2).
+PW_SHORT = TOO_SHORT_MSG
 NO_SECRET_OUT = "I never put a password or code in a message, email or search."
 # The PC itself from Telegram (design note: "Yes, after allowed allowed"): shut down
 # or restart only after his typed "allowed, allowed" (in the command, or a reply within
 # DELETE_WAIT_S); cancelling needs no OK. Voice still refuses (commands.RULES).
+# A Telegram voice note is heard, not typed (safety apply 2026-12-04, rule 81): its
+# "allowed, allowed" is never the OK for the PC's power, a delete or a waiting question.
+# The note may still ask; Jarvis then asks for the typed OK.
+VOICE_OK = "A voice note doesn't count as \"allowed, allowed\". Type it to go ahead."
 POWER_DELAY_S = 20
 _PC = r"(?:the |my |this )?(?:computer|pc|laptop|system|machine|windows)"
 _POLITE = r"(?:(?:please|jarvis|hey jarvis|can you|could you)[ ,]+)*"
@@ -106,18 +125,71 @@ def _power_cmd(what: str) -> bool:
         log.warning("telegram: shutdown.exe failed", exc_info=True)
         return False
 
-# Words that name a password or code (review 2026-11-22: "pw" too).
-_NAMES_SECRET = re.compile(r"\b(?:passwords?|pass\s?codes?|passwd|pwd|pw|otp|one[- ]time "
-                           r"(?:password|code|pin)|2fa|verification code|security code|"
-                           r"login code|sign[- ]?in code|(?:my|the|your|this) pin|"
-                           r"pin (?:is|code|number))\b", re.I)
+# Words that name a password or code (review 2026-11-22: "pw" too). Join check finding
+# N3: also "pass word", "passphrase", "pin 4821" and "the code is 482913" (four digits
+# or more: "pin 3 to the taskbar" and "error code: 404" name no secret).
+_NAMES_SECRET = re.compile(r"\b(?:pass\s?words?|pass\s?phrases?|pass\s?codes?|passwd|pwd|pw|"
+                           r"otp|one[- ]time (?:password|code|pin)|2fa|verification code|"
+                           r"security code|login code|sign[- ]?in code|(?:my|the|your|this) pin|"
+                           r"pin (?:is|code|number)|pin:?\s+\d{4,}|code(?: is:?|:)\s+\d{4,})\b", re.I)
 _EDGE = "\"'“”‘’()[]{}<>.,;:!?-"
 _EMAILISH = re.compile(r"^[^@\s]+@[^@\s]+\.[a-z]{2,}$|^(?:https?://|www\.)", re.I)
+
+
+# The Telegram command in progress on this thread came from a voice note (_remote sets it).
+_RUN = threading.local()
 
 
 def names_secret(text: str) -> bool:
     """Do the words name a password or a sign-in code?"""
     return bool(_NAMES_SECRET.search(text or ""))
+
+
+# Letters-only passwords (design note, "Yes"): accepted only in this exact typed
+# form, X = the one word right after "password", exactly as typed. Never from a voice
+# note (_remote refuses those first). Any other wording keeps secret_tokens' rule.
+_LETTERS_PW = re.compile(r"^\s*type\s+my\s+password\s+(?P<pw>[^\W\d_]+)\s*$", re.I)
+# Words after "password" that are clearly not one ("type my password in the box").
+PW_FILLER = frozenset("""in into on at here there for to the a an box field please now
+    again and then it this that is with from of""".split())
+
+
+def _letters_word(text: str) -> str | None:
+    """The one all-letters word of exactly "type my password X" (not a filler), any length."""
+    m = _LETTERS_PW.match(text or "")
+    if not m or m.group("pw").lower() in PW_FILLER:
+        return None
+    return m.group("pw")
+
+
+def short_password(text: str) -> bool:
+    """"type my password ab": a letters-only password too short to mask (redact.MIN_LEN).
+    Refused in one plain line, never typed (join 2026-12-04, check finding M2)."""
+    from . import redact
+    pw = _letters_word(text)
+    return bool(pw) and redact.too_short(pw)
+
+
+def letters_password(text: str) -> str | None:
+    """X from exactly "type my password X" (X all letters, not a filler word, long enough
+    to mask), else None. Only a word the typer itself reads as the password counts (join
+    2026-12-04): "Password", "otp", "login" or "submit" after "password" are words about
+    one, never one, so they are refused with the one form and nothing is held."""
+    from . import redact
+    pw = _letters_word(text)
+    if not pw or redact.too_short(pw) or _NAMES_SECRET.fullmatch(pw):
+        return None
+    try:
+        from . import typer
+        got = typer._decide(text)
+        if not (isinstance(got, tuple) and got[0] == "type_text" and got[1].get("secret")
+                and not got[1].get("enter")
+                and typer.secret_value(str(got[1].get("text") or "")) == pw):
+            return None
+    except Exception:
+        log.debug("telegram: couldn't read the letters-only password", exc_info=True)
+        return None
+    return pw
 
 
 def secret_tokens(text: str) -> list[str]:
@@ -137,6 +209,25 @@ def secret_tokens(text: str) -> list[str]:
             if len(t) >= 4 and t not in out:
                 out.append(t)
     return out
+
+
+_NAME_SHAPE = re.compile(r"[^\W\d_]+(?:[-'’][^\W\d_]+)*")
+
+
+def hold_tokens(text: str, toks: list[str]) -> None:
+    """Hold secret_tokens' tokens (and the words) before anything logs them (inside the
+    command's redact.run). Join check finding N2: when a token with a digit or a symbol
+    is among them ("Hunter2!"), the ones made only of letters and hyphens ("YouTube",
+    "Wi-Fi", "iCloud") are names around the password, held for this run only, so a later
+    "open YouTube" is neither refused nor shown as dots. With no such token every one is
+    held for good, as before (any of them may be the password)."""
+    from . import redact
+    names = [t for t in toks if _NAME_SHAPE.fullmatch(t.strip(_EDGE))]
+    if len(names) == len(toks):
+        names = []
+    redact.hold(text, *[t for t in toks if t not in names])
+    if names:
+        redact.hold(*names, run_only=True)
 
 
 class AppHooks:
@@ -252,9 +343,11 @@ class AppHooks:
         plan = self.app._plan_for(name, args)
         return name, args, plan.ask or plan.label or name
 
-    def run_command(self, text: str, source: str = "routine", pre_allowed: bool = False):
+    def run_command(self, text: str, source: str = "routine", pre_allowed: bool = False,
+                    heard: bool = False):
+        """heard: the words came from a Telegram voice note, not typed (a design rule)."""
         if source == "telegram":
-            return self._remote(text)
+            return self._remote(text, heard=heard)
         return self.app._run_nested(text, source=source, pre_allowed=pre_allowed)
 
     # ---- his Telegram chat, full access (design note) ------------------------------
@@ -293,17 +386,84 @@ class AppHooks:
         except Exception:
             return (0, "")
 
-    def _remote(self, text: str):
+    @staticmethod
+    def _without_spoken_ok(text: str) -> tuple[str, bool]:
+        """A voice note's words without the "allowed, allowed" said with them, and whether
+        one was said. ("", True): the note was only the OK."""
+        from .agent import allowed_ahead, confirms
+        said = False
+        for _ in range(8):
+            if confirms(text):
+                return "", True
+            rest = allowed_ahead(text)
+            if not rest:
+                return text, said
+            text, said = rest, True
+        return "", True                  # OK words all the way down: only an OK
+
+    def _remote(self, text: str, heard: bool = False):
         """A command typed in his Telegram chat (jarvis.telegram_link). Refused words are
         refused before anything is held or logged; a password in the words is held
-        before anything runs (jarvis.redact); the reply never shows it."""
+        before anything runs (jarvis.redact); the reply never shows it. heard: a voice
+        note, whose "allowed, allowed" is never his OK (rule 81: typed only).
+
+        One redact.run() per command (join 2026-12-04, check finding M2): a secret that
+        reads as an ordinary word (a letters-only password) is held for this run only.
+        The reply is masked before the run ends, and what the tap buttons remember of the
+        command is scrubbed, so nothing of this run shows it later."""
+        from . import redact
+        with redact.run():
+            try:
+                out = self._remote_run(text, heard)
+                return redact.mask(out) if isinstance(out, str) else out
+            finally:
+                if isinstance(self.last_remote, dict):
+                    self.last_remote = redact.scrub(self.last_remote)
+
+    def _remote_run(self, text: str, heard: bool):
         if not self._full_access():
             return self._remote_limited(text)
-        from . import redact
-        from .agent import allowed_ahead, confirms, remote_refusal
         text = " ".join(str(text or "").split())[:300]
         if not text:
             return "Send me a command."
+        if heard and names_secret(text):
+            # A heard password is never typed (2026-12-04): refused before it is logged
+            # or decided. Its password-like words are held first, as a typed one's are
+            # (join 2026-12-04, check finding M1: the reply's "Heard:" line sent the
+            # password back; jarvis.telegram_link also never repeats such a note's words).
+            toks = secret_tokens(text)
+            if toks:
+                hold_tokens(text, toks)
+            log.info("telegram: a voice note named a password or code: refused")
+            return VOICE_PW
+        _RUN.heard = bool(heard)
+        try:
+            return self._remote_heard(text, heard)
+        finally:
+            _RUN.heard = False
+
+    def _remote_heard(self, text: str, heard: bool):
+        if heard:
+            words, said_ok = self._without_spoken_ok(text)
+            if said_ok:
+                log.info("telegram: a voice note's \"allowed, allowed\" was not counted")
+                if not words:
+                    return VOICE_OK      # whatever waits keeps waiting for a typed OK
+                if self._pending_delete is not None:
+                    # Never an answer to the waiting question, which keeps waiting.
+                    return VOICE_OK + " The question before still waits, so nothing was done."
+                # The request runs as if no OK came with it: power and deletes ask.
+                out = self._remote_typed(words)
+                if self._pending_delete is not None:
+                    out = VOICE_OK + "\n" + str(out or "")
+                return out
+        return self._remote_typed(text)
+
+    def _remote_typed(self, text: str):
+        """_remote's work on cleaned words, where an "allowed, allowed" in them is his
+        typed OK (a voice note's comes here only with the OK taken out)."""
+        from . import redact
+        from .agent import allowed_ahead, confirms, remote_refusal
         power = None if confirms(text) else pc_power(allowed_ahead(text) or text)
         if power:
             had = self._pending_delete
@@ -313,7 +473,9 @@ class AppHooks:
         if not confirms(text) and remote_refusal(allowed_ahead(text) or text):
             had, self._pending_delete = self._pending_delete is not None, None
             log.info("telegram: refused before running")
-            return (DELETE_NO + "\n" if had else "") + PHONE_NEVER
+            from .agent import card_number
+            why = CARD_NO if card_number(allowed_ahead(text) or text) else PHONE_NEVER
+            return (DELETE_NO + "\n" if had else "") + why
         temp, problem = self._hold_secrets(allowed_ahead(text) or text)
         if problem:
             self._pending_delete = None
@@ -338,9 +500,16 @@ class AppHooks:
         try:
             if names_secret(text):
                 toks = secret_tokens(text)
+                if not toks and short_password(text):
+                    return [], PW_SHORT          # can't be masked: never typed
+                if not toks and letters_password(text):
+                    # Held for this run only (redact.run: a word-like secret), so the
+                    # same word in a later ordinary command is neither refused nor
+                    # shown as dots (check finding M2).
+                    toks = [letters_password(text)]
                 if not toks:
                     return [], ASK_PW_FORM
-                redact.hold(text, *toks)
+                hold_tokens(text, toks)
             from . import typer
             got = typer._decide(text)
             if got is not None and got[0] == "type_text":
@@ -555,7 +724,7 @@ class AppHooks:
                 return no
             name, args = decided
             from . import redact
-            if name == "type_text" or redact.held(text):
+            if name == "type_text" or names_secret(text) or redact.held(text):
                 # Never "telegram 'X' -> ..." for words that may be a password (the habit
                 # builder reads those lines; jarvis.redact masks them anyway).
                 log.info("telegram command -> %s (words not logged)", name)
@@ -576,7 +745,8 @@ class AppHooks:
                 saved = {k: getattr(tools, k, None) for k in REMOTE_FLAGS}
                 tools.screen_allowed = True
                 tools.remote = True
-                tools.secrets_allowed = True
+                # Never for a voice note: a heard password is never typed (2026-12-04).
+                tools.secrets_allowed = not getattr(_RUN, "heard", False)
                 tools.email_allowed = True
                 tools.delete_allowed = bool(delete)
                 tools.heard = text if name != "steps" else None
@@ -595,6 +765,7 @@ class AppHooks:
                 if tools is not None:
                     for k, v in saved.items():
                         setattr(tools, k, v)
+            self._hold_box_words(text, decided, result)
             from .tools import Confirm, Failed, Question
             if isinstance(result, Failed):
                 log.info("telegram: the command failed (Failed)")
@@ -611,6 +782,34 @@ class AppHooks:
             self._remote_tid = None
             app._busy.release()
 
+    @staticmethod
+    def _hold_box_words(text: str, decided: tuple, result) -> None:
+        """Words he sent to be typed turned out to be aimed at a password, code or
+        payment box (the typer refused that box): they may be a password, so they are
+        held like one before the reply is built. A voice note's "Heard:" line then shows
+        dots (join 2026-12-04, check finding M1). Nothing was typed, so they are held for
+        this run only, whatever their shape (a phrase too, join check finding N1); only
+        their password-like tokens ("Zebra9!x") stay held for good."""
+        try:
+            from . import redact, typer
+            if typer.SECRET_BOX not in str(result or ""):
+                return
+            name, args = decided
+            steps = [(name, args or {})]
+            if name == "steps":
+                steps = [((s.get("tool"), s.get("args") or {}) if isinstance(s, dict)
+                          else (s[0], s[1] or {})) for s in (args or {}).get("steps", [])]
+            words = [str(a.get("text") or "") for t, a in steps
+                     if t == "type_text" and isinstance(a, dict)]
+            if words:
+                redact.hold(text, *words, run_only=True)
+                toks = [t for w in words for t in secret_tokens(w)
+                        if not _NAME_SHAPE.fullmatch(t.strip(_EDGE))]
+                if toks:
+                    redact.hold(*toks)
+        except Exception:
+            log.debug("telegram: couldn't hold the typed words", exc_info=True)
+
     def _remote_limited(self, text: str):
         """The 2026-11-20 phone rules (`[telegram_link] full_access = false`)."""
         app = self.app
@@ -622,12 +821,19 @@ class AppHooks:
             return PHONE_TIER
         if not app._busy.acquire(timeout=20.0):
             return "I'm busy with a command at the PC. Try again in a moment."
+        # A password in the words is held before anything logs them (jarvis.redact), as
+        # with full access. Typing it stays refused here, so no "send it as" reply.
+        temp, _ = self._hold_secrets(text)
         try:
             try:
                 name, args = app._decide_words(text)
             except Exception as e:
                 return str(e) or "I couldn't work that out."
-            log.info("telegram %r -> %s %s", text, name, args)
+            from . import redact
+            if name == "type_text" or names_secret(text) or redact.held(text):
+                log.info("telegram command -> %s (words not logged)", name)
+            else:
+                log.info("telegram %r -> %s %s", text, name, args)
             if name == "ignore":
                 return "I didn't get that as a command."
             # Steps come as (name, args) pairs or Claude's {"tool", "args"} dicts.
@@ -665,4 +871,6 @@ class AppHooks:
             out = str(result or "Done.")
             return out if not is_refusal(out) else out
         finally:
+            from . import redact
+            redact.release(*temp)
             app._busy.release()

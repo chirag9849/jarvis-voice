@@ -25,7 +25,7 @@ def load(name):
 
 class ScriptsAreAscii(unittest.TestCase):
     def test_windows_scripts_are_ascii(self):
-        for name in ("Install-Suite.cmd", "Install-Suite.ps1", "SuiteApp.ps1"):
+        for name in ("Install-Suite.cmd", "Install-Suite-Trial.cmd", "Install-Suite.ps1", "SuiteApp.ps1"):
             data = (ROOT / "suite" / name).read_bytes()
             self.assertTrue(all(b < 128 for b in data), name)
 
@@ -43,8 +43,8 @@ def fake_jarvis(base: Path, with_suite=True) -> Path:
     if with_suite:
         suite = j / "suite"
         suite.mkdir()
-        for name in ("__init__.py", "__main__.py", "cli.py", "Install-Suite.cmd", "Install-Suite.ps1",
-                     "SuiteApp.ps1"):
+        for name in ("__init__.py", "__main__.py", "cli.py", "Install-Suite.cmd", "Install-Suite-Trial.cmd",
+                     "Install-Suite.ps1", "SuiteApp.ps1"):
             (suite / name).write_text("# " + name + "\n", encoding="ascii")
     return j
 

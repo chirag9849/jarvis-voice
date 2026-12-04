@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from . import tasks
 from .context import Ctx
@@ -11,7 +11,15 @@ from .plan import apply_plan, build_plan, resolve_argv, setup_id, venv_looks_mad
 from .world import NetworkError
 
 
+TRIAL_NOTE = ("This is a trial install: it does not start or stop apps. Install the Suite normally (not as a trial) "
+              "to use them.")
+
+
 def is_running(ctx: Ctx, part) -> bool:
+    if ctx.trial:
+        # a trial shares the PC with a real install (the owner's own): its ports and mutexes may answer for apps
+        # this trial never started, so a trial never asks and never treats them as its own
+        return False
     kind, value = part.running["kind"], part.running["value"]
     w = ctx.world
     if kind == "mutex":
@@ -39,6 +47,8 @@ def missing_keys(ctx: Ctx, part) -> list:
 
 def start_part(ctx: Ctx, part, wait_s: float = 8) -> tuple[bool, str]:
     """(ok, plain words). Refuses when access is switched off, the part is not set up, or a required key is missing."""
+    if ctx.trial:
+        return False, TRIAL_NOTE
     blocked = ctx.access.block_message()
     if blocked:
         return False, blocked
@@ -63,6 +73,8 @@ def start_part(ctx: Ctx, part, wait_s: float = 8) -> tuple[bool, str]:
 
 
 def stop_part(ctx: Ctx, part, wait_s: float = 8) -> tuple[bool, str]:
+    if ctx.trial:
+        return False, TRIAL_NOTE
     if not is_running(ctx, part):
         return True, f"{part.title} is not running."
     stop = part.stop
@@ -73,6 +85,9 @@ def stop_part(ctx: Ctx, part, wait_s: float = 8) -> tuple[bool, str]:
     if not ok and fallback:
         ok = _send_stop(ctx, part, fallback)       # the normal stop was not there (an older version of the part)
     if not ok:
+        # nobody took the stop (an agent with no /stop route answers 404): end the part's own programs instead
+        if _end_own_processes(ctx, part) and _wait(ctx, part, False, wait_s):
+            return True, f"{part.title} is stopped."
         return False, f"{part.title} did not accept the stop request."
     if _wait(ctx, part, False, wait_s):
         return True, f"{part.title} is stopped."
@@ -80,7 +95,21 @@ def stop_part(ctx: Ctx, part, wait_s: float = 8) -> tuple[bool, str]:
         _send_stop(ctx, part, fallback)            # it heard the stop and kept running
         if _wait(ctx, part, False, wait_s):
             return True, f"{part.title} is stopped."
+    if _end_own_processes(ctx, part) and _wait(ctx, part, False, wait_s):
+        return True, f"{part.title} is stopped."
     return False, f"{part.title} was asked to stop but is still running."
+
+
+def _end_own_processes(ctx: Ctx, part) -> bool:
+    """The last resort: end the programs that run from this part's OWN venv inside the install folder (and their
+    children). A copy of the same app installed elsewhere on the PC runs from another folder and is never touched."""
+    venv = ctx.layout.venv(part.id)
+    if not venv.exists():
+        return False
+    try:
+        return bool(ctx.world.end_venv_processes(str(venv)))
+    except NotImplementedError:
+        return False
 
 
 def _send_stop(ctx: Ctx, part, stop: dict) -> bool:
@@ -90,10 +119,11 @@ def _send_stop(ctx: Ctx, part, stop: dict) -> bool:
     if kind == "port":
         port, _, path = str(value).partition("/")
         try:
-            ctx.world.http("POST", f"http://127.0.0.1:{int(port)}/{path or 'stop'}", b"", {}, timeout=5)
+            reply = ctx.world.http("POST", f"http://127.0.0.1:{int(port)}/{path or 'stop'}", b"", {}, timeout=5)
         except NetworkError:
             return False
-        return True
+        # only a yes counts: a server with no stop route answers 404 and keeps running (release check 2026-12-04)
+        return 200 <= int(getattr(reply, "status", 0) or 0) < 300
     return ctx.world.run(resolve_argv(part, value, ctx.layout, ctx.platform), cwd=str(part.folder), timeout=60).code == 0
 
 
@@ -149,7 +179,7 @@ def checks(ctx: Ctx, quick: bool = False) -> list:
         else:
             rows.append(_row("activation", "", "Activation", "NOT YET", ctx.access.message_for(state), fix=True))
         if ctx.platform == "windows":
-            ok = bool(ctx.state.read().get("check_task")) and (quick or ctx.world.task_exists(tasks.CHECK_TASK))
+            ok = bool(ctx.state.read().get("check_task")) and (quick or ctx.world.task_exists(_check_name(ctx)))
             rows.append(_row("task:check", "", "Hourly access check", "OK" if ok else "NOT YET",
                              "" if ok else "The task that checks access once an hour is not set up.", fix=not ok))
     for p in selected:
@@ -176,7 +206,8 @@ def checks(ctx: Ctx, quick: bool = False) -> list:
             else:
                 rows.append(_row(f"key:{k['env']}", p.id, label, "OPTIONAL", k["why"], fix=True))
         if p.at_sign_in and ctx.platform == "windows":
-            ok = bool(entry.get("task")) and (quick or ctx.world.task_exists(tasks.task_name(p.id, p.task_name)))
+            name = entry.get("task_name") or tasks.task_name(p.id, p.task_name, ctx.trial)
+            ok = bool(entry.get("task")) and (quick or ctx.world.task_exists(name))
             rows.append(_row(f"task:{p.id}", p.id, f"{p.title}: starts at sign-in", "OK" if ok else "NOT YET",
                              "" if ok else "The sign-in task is not set up.", fix=not ok))
     return rows
@@ -193,7 +224,9 @@ def statuses(ctx: Ctx, quick: bool = False) -> dict:
         if not p.runs_on(ctx.platform):
             continue
         running = is_running(ctx, p)
-        if blocked and access == "busy":
+        if ctx.trial:
+            word, note = "trial", "A trial install: it is set up but never started."
+        elif blocked and access == "busy":
             word, note = ("running" if running else "stopped"), "Access could not be read just now."
         elif blocked:
             word, note = "off", "Switched off until access is confirmed."
@@ -206,10 +239,10 @@ def statuses(ctx: Ctx, quick: bool = False) -> dict:
         entry = ctx.state.part(p.id)
         rows.append({"id": p.id, "title": p.title, "about": p.about, "status": word, "note": note,
                      "version": entry.get("release") or p.version, "can_stop": bool(p.stop) and running,
-                     "can_start": not running and not blocked, "source": bool(p.source)})
+                     "can_start": not running and not blocked and not ctx.trial, "source": bool(p.source)})
     from . import addagent, site
     agents = addagent.agents_dir(ctx.layout)
-    return {"mode": ctx.mode, "access": access, "message": blocked or "", "platform": ctx.platform,
+    return {"mode": ctx.mode, "trial": ctx.trial, "access": access, "message": blocked or "", "platform": ctx.platform,
             "parts": rows, "checks": found, "problems": [{"folder": str(f), "why": w} for f, w in ctx.problems],
             # the window offers "Add an agent" and "My agent website" only when this install has the agents
             "can_add_agent": (agents / "_template" / "suite.json").is_file(),
@@ -226,9 +259,12 @@ def fix(ctx: Ctx, check_id: str, ask, ask_secret, say=print) -> bool:
     if kind == "activation":
         return friend.interactive_activate(ctx.access, ask, say) == 0
     if kind == "key":
+        if ctx.trial:
+            say("A trial install saves no keys.")
+            return False
         value = ask_secret(f"Type or paste {rest} (it is not shown), then press Enter:")
         try:
-            keys.save_key(ctx.world, ctx.parts, rest, value or "")
+            keys.save_key(ctx.world, ctx.parts, rest, value or "", trial=ctx.trial)
         except keys.KeyProblem as err:
             say(str(err))
             return False
@@ -236,7 +272,7 @@ def fix(ctx: Ctx, check_id: str, ask, ask_secret, say=print) -> bool:
         return True
     sel = [p.id for p in ctx.selected()]
     plan = build_plan(ctx.parts, ctx.layout, ctx.platform, sel, friend=ctx.mode == "friend",
-                      user=ctx.world.account(), python_exe=ctx.world.python_exe())
+                      user=ctx.world.account(), python_exe=ctx.world.python_exe(), trial=ctx.trial)
     if kind == "task":
         plan.steps = [s for s in plan.steps if s.id == check_id]
     elif kind in ("venv", "deps", "setup"):
@@ -260,8 +296,8 @@ def _drop_task(ctx: Ctx, pid: str, entry) -> str | None:
         return None                                     # this install made no sign-in task for it
     part = next((p for p in ctx.parts if p.id == pid), None)
     name = entry.get("task_name") if isinstance(entry.get("task_name"), str) and entry.get("task_name") else \
-        tasks.task_name(pid, part.task_name if part else "")
-    if ctx.world.task_exists(name) and not ctx.world.task_remove(name):
+        tasks.task_name(pid, part.task_name if part else "", ctx.trial)
+    if ctx.world.task_exists(name) is not False and not ctx.world.task_remove(name):
         return name
     ctx.state.set_part(pid, task=False)
     return None
@@ -308,25 +344,79 @@ def remove(ctx: Ctx, say=print) -> int:
         if name:
             left.append(name)
     if ctx.state.read().get("check_task"):
-        if ctx.world.task_exists(tasks.CHECK_TASK) and not ctx.world.task_remove(tasks.CHECK_TASK):
-            left.append(tasks.CHECK_TASK)
+        name = _check_name(ctx)
+        if ctx.world.task_exists(name) is not False and not ctx.world.task_remove(name):
+            left.append(name)
         else:
             ctx.state.set_flag("check_task", False)
+    # the shortcuts the installer made and recorded (note-shortcut), and only those
+    kept = []
+    for path in shortcuts(ctx):
+        if _shortcut_why(path):
+            continue        # recorded before the names were limited: never deleted, and dropped from the list
+        if not ctx.world.delete_file(path):
+            kept.append(path)
+            left.append(path)
+    ctx.state.set_flag("shortcuts", kept)
     if left:
         say("Windows did not let these tasks be removed: " + ", ".join(left) + ". Open PowerShell with 'Run as "
             f"administrator', go to {ctx.layout.root} and run the same command again.")
         return 1
     ctx.state.set_flag("selected", [])
+    if ctx.trial:
+        say("The trial's tasks and shortcuts are removed. No app was started and no key was saved by it.")
+        say(f"To finish, delete the folder {ctx.layout.root}.")
+        return 0
     say("The Suite's sign-in tasks are removed" + (", and its apps are stopped." if not still else
         ". These apps did not stop: " + ", ".join(still) + ". Close them, or sign out of Windows."))
-    say(f"To finish, delete the folder {ctx.layout.root} and the Suite shortcuts on your desktop and in the Start "
-        "menu. That also deletes the apps' own data, such as Jarvis's memory and logs.")
+    say(f"To finish, delete the folder {ctx.layout.root}. That also deletes the apps' own data, such as Jarvis's "
+        "memory and logs.")
     saved = [r["env"] for r in keys.key_rows(ctx.parts, ctx.world) if r["saved"]]
     if saved:
         say("Your keys are kept as user settings, because other programs may use them: " + ", ".join(saved) + ". "
             "To remove one, run this in PowerShell with its name: "
             "[Environment]::SetEnvironmentVariable(\"NAME\", $null, \"User\")")
     return 0
+
+
+def _check_name(ctx: Ctx) -> str:
+    name = ctx.state.read().get("check_task_name")
+    return name if isinstance(name, str) and name else tasks.check_task(ctx.trial)
+
+
+SHORTCUT_NAMES = ("suite.lnk", "suite trial.lnk")       # the names Install-Suite.ps1 gives them
+SHORTCUT_FOLDERS = ("desktop", "programs")
+
+
+def shortcuts(ctx: Ctx) -> list:
+    got = ctx.state.read().get("shortcuts")
+    return [p for p in got if isinstance(p, str)] if isinstance(got, list) else []
+
+
+def _shortcut_why(path: str) -> str | None:
+    target = Path(path)
+    if target.suffix.lower() != ".lnk":
+        return "Only a shortcut (.lnk) can be recorded."
+    if not (target.is_absolute() or PureWindowsPath(path).is_absolute()):
+        return "Give the shortcut's full path."
+    win = PureWindowsPath(path) if "\\" in path else target
+    if win.name.lower() not in SHORTCUT_NAMES or win.parent.name.lower() not in SHORTCUT_FOLDERS:
+        return "Only the Suite's own shortcut on the Desktop or in the Start Menu can be recorded."
+    return None
+
+
+def note_shortcut(ctx: Ctx, path: str) -> str | None:
+    """Record a shortcut the installer made, so remove deletes it (and nothing else). None when recorded, else why
+    not. Only a .lnk file given by its full path is taken, and only the Suite's own shortcut names in a Desktop or
+    Start Menu Programs folder (check 2026-12-04: remove deletes what is recorded here)."""
+    why = _shortcut_why(path)
+    if why:
+        return why
+    target = Path(path)
+    have = shortcuts(ctx)
+    if str(target) not in have:
+        ctx.state.set_flag("shortcuts", have + [str(target)])
+    return None
 
 
 def as_json(data) -> str:

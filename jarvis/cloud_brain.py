@@ -141,8 +141,11 @@ class ClaudeBrain(Brain):
         # The tools travel as real tools, so the prompt doesn't list them again.
         self.system = system_prompt(cfg)
         self.tools = claude_tools()
-        # A call slower than this goes to the local model's answer (median was 0.96 s).
-        self.timeout = float(cfg.get("claude_timeout", 4.0))
+        # The longest Claude's call may take (median 0.96 s). Longer than the point where
+        # the backup is warmed (backup_warm_after_s, 4 s): on 2026-12-04 the call was cut at
+        # 4.0 s, the same second the backup began to load, so an answer due at 4.5 s was
+        # thrown away. By 8 s the backup, loaded and asked from 4 s on, has its answer.
+        self.timeout = float(cfg.get("claude_timeout", 8.0))
         self.client = client
         self.clock = clock or REAL_CLOCK
         # The local model as the backup: a LocalBackup (loaded only when needed), or any

@@ -1,6 +1,13 @@
 # Installs the Suite (Jarvis, Second Brain and your agents) on this PC.
 #   Install-Suite.ps1                    first install: asks what you want, asks for keys
 #   Install-Suite.ps1 -Update ...        an update: no questions, keeps your keys, settings and data
+#   Install-Suite-Trial.cmd -Select jarvis,second-brain
+#                                        a trial (that launcher adds -Trial -NoKeys -SkipSetup and never elevates): its
+#                                        own folder (SuiteTrial), task names ("Suite Trial - ..."), tasks switched off,
+#                                        no keys, no PIN used, no app started; "python -m suite remove" undoes it.
+#   A normal install stops before it copies anything when a chosen app already runs or is installed on this PC some
+#   other way ("python -m suite preflight"); the trial launcher is the way to try the Suite on such a PC.
+#                                        -Select, -NoKeys and -SkipSetup also work on their own (no questions asked).
 # All the real work is done by "python -m suite ..." (plain Python). This file asks the questions and calls it.
 # Keep this file ASCII only: Windows PowerShell 5.1 misreads anything else.
 param(
@@ -13,7 +20,11 @@ param(
     [switch]$Elevate,
     [string]$AsUser = "",
     [string]$AsSid = "",
-    [switch]$Pause
+    [switch]$Pause,
+    [switch]$Trial,
+    [string[]]$Select = @(),
+    [switch]$NoKeys,
+    [switch]$SkipSetup
 )
 $ErrorActionPreference = "Stop"
 
@@ -38,8 +49,9 @@ function Find-Python {
     $tries = @()
     if ($PythonExe) { $tries += ,@($PythonExe) }
     if (-not ($AsSid -and $PythonExe)) {
-        $tries += ,@("py", "-3.13")
+        # 3.12 first: it is the version every part is tested with (3.13 has fewer ready-made packages)
         $tries += ,@("py", "-3.12")
+        $tries += ,@("py", "-3.13")
         $tries += ,@("py", "-3")
         $tries += ,@("python")
         $dirs = @()
@@ -51,8 +63,10 @@ function Find-Python {
             foreach ($f in $found) { $tries += ,@($f.FullName) }
         }
     }
+    # 64-bit only: the parts' packages (onnxruntime, PySide6...) have no 32-bit builds
     $code = "import sys; s=chr(92); w='WindowsApps' in (sys.executable+s+sys.base_prefix).split(s); " +
-        "print('store' if w else (sys.executable if sys.version_info >= (3, 12) else ''))"
+        "print('store' if w else (sys.executable if sys.version_info >= (3, 12) and sys.maxsize > 2**32 else ''))"
+    $ErrorActionPreference = "Continue"           # a Python that writes to stderr must not stop the search
     foreach ($t in $tries) {
         try {
             $exe = $t[0]
@@ -99,6 +113,7 @@ if ((Test-Path (Join-Path $pack "suite.json")) -and -not (Test-Path (Join-Path $
         "app on its own, follow the README in " + $pack + " instead.")
 }
 
+if ($Trial -and $Elevate) { Stop-Here "A trial never runs elevated. Run Install-Suite-Trial.cmd from a normal window." }
 if ($Elevate) {
     # Python is found (or installed) here, as the signed-in person, before Windows asks for permission: the elevated
     # half may run as another account, whose own Python the sign-in tasks could not use.
@@ -108,6 +123,10 @@ if ($Elevate) {
         "-AsUser", ('"' + $me.Name + '"'), "-AsSid", $me.User.Value, "-Pause", "-PythonExe", ('"' + $found + '"'))
     if ($Target) { $again += @("-Target", ('"' + $Target.TrimEnd("\") + '"')) }
     if ($Update) { $again += "-Update" }
+    if ($Trial) { $again += "-Trial" }
+    if ($NoKeys) { $again += "-NoKeys" }
+    if ($SkipSetup) { $again += "-SkipSetup" }
+    if ($Select.Count -gt 0) { $again += @("-Select", ($Select -join ",")) }
     try { $run = Start-Process -FilePath "powershell.exe" -ArgumentList $again -Verb RunAs -Wait -PassThru }
     catch { Write-Host "Windows did not give permission, so nothing was installed." -ForegroundColor Yellow; exit 1 }
     exit $run.ExitCode
@@ -143,9 +162,11 @@ function User-Folder($name, $fallback) {
     return Join-Path $home1 $fallback
 }
 
+$folderName = "Suite"
+if ($Trial) { $folderName = "SuiteTrial" }        # never the folder of a real install
 if (-not $Target) {
-    if ($AsSid) { $Target = Join-Path (Profile-Dir) "AppData\Local\Suite" }
-    else { $Target = Join-Path $env:LOCALAPPDATA "Suite" }
+    if ($AsSid) { $Target = Join-Path (Profile-Dir) ("AppData\Local\" + $folderName) }
+    else { $Target = Join-Path $env:LOCALAPPDATA $folderName }
 }
 $script:py = ""
 
@@ -157,8 +178,33 @@ function Suite {
 }
 
 function Suite-Json {
+    # Only standard output is JSON. Under "Stop", Windows PowerShell 5.1 turns a native program's first stderr line
+    # (a Python warning) into an error when stderr is redirected, so stderr goes to the screen and the preference is
+    # relaxed here only.
+    $ErrorActionPreference = "Continue"
     $acct = $script:acct
-    $text = & $script:py -u -E -s -m suite --root $Target @acct @args 2>&1 | Out-String
+    $text = & $script:py -u -E -s -m suite --root $Target @acct @args | Out-String
+    if (-not $text.Trim()) { Stop-Here ("The Suite gave no answer to: " + ($args -join " ")) }
+    return ($text | ConvertFrom-Json)
+}
+
+function Pack-Suite {
+    # "python -m suite" run on the unzipped pack itself (its parts), before anything is copied. Its own folder is the
+    # working folder, so the package is the pack's. Returns the exit code; the words go to the screen.
+    $ErrorActionPreference = "Continue"
+    $acct = $script:acct
+    Push-Location -LiteralPath $pack
+    try { & $script:py -u -E -s -m suite --root $pack @acct @args | Out-Host; return $LASTEXITCODE }
+    finally { Pop-Location }
+}
+
+function Pack-Json {
+    $ErrorActionPreference = "Continue"
+    $acct = $script:acct
+    Push-Location -LiteralPath $pack
+    try { $text = & $script:py -u -E -s -m suite --root $pack @acct @args | Out-String }
+    finally { Pop-Location }
+    if (-not $text.Trim()) { Stop-Here ("The Suite gave no answer to: " + ($args -join " ")) }
     return ($text | ConvertFrom-Json)
 }
 
@@ -255,11 +301,15 @@ function Ask-Keys($chosen) {
 function Make-Shortcuts {
     $shell = New-Object -ComObject WScript.Shell
     $app = Join-Path $Target "suite\SuiteApp.ps1"
+    $name = "Suite.lnk"
+    if ($Trial) { $name = "Suite Trial.lnk" }
     $targets = @(
-        (Join-Path (User-Folder "Desktop" "Desktop") "Suite.lnk"),
-        (Join-Path (User-Folder "Programs" "AppData\Roaming\Microsoft\Windows\Start Menu\Programs") "Suite.lnk")
+        (Join-Path (User-Folder "Desktop" "Desktop") $name),
+        (Join-Path (User-Folder "Programs" "AppData\Roaming\Microsoft\Windows\Start Menu\Programs") $name)
     )
     foreach ($lnk in $targets) {
+        # recorded first, so "python -m suite remove" deletes exactly the shortcuts this installer made
+        Suite note-shortcut $lnk | Out-Null
         $s = $shell.CreateShortcut($lnk)
         $s.TargetPath = "powershell.exe"
         $s.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$app`" -Root `"$Target`" -Python `"$script:py`""
@@ -271,10 +321,42 @@ function Make-Shortcuts {
 
 # ---------------------------------------------------------------- the install
 
+# -Select a,b from cmd.exe arrives as one string: split it
+$Select = @($Select | ForEach-Object { $_ -split "," } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+
+try {
 Say "Suite installer"
 Say "---------------"
 $script:py = Get-Python
 Say ("Python: " + $script:py)
+
+if ($Trial -and $Update) { Stop-Here "A trial is never updated. Remove it (python -m suite remove) and make a new one." }
+
+if ($Update) {
+    $state = Get-Content -Raw -Path (Join-Path $Target "data\install.json") -ErrorAction SilentlyContinue
+    $chosen = @()
+    if ($state) {
+        $old = ConvertFrom-Json $state
+        if ($old.trial -eq $true) { Stop-Here "This folder holds a trial install. A trial is never updated, so nothing was changed." }
+        $chosen = @($old.selected)
+    }
+    if ($chosen.Count -eq 0) { Stop-Here "There is no earlier install to update (data\install.json has no parts)." }
+} else {
+    # The choice and the checks come from the pack itself, before anything is copied into the install folder: a refusal
+    # leaves that folder exactly as it was (check 2026-12-04).
+    $parts = Pack-Json parts --json
+    foreach ($problem in $parts.problems) { Say ("Skipped " + $problem.folder + ": " + $problem.why) }
+    if (@($parts.parts).Count -eq 0) { Stop-Here $parts.hint }
+    if ($Select.Count -gt 0) { $chosen = $Select }       # no questions (a test run, or a script)
+    else { $chosen = Ask-Parts $parts.parts }
+    if ($chosen.Count -eq 0) { Stop-Here "Nothing was ticked, so nothing was installed." }
+    $pre = @("preflight", "--into", $Target)
+    if ($Trial) { $pre += "--trial" }
+    $pre += "--select"
+    $pre += $chosen
+    $code = Pack-Suite @pre
+    if ($code -ne 0) { Stop-Here "Nothing was installed and nothing on this PC was changed." }
+}
 
 Copy-Pack
 Say ("Files are in " + $Target)
@@ -282,32 +364,33 @@ Say ("Files are in " + $Target)
 # .cmd starts in suite\ and an elevated window in System32, so every command from here on runs in the install folder.
 Set-Location -LiteralPath $Target
 
-if ($Update) {
-    $state = Get-Content -Raw -Path (Join-Path $Target "data\install.json") -ErrorAction SilentlyContinue
-    $chosen = @()
-    if ($state) { $chosen = @((ConvertFrom-Json $state).selected) }
-    if ($chosen.Count -eq 0) { Stop-Here "There is no earlier install to update (data\install.json has no parts)." }
-} else {
-    # Friend mode only: the PIN. Open mode has no activation files and skips this.
-    if ((Test-Path (Join-Path $Target "suite\activation_public.json")) -and (Test-Path (Join-Path $Target "suite\invite.json"))) {
+if (-not $Update) {
+    # Friend mode only: the PIN. Open mode has no activation files and skips this; a trial never uses up a PIN.
+    $friendCopy = (Test-Path (Join-Path $Target "suite\activation_public.json")) -and (Test-Path (Join-Path $Target "suite\invite.json"))
+    if ($friendCopy -and -not $Trial) {
         Say ""
         $code = Suite activate
         if ($code -ne 0) { Stop-Here "The Suite was not activated, so nothing was installed. Run this installer again with your PIN." }
     }
-    $parts = Suite-Json parts --json
-    foreach ($problem in $parts.problems) { Say ("Skipped " + $problem.folder + ": " + $problem.why) }
-    if (@($parts.parts).Count -eq 0) { Stop-Here $parts.hint }
-    $chosen = Ask-Parts $parts.parts
-    if ($chosen.Count -eq 0) { Stop-Here "Nothing was ticked, so nothing was installed." }
-    Ask-Keys $chosen
+    if ($Trial -or $NoKeys) { Say "No keys are asked for. Add them later in the Suite window (Setup checks, Fix)." }
+    else { Ask-Keys $chosen }
 }
 
 Say ""
 Say "Setting up (the first time takes a while: it downloads Python packages and models)..."
-$code = Suite apply --select @chosen
+$applyArgs = @()
+if ($Trial) { $applyArgs += "--trial" }
+if ($SkipSetup) { $applyArgs += "--skip-setup" }
+$applyArgs += "--select"
+$applyArgs += $chosen
+$code = Suite apply @applyArgs
 Make-Shortcuts
 Say ""
 if ($code -eq 0) { Say "Done. Open Suite from your desktop or Start menu." }
 else { Say "Done, but some steps need attention. Open Suite and use Fix in the setup list." }
 if ($Pause) { Read-Host "Press Enter to close this window" | Out-Null }
 exit $code
+} catch {
+    # anything unexpected ends with words and a paused window, never a window that closes before it can be read
+    Stop-Here ("The installer stopped: " + $_.Exception.Message + " (line " + $_.InvocationInfo.ScriptLineNumber + ")")
+}

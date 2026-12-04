@@ -8,7 +8,6 @@
             ["python", "scripts/setup_models.py", "--yes"]],
   "start": ["pythonw", "-m", "jarvis", "--startup"],
   "stop": {"kind": "event", "value": "Local\\JarvisStop"},
-  "stop_fallback": {"kind": "command", "value": ["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match '-m jarvis' -and $_.Name -match '^pythonw?\\.exe$' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"]},
   "running": {"kind": "mutex", "value": "Local\\JarvisVoiceAssistant"},
   "keys": [
     {"env": "ANTHROPIC_API_KEY", "need": "required", "why": "Jarvis thinks with Claude. Get a key at console.anthropic.com."},

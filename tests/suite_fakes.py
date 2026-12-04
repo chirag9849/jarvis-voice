@@ -48,6 +48,7 @@ class FakeWorld(World):
         self.ports: set = set()
         self.processes: set = set()
         self.tasks: dict = {}
+        self.task_unknown: set = set()     # names Windows cannot answer for (task_exists gives None)
         self.task_ok = True
         self.requests: list = []
         self.http_handler = lambda method, url, body, headers: (_ for _ in ()).throw(NetworkError("offline"))
@@ -56,6 +57,11 @@ class FakeWorld(World):
         self.live_code = 0
         self.live: list = []
         self.on_spawn = None
+        self.ended: list = []             # venv folders end_venv_processes was asked about
+        self.end_ok = True
+        self.on_end = None                # fn(world, venv_dir)
+        self.deleted: list = []
+        self.delete_ok = True
 
     def platform(self): return self._platform
     def machine_id(self): return self.machine
@@ -100,12 +106,22 @@ class FakeWorld(World):
         return self.task_ok
 
     def task_remove(self, name): return self.tasks.pop(name, None) is not None
-    def task_exists(self, name): return name in self.tasks
+    def task_exists(self, name): return None if name in self.task_unknown else name in self.tasks
 
     def http(self, method, url, body=None, headers=None, timeout=30, max_bytes=4 << 20):
         self.requests.append({"method": method, "url": url, "body": body, "headers": headers})
         got = self.http_handler(method, url, body, headers or {})
         return got
+
+    def end_venv_processes(self, venv_dir):
+        self.ended.append(venv_dir)
+        if self.on_end:
+            self.on_end(self, venv_dir)
+        return self.end_ok
+
+    def delete_file(self, path):
+        self.deleted.append(path)
+        return self.delete_ok
 
     def now(self): return self.clock
 

@@ -192,6 +192,14 @@ class VoiceTests(WiringBase):
         self.assertEqual(text.markup, MARK)
         self.assertEqual(tg._st["side"][0][0], "sendChatAction")
 
+    def test_voice_notes_are_marked_heard_and_typed_ones_are_not(self):
+        # The hooks must know a voice note from typed words: only a typed "allowed,
+        # allowed" counts for the PC's power and deletes (a design rule).
+        self.run_voice(Heard("pause the music"))
+        tg.handle(self.msg("pause the music"))
+        tg.handle(self.tap("b:x1"))
+        self.assertEqual(self.hooks.voice_notes, [True, False, False])
+
     def test_could_not_hear_is_said(self):
         self.run_voice("I couldn't hear anything in that.")
         self.assertEqual(self.hooks.commands, [])
@@ -325,6 +333,124 @@ class AppHooksLastRemote(unittest.TestCase):
             h._run_remote("play the thing")
         self.assertTrue(any("the command failed (Failed)" in m for m in lg.output))
         self.assertFalse(h.last_remote["ok"])
+
+
+class VoiceNoteOkTests(WiringBase):
+    """A voice note heard as "restart my pc, allowed allowed" must not restart the PC: rule
+    81 takes only his typed "allowed, allowed". The real AppHooks, fake app and shutdown."""
+    def setUp(self):
+        super().setUp()
+        import test_telegram_full as full
+        from jarvis import apphooks
+        self.apphooks = apphooks
+        hb = full.HooksBase("run")
+        hb.setUp()
+        self.addCleanup(hb.doCleanups)
+        h, self.app, self.seen = hb.hooks()
+        tg._st["hooks"] = h
+        for p in (mock.patch.object(apphooks, "_power_cmd", return_value=True),
+                  mock.patch.object(tg, "full_access", return_value=True)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.cmd = apphooks._power_cmd
+
+    def voice(self, words, update=None):
+        v = FakeVoice(Heard(words))
+        with mock.patch.object(tg, "_voice", return_value=v):
+            tg.handle(update or self.voice_msg())
+
+    def test_spoken_ok_in_the_note_never_restarts(self):
+        self.voice("restart my pc, allowed allowed")
+        self.cmd.assert_not_called()
+        (_, text), = self.drained()
+        self.assertIn(self.apphooks.VOICE_OK, text)
+        self.assertIn("Restart the PC?", text)
+        # His typed "allowed, allowed" then runs it.
+        tg.handle(self.msg("allowed, allowed"))
+        self.cmd.assert_called_once_with("restart")
+
+    def test_spoken_ok_never_answers_the_question(self):
+        tg.handle(self.msg("shut down the computer"))
+        self.voice("allowed, allowed")
+        self.cmd.assert_not_called()
+        self.assertIn(self.apphooks.VOICE_OK, self.drained()[-1][1])
+
+    def test_without_full_access_the_spoken_ok_is_refused_before_the_hooks(self):
+        with mock.patch.object(tg, "full_access", return_value=False):
+            self.voice("restart my pc, allowed allowed")
+        self.cmd.assert_not_called()
+        self.assertEqual(self.seen, [])
+        self.assertIn("only counts when you say it at the PC", self.drained()[-1][1])
+
+    def test_a_forwarded_voice_note_with_the_ok_never_runs(self):
+        self.voice("restart my pc, allowed allowed",
+                   self.voice_msg(forward_origin={"type": "user"}))
+        self.cmd.assert_not_called()
+        self.assertEqual(self.seen, [])
+
+
+class VoiceNotePasswordTests(VoiceNoteOkTests):
+    """Check finding M1 (join 2026-12-04): a voice note that carries a password got it back
+    in clear text in the reply's "Heard:" line. A fake voice note, made-up passwords, the
+    real AppHooks and the real reply builder."""
+    SECRETS = (("type my password Hunter2!", "Hunter2"),
+               ("type my password sunshine", "sunshine"),
+               ("my password is Tr0ub4dor, type it", "Tr0ub4dor"),
+               ("enter the otp 482913", "482913"))
+
+    def setUp(self):
+        super().setUp()
+        from jarvis import redact
+        self.redact = redact
+        redact.clear()
+        self.addCleanup(redact.clear)
+
+    def test_a_heard_password_never_comes_back_in_the_reply(self):
+        for words, secret in self.SECRETS:
+            self.redact.clear()
+            with self.assertLogs("jarvis", level="DEBUG") as cm:
+                self.voice(words)
+            (_, text), = self.drained()
+            self.assertNotIn(secret.lower(), text.lower(), words)
+            self.assertTrue(text.startswith(tg.HEARD_SECRET + "\n"), text)
+            self.assertIn(self.apphooks.VOICE_PW, text)
+            self.assertNotIn(secret.lower(), "\n".join(cm.output).lower(), words)
+            self.assertEqual(self.seen, [], words)             # and nothing ran
+            self.assertFalse(self.redact.in_run())
+
+    def test_the_refusals_before_the_hooks_never_echo_it_either(self):
+        self.voice("my password is Zebra9!x " + "and so on " * 40)       # too long
+        text = self.drained()[-1][1]
+        self.assertIn("too long", text)
+        self.assertNotIn("Zebra9", text)
+        with mock.patch.object(tg, "full_access", return_value=False):
+            self.voice("allowed allowed, type my password Zebra9!x")
+        text = self.drained()[-1][1]
+        self.assertIn("only counts when you say it at the PC", text)
+        self.assertNotIn("Zebra9", text)
+        self.assertEqual(self.seen, [])
+
+    def test_an_ordinary_voice_note_is_still_shown_back(self):
+        self.voice("pause the music")
+        (_, text), = self.drained()
+        self.assertTrue(text.startswith("Heard: \"pause the music\"\n"), text)
+        self.assertEqual(len(self.seen), 1)
+
+    def test_a_typed_letters_only_password_is_free_again_once_its_reply_is_built(self):
+        # Check finding M2, through the real reply builder: dots in this reply, and the
+        # ordinary word is neither held nor remembered for the tap buttons afterwards.
+        self.app._decide_words.return_value = ("type_text", {"text": "my password spotify"})
+        self.app._run_decided.side_effect = lambda *a, **k: "Typed spotify."
+        tg.handle(self.msg("type my password spotify"))
+        (_, text), = self.drained()
+        self.assertEqual(text, f"Typed {self.redact.DOTS}.")
+        self.assertIsNone(self.b.after_calls[-1][2])           # no "last command" to offer
+        self.assertFalse(self.redact.in_run())
+        self.assertFalse(self.redact.held("open spotify"))
+        self.app._decide_words.return_value = ("open_app", {"app": "spotify"})
+        self.app._run_decided.side_effect = lambda *a, **k: "Opened Spotify."
+        tg.handle(self.msg("open spotify"))
+        self.assertEqual(self.drained()[-1][1], "Opened Spotify.")
 
 
 if __name__ == "__main__":

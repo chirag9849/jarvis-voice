@@ -85,6 +85,64 @@ ENABLED = {"screenshot", "zoom", "left_click", "double_click", "triple_click", "
 LOOKS = {"screenshot", "zoom", "wait", "cursor_position"}       # change nothing
 LOOK_ONLY_OK = LOOKS | {"scroll", "mouse_move"}                 # all a mail window gets
 CLICKS = {"left_click": 1, "double_click": 2, "triple_click": 3}
+# Switching apps inside one task: only for a task from his Telegram chat with full access
+# (design note: "No, I think it's fine if it switches apps through the Telegram
+# thing"). Claude gets this one extra tool then; a voice task never does.
+SWITCH_TOOL = "switch_app"
+SWITCH_SPEC = {
+    "name": SWITCH_TOOL,
+    "description": ("Bring another app's window to the front and carry on the task there. "
+                    "Only an app the task names, or one already open that the task clearly "
+                    "needs. Jarvis opens an app that isn't running only when the task names "
+                    "it. Never a bank, payment, trading or password app, never a system tool."),
+    "input_schema": {"type": "object",
+                     "properties": {"app": {"type": "string",
+                                            "description": "The app's name, like WhatsApp, "
+                                                           "Spotify, Brave or Excel."}},
+                     "required": ["app"]},
+}
+# What a switch never goes to, by the name asked for (the window found is also judged by
+# classify(), so a bank page in Brave or Windows Security is refused there too).
+SWITCH_NEVER = (
+    (re.compile(r"\b(?:bank\w*|net ?banking|paytm|phone ?pe|g ?pay|google pay|upi|bhim|"
+                r"paypal|wallet|razorpay|credit card|debit card|zerodha|kite|groww|upstox|"
+                r"angel ?one|broker\w*|trading|crypto\w*|binance)\b", re.I),
+     "Jarvis never switches to a bank, payment or trading app."),
+    (re.compile(r"\b(?:passwords?|password manager|1 ?password|bitwarden|keepass\w*|"
+                r"lastpass|dashlane|authenticator|credential\w*|keychain)\b", re.I),
+     "Jarvis never switches to a password manager or a password window."),
+    (re.compile(r"\b(?:terminal|command prompt|cmd|power ?shell|pwsh|registry|regedit|"
+                r"control panel|task manager|windows security|defender|firewall|"
+                r"windows update|device manager|disk management|services|group policy|"
+                r"bios|recovery|uninstall\w*|installer|run box)\b", re.I),
+     "Jarvis never switches to a system tool."),
+)
+# Grants that stay with the window the task started in, even after a switch: deleting,
+# his password, sending email (the "any" grant, the easier tier, goes along).
+HOME_ONLY = ("delete", "secret", "email")
+
+
+def switch_refusal(name: str) -> str | None:
+    """One plain line when a switch to the app named `name` is never allowed, else None."""
+    n = " ".join(str(name or "").split())
+    for rx, msg in SWITCH_NEVER:
+        if rx.search(n):
+            return msg
+    if money_words(n):
+        return SWITCH_NEVER[0][1]
+    return None
+
+
+def _gaming() -> bool:
+    """A GPU game is running (jarvis.games; missing = no game). Tests patch this."""
+    try:
+        from . import games
+    except Exception:
+        return False
+    try:
+        return bool(games.is_gaming())
+    except Exception:
+        return False
 MAX_IMAGES = 20        # above 20 images a request, the API holds them to a smaller size
 RETRY = {"cant", "no_progress", "step_limit", "time_limit", "refusal", "error"}
 HALT = "Not executed: an earlier computer action in this turn failed."
@@ -1057,6 +1115,22 @@ _JUST_PLAY = re.compile(r"^\W*(?:(?:hey\s+)?jarvis\W+)?(?:please\s+)?(?:play|wat
                         r"(?!.*\b(?:and|then|aur|phir|also)\b)", re.I)
 
 
+# A card-length number (13 to 19 digits, spaces or dashes allowed), as in MONEY_HARD.
+CARD_DIGITS = re.compile(r"(?:\d[ -]?){12,18}\d")
+
+
+_TYPE_ASK = re.compile(r"^\W*(?:(?:hey\s+)?jarvis\W+)?(?:please\s+)?(?:type|enter|write|"
+                       r"fill in|put)\b", re.I)
+
+
+def card_number(text: str) -> bool:
+    """A "type ..." request refused only because it holds a card-length number (no other
+    money words): Telegram says so in one line (2026-12-04). It stays refused."""
+    t = text or ""
+    return bool(_TYPE_ASK.search(t) and CARD_DIGITS.search(t)
+                and not money_words(CARD_DIGITS.sub(" ", t)))
+
+
 def money_words(text: str) -> bool:
     """Money in the words (MONEY_SECRET or MONEY_WORDS). A plain play / search request
     is checked only for real payment details (MONEY_HARD): its words are a title."""
@@ -1225,6 +1299,8 @@ def unicode_inputs(text: str) -> list[INPUT]:
 
 
 def _send(inputs: list[INPUT]) -> None:
+    from . import inputwatch
+    inputwatch.own("any")                     # not his: the input watch skips it
     arr = (INPUT * len(inputs))(*inputs)
     sent = _u32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
     if sent != len(inputs):
@@ -1605,8 +1681,17 @@ class ScreenTask:
 
     def __init__(self, goal: str, window=None, progress=None, cancel=None, *, client=None,
                  cfg: dict | None = None, act: bool = True, desktop=None, clock=None,
-                 sleep=None, grants=None, command: str | None = None):
+                 sleep=None, grants=None, command: str | None = None,
+                 switch_apps: int = 0, opener=None):
         self.goal = " ".join(str(goal or "").split())
+        # Telegram only (design note): how many times this task may move to another
+        # app (0 = never: every voice task), and how a named app that isn't running is
+        # opened (tools passes it).
+        self.switch_max = max(0, int(switch_apps or 0))
+        self.switches = 0
+        self.switched: list[str] = []
+        self.opener = opener
+        self._home = 0
         # The command this task belongs to (jarvis.spend): a Claude call that answers
         # after the command ended is still booked to it (review 2026-11-18).
         self.command = command
@@ -1677,6 +1762,7 @@ class ScreenTask:
             if err:
                 return self._end(False, err, [])
             self.hwnd = hwnd
+            self._home = hwnd
             kind, why = self._kind()
             if kind == "blocked":
                 log.info("agent: won't work in %r: %s", self.d.title(hwnd)[:80], why)
@@ -1796,6 +1882,8 @@ class ScreenTask:
     def _has(self, kind: str) -> bool:
         """A whole-task grant (delete / secret / email / any: his Telegram chat,
         2026-11-22): never used up."""
+        if kind in HOME_ONLY and self._home and self.hwnd != self._home:
+            return False            # deleting / password / email: the first window only
         return any(g.kind == kind and self._grant_ok(g) for g in self.grants)
 
     def _secret_focus(self) -> bool:
@@ -1912,6 +2000,14 @@ class ScreenTask:
                                                               for g in open_grants)
                          + ". Jarvis lets you do that once; anything more of that kind "
                            "needs his OK again.")
+        if self.switch_max:
+            left = self.switch_max - self.switches
+            lines.append(f"From the owner's Telegram chat this task may move to another app "
+                         f"with the {SWITCH_TOOL} tool ({left} switch(es) left), instead of "
+                         "staying in one window: only an app the task names, or one already "
+                         "open that the task clearly needs. Never a bank, payment, trading "
+                         "or password app, never a system tool. Deleting, passwords and "
+                         "sending email stay OK'd only in the first window.")
         if not self.act:
             lines.append("(Dry run: Jarvis will check your actions but not carry them out.)")
         if before is not None:
@@ -2009,9 +2105,12 @@ class ScreenTask:
         return out
 
     def _tools(self) -> list[dict]:
-        return [{"type": eyes.TOOLSET,
-                 "configs": {m: {"enabled": m in ENABLED} for m in MEMBERS},
-                 "cache_control": {"type": "ephemeral"}}]
+        out = [{"type": eyes.TOOLSET,
+                "configs": {m: {"enabled": m in ENABLED} for m in MEMBERS},
+                "cache_control": {"type": "ephemeral"}}]
+        if self.switch_max:
+            out.insert(0, dict(SWITCH_SPEC))     # Telegram only: a voice task never has it
+        return out
 
     def _call(self, req: dict, model: str):
         """One Claude call on a side thread, so the stop word (or the time limit) ends the
@@ -2071,6 +2170,34 @@ class ScreenTask:
         self._say(f"Step {self.step}", why)
         before = self._fp
         for c in calls:
+            if getattr(c, "name", "") == SWITCH_TOOL:
+                sbase = {"type": "tool_result", "tool_use_id": c.id}
+                if failed:
+                    results.append(dict(sbase, is_error=True, content=HALT))
+                    continue
+                try:
+                    if not self.switch_max:
+                        raise Refused("switching apps isn't allowed in this task")
+                    content = self._switch(_inp(c).get("app"))
+                    results.append(dict(sbase, content=content))
+                    out.history.append(f"{why}: switched to another app")
+                except Stop:
+                    raise
+                except Refused as e:
+                    failed = True
+                    self._refusals += 1
+                    out.history.append(f"{why}: switch refused ({e})")
+                    log.info("agent: %s step %d: switch refused: %s", out.tier, self.step, e)
+                    results.append(dict(sbase, is_error=True, content=f"Refused by Jarvis: "
+                                        f"{e} Carry on in this window, or finish with CANT: "
+                                        "<why>."))
+                except Exception as e:
+                    failed = True
+                    out.history.append(f"{why}: switch failed ({e})")
+                    log.warning("agent: %s step %d: switch failed: %s", out.tier, self.step,
+                                e)
+                    results.append(dict(sbase, is_error=True, content=f"Error: {e}"))
+                continue
             base = {"type": "tool_result", "tool_use_id": c.id, "toolset_name": "computer"}
             if failed:
                 results.append(dict(base, is_error=True, content=HALT))
@@ -2463,6 +2590,10 @@ class ScreenTask:
                     raise Refused("type exactly the password or code the task gives, "
                                   "nothing else")
                 from . import redact
+                if redact.too_short(text):
+                    # Too short to mask (join 2026-12-04): never typed unmasked.
+                    raise Refused("a password or code this short can't be kept out of "
+                                  "the logs, so Jarvis never types it")
                 redact.hold(text)
                 if self.act:
                     self._front()
@@ -2506,6 +2637,84 @@ class ScreenTask:
         if not self.act:
             return [{"type": "text", "text": PLAN_NOTE}]
         return [{"type": "text", "text": "OK"}]
+
+    # ---- another app (Telegram only, design note) --------------------------------------
+
+    def _switch(self, app) -> list[dict]:
+        """Move the task to another app's window. Bounded: at most `switch_max` times a
+        task; never a bank / payment / password / system app (by name, and the window
+        found is judged by classify() like any window); never while a game runs; an app
+        that isn't running is opened only when the task names it. One log line per switch
+        naming the app's program, never the page."""
+        name = " ".join(str(app or "").split())[:60]
+        if not name:
+            raise Refused("name the app to switch to")
+        if self.switches >= self.switch_max:
+            raise Refused(f"this task may switch apps at most {self.switch_max} time(s)")
+        why = switch_refusal(name)
+        if why:
+            raise Refused(why)
+        if _gaming():
+            raise Refused("A game is running, so Jarvis doesn't switch windows.")
+        if self._cancelled():
+            raise Stop("stopped", "stopped by the stop word")
+        if self.clock() > self._deadline:
+            raise Stop("time_limit", "it ran out of time")
+        d = self.d
+        hwnd, opened = d.find(name), False
+        if not hwnd:
+            if not self._names_in(name, self.goal):
+                raise Refused(f"{name} isn't open, and Jarvis opens an app only when the "
+                              "task names it")
+            if self.opener is None:
+                raise Refused(f"{name} isn't open")
+            if not self.act:
+                return [{"type": "text", "text": PLAN_NOTE}]
+            try:
+                self.opener(name)
+            except Exception as e:
+                raise Refused(f"Jarvis couldn't open {name} ({e})") from None
+            for _ in range(50):                  # up to ~5 s for it to show
+                hwnd = d.find(name)
+                if hwnd:
+                    break
+                if self._sleep(0.1):
+                    raise Stop("stopped", "stopped by the stop word")
+            if not hwnd:
+                raise Refused(f"{name} didn't open")
+            opened = True
+        if d.same_window(hwnd, self.hwnd):
+            return [{"type": "text", "text": "That's the window you're already in."}]
+        if d.is_shell(hwnd):
+            raise Refused("that's the desktop or the taskbar, not an app")
+        exe = d.exe(hwnd)
+        kind, why = classify(exe, d.title(hwnd), d.url(hwnd))
+        if kind == "blocked":
+            raise Refused(f"Jarvis won't switch there. {why}")
+        if not self.act:
+            return [{"type": "text", "text": PLAN_NOTE}]
+        if self._cancelled():
+            raise Stop("stopped", "stopped by the stop word")
+        d.bring_up(hwnd)
+        for _ in range(10):                      # up to ~1 s for Windows to switch
+            if d.same_window(d.foreground(), hwnd):
+                break
+            if self._sleep(0.1):
+                raise Stop("stopped", "stopped by the stop word")
+        else:
+            raise Stop("window", f"Jarvis couldn't bring {name} to the front")
+        self.switches += 1
+        self.hwnd = hwnd
+        self._url_mem = ("", "")
+        self.switched.append(exe or "an app")
+        log.info("agent: switched apps (%d of %d): %s%s", self.switches, self.switch_max,
+                 exe or "an app", ", opened it" if opened else "")
+        self._say(f"Step {self.step}", f"Switched to {name}")
+        kind = self._check(act=False)            # this window's page, like any window
+        note = "Now in the other app."
+        if kind == "look":
+            note += " This is a mail window: only look and scroll here."
+        return [{"type": "text", "text": note + " The window now:"}, self._shot()]
 
     # ---- checks ---------------------------------------------------------------------------
 

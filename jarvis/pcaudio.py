@@ -81,6 +81,43 @@ def known_output_names() -> list[str]:
     return [str(d.FriendlyName) for d in devices if getattr(d, "FriendlyName", None)]
 
 
+def output_states() -> list[tuple[str, str]]:
+    """(name, state) of every output device Windows knows: "Active" (plugged in and
+    working), "Disabled", "NotPresent", "Unplugged" ("Unknown" if pycaw can't say). A
+    paired Bluetooth speaker that is off is listed, as "Unplugged" or "NotPresent"."""
+    import comtypes
+    try:
+        comtypes.CoInitialize()
+    except OSError:
+        pass
+    from pycaw.pycaw import AudioUtilities
+    out = []
+    for d in AudioUtilities.GetAllDevices(data_flow=0, device_state=0xF):
+        if not getattr(d, "FriendlyName", None):
+            continue
+        st = getattr(d, "state", None)
+        out.append((str(d.FriendlyName), str(getattr(st, "name", st) or "Unknown")))
+    return out
+
+
+def active_names(states) -> list[str]:
+    """Only the ACTIVE devices' names out of (name, state) pairs: any other state
+    (Disabled, NotPresent, Unplugged, Unknown) is not on."""
+    return [n for n, st in states if str(st).strip().lower() == "active"]
+
+
+def speaker_report(name_part: str, states=None) -> str:
+    """What Windows says about the devices matching name_part, for the log: "Sound Slick
+    (Unplugged); ..." or "no device matches". Never raises."""
+    part = (name_part or "").strip().lower()
+    try:
+        found = (states or output_states)()
+    except Exception as e:
+        return f"output list unreadable ({e.__class__.__name__})"
+    mine = [f"{n} ({st})" for n, st in found if part and part in str(n).lower()]
+    return "; ".join(mine) if mine else "no device matches"
+
+
 def speaker_known(name_part: str, names=None) -> bool | None:
     """Does Windows know an output device whose name contains name_part, in any state?
     False = no such device (renamed, or not paired with this PC); None = can't tell."""
@@ -97,17 +134,18 @@ def speaker_known(name_part: str, names=None) -> bool | None:
     return any(part in str(n).lower() for n in found)
 
 
-def speaker_present(name_part: str, names=None) -> bool | None:
+def speaker_present(name_part: str, names=None, states=None) -> bool | None:
     """Is an active output device whose name contains name_part listed (the speaker is
     on and connected)? None = can't tell: no name, the list can't be read, or it is
     empty (this PC always has some output, so an empty list is a failed read). The
     hands-free twin of a Bluetooth device never counts. `names`: a function giving the
-    list (tests pass a fake)."""
+    list of ACTIVE names; `states`: a function giving (name, state) pairs, of which only
+    "Active" counts (tests pass fakes)."""
     part = (name_part or "").strip().lower()
     if not part:
         return None
     try:
-        found = (names or output_names)()
+        found = active_names(states()) if states else (names or output_names)()
     except Exception:
         log.debug("couldn't list the output devices", exc_info=True)
         return None

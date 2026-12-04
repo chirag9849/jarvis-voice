@@ -1,0 +1,120 @@
+# Public copy only (it lives in .publicoverlay/ in the private repo, so it never runs there).
+# The Suite's first Windows run, on a throwaway GitHub machine: the installer in trial mode
+# (its own folder, "Suite Trial - ..." tasks made switched off, no keys, no setup, no app started),
+# then status, checks, the trial's refusals and remove, and a check that nothing is left behind. Also: a
+# normal install stops before it copies anything when a sign-in task it did not make is there. Started by
+# hand only. Actions are pinned by commit (actions/checkout v4.2.2, actions/setup-python v5.6.0).
+name: suite-windows
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  trial:
+    if: ${{ github.event.repository.private == false }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: powershell          # Windows PowerShell 5.1, the one friends have
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+          architecture: x64
+
+      - name: Lay out a pack (suite\ and jarvis\)
+        run: |
+          $pack = Join-Path $env:RUNNER_TEMP "SuitePack"
+          New-Item -ItemType Directory -Force -Path $pack | Out-Null
+          robocopy suite (Join-Path $pack "suite") /E /NFL /NDL /NJH /NJS /NP | Out-Null
+          robocopy . (Join-Path $pack "jarvis") /E /NFL /NDL /NJH /NJS /NP /XD .git suite | Out-Null
+          if (-not (Test-Path (Join-Path $pack "jarvis\suite.json"))) { throw "no jarvis\suite.json in the pack" }
+          "PACK=$pack" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
+          "TRIAL=$(Join-Path $env:RUNNER_TEMP 'SuiteTrial')" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
+          $global:LASTEXITCODE = 0
+
+      - name: Contract check and plan (changes nothing)
+        working-directory: ${{ env.PACK }}
+        run: |
+          python -m suite --root $env:PACK parts --json
+          if ($LASTEXITCODE -ne 0) { throw "parts failed" }
+          python -m suite --root $env:PACK plan --json --select jarvis
+          if ($LASTEXITCODE -ne 0) { throw "plan failed" }
+
+      - name: Installer in trial mode
+        # The switches Install-Suite-Trial.cmd adds (-Trial -NoKeys -SkipSetup). The .cmd itself refuses an elevated
+        # window, and a GitHub machine is always elevated, so the .ps1 is called the same way here.
+        run: |
+          $launcher = Get-Content -Raw (Join-Path $env:PACK "suite\Install-Suite-Trial.cmd")
+          if ($launcher -notmatch "-Trial -NoKeys -SkipSetup") { throw "the trial launcher lost its switches" }
+          $py = (Get-Command python).Source
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $env:PACK "suite\Install-Suite.ps1") `
+              -Trial -NoKeys -SkipSetup -Select jarvis -Target $env:TRIAL -PythonExe $py
+          "installer exit code: $LASTEXITCODE"
+          if (-not (Test-Path (Join-Path $env:TRIAL "data\install.json"))) { throw "the trial wrote no install.json" }
+          $state = Get-Content -Raw (Join-Path $env:TRIAL "data\install.json") | ConvertFrom-Json
+          if ($state.trial -ne $true) { throw "install.json does not say trial" }
+          $global:LASTEXITCODE = 0
+
+      - name: Only switched-off "Suite Trial" tasks were made
+        run: |
+          $mine = @(Get-ScheduledTask | Where-Object { $_.TaskName -like "Suite Trial - *" })
+          $mine | Format-Table TaskName, State | Out-String | Write-Host
+          if ($mine.Count -eq 0) { throw "no trial task was made" }
+          foreach ($t in $mine) { if ($t.State -ne "Disabled") { throw ("task is not switched off: " + $t.TaskName) } }
+          $other = @(Get-ScheduledTask | Where-Object { $_.TaskName -like "Suite - *" })
+          if ($other.Count -ne 0) { throw "a non-trial Suite task was made" }
+
+      - name: Status, checks, and the refusals of a trial
+        working-directory: ${{ env.TRIAL }}
+        run: |
+          python -m suite --root $env:TRIAL status --json
+          python -m suite --root $env:TRIAL checks --json
+          python -m suite --root $env:TRIAL start jarvis
+          if ($LASTEXITCODE -eq 0) { throw "start ran in a trial" }
+          "x" | python -m suite --root $env:TRIAL set-key ANTHROPIC_API_KEY
+          if ($LASTEXITCODE -eq 0) { throw "set-key ran in a trial" }
+          foreach ($cmd in @(@("update"), @("site"), @("add-agent", "x-agent", "X"), @("activate"))) {
+            $out = "" | python -m suite --root $env:TRIAL @cmd | Out-String
+            if ($LASTEXITCODE -eq 0) { throw ($cmd[0] + " ran in a trial") }
+            if ($out -notmatch "switched off in a trial") { throw ($cmd[0] + " did not say why: " + $out) }
+          }
+          $global:LASTEXITCODE = 0
+
+      - name: Remove, and nothing is left
+        working-directory: ${{ env.TRIAL }}
+        run: |
+          python -m suite --root $env:TRIAL remove
+          if ($LASTEXITCODE -ne 0) { throw "remove failed" }
+          $left = @(Get-ScheduledTask | Where-Object { $_.TaskName -like "Suite Trial*" })
+          if ($left.Count -ne 0) { throw ("tasks left: " + (($left | ForEach-Object TaskName) -join ", ")) }
+          $links = @(Get-ChildItem -Path ([Environment]::GetFolderPath("Desktop")), ([Environment]::GetFolderPath("Programs")) `
+                      -Filter "Suite Trial*.lnk" -ErrorAction SilentlyContinue)
+          if ($links.Count -ne 0) { throw ("shortcuts left: " + (($links | ForEach-Object FullName) -join ", ")) }
+          $key = [Environment]::GetEnvironmentVariable("ANTHROPIC_API_KEY", "User")
+          if ($key) { throw "a key was saved" }
+
+      - name: A normal install stops before it copies anything when a task it did not make is there
+        run: |
+          $action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c exit 0"
+          Register-ScheduledTask -TaskName "Suite - jarvis" -Action $action | Out-Null
+          $py = (Get-Command python).Source
+          $other = Join-Path $env:RUNNER_TEMP "SuiteOther"
+          $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $env:PACK "suite\Install-Suite.ps1") `
+              -Select jarvis -NoKeys -SkipSetup -Target $other -PythonExe $py | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $out
+          "installer exit code: $code (not 0 is right here)"
+          # every check below must find something to check: the refusal itself, in words
+          if ($code -eq 0) { throw "the installer did not refuse" }
+          if ($out -notmatch "this Suite did not make it") { throw "the refusal is not the one expected" }
+          if (Test-Path $other) { throw "files were copied before the refusal" }
+          $t = Get-ScheduledTask -TaskName "Suite - jarvis"
+          if ($t.Actions[0].Execute -ne "cmd.exe") { throw "the existing task was changed" }
+          Unregister-ScheduledTask -TaskName "Suite - jarvis" -Confirm:$false
+          $global:LASTEXITCODE = 0

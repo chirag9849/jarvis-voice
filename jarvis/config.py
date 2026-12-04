@@ -242,6 +242,12 @@ DEFAULTS: dict = {
         # after the owner's "allowed, allowed", design note).
         "max_message_chars": 300,
         "confirm_listen_s": 20,    # how long Jarvis listens for "allowed, allowed"
+        # A screen task from his Telegram chat (full access) may move to another app
+        # (design note: "it's fine if it switches apps through the Telegram thing"):
+        # only an app the task names or one already open it needs, never a bank, payment,
+        # password or system app, at most this many switches a task. Voice: never.
+        "remote_switch_apps": True,
+        "remote_max_switches": 3,
     },
     # Games (jarvis.games; design note: "if I'm playing ... Counter-Strike 2 or
     # Fortnite or FIFA ... make sure it doesn't use the backup model which takes my

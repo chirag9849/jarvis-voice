@@ -74,6 +74,13 @@ class World:
     def task_register(self, name: str, xml: str) -> bool: raise NotImplementedError
     def task_remove(self, name: str) -> bool: raise NotImplementedError
     def task_exists(self, name: str) -> bool: raise NotImplementedError
+    def end_venv_processes(self, venv_dir: str) -> bool:
+        """End every process whose program lives inside this folder (a part's own venv), with its children. True
+        when nothing of it is left running. Never touches a program outside the folder."""
+        raise NotImplementedError
+    def delete_file(self, path: str) -> bool:
+        """Delete one file (a shortcut this install made). True when it is gone."""
+        raise NotImplementedError
     def http(self, method: str, url: str, body=None, headers=None, timeout=30, max_bytes=4 << 20) -> HttpReply:
         raise NotImplementedError
     def now(self) -> float: raise NotImplementedError
@@ -232,6 +239,49 @@ class RealWorld(World):
             return name.lower() in out.lower()
         return self.run(["pgrep", "-x", name], timeout=15).code == 0
 
+    # the programs a venv runs: its own python.exe / pythonw.exe is a launcher, and the real Python it starts (the
+    # base install's python.exe / pythonw.exe) is its direct child, outside the folder
+    PYTHONS = ("python.exe", "pythonw.exe")
+
+    def end_venv_processes(self, venv_dir):
+        if self.platform() != "windows":
+            return False
+        import ntpath                                  # Windows paths, also when this is tested on Linux
+        folder = ntpath.normcase(ntpath.normpath(venv_dir)).rstrip("\\") + "\\"
+        # pid, parent pid and program path of every process, read with CIM (no command line is trusted); the folder
+        # match is done here. UTF-8 output, so a folder with non-English letters still matches (check 2026-12-04).
+        ran = self.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                        "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-CimInstance Win32_Process | "
+                        "ForEach-Object { \"$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.ExecutablePath)\" }"],
+                       timeout=60)
+        if ran.code != 0:
+            return False
+        rows = []
+        for line in ran.out.splitlines():
+            pid, _, rest = line.partition("\t")
+            ppid, _, exe = rest.partition("\t")
+            if pid.strip().isdigit():
+                rows.append((pid.strip(), ppid.strip(), exe.strip()))
+        inside = [pid for pid, _, exe in rows
+                  if exe and ntpath.normcase(ntpath.normpath(exe)).startswith(folder)]
+        # the launcher's own Python child only. Never /T: the part's Python may have started a browser, Spotify or
+        # Second Brain, and those are the person's (check 2026-12-04).
+        children = [pid for pid, ppid, exe in rows
+                    if ppid in inside and pid not in inside and ntpath.basename(exe).lower() in self.PYTHONS]
+        ok = True
+        for pid in children + inside:
+            ok = self.run(["taskkill", "/PID", pid, "/F"], timeout=30).code == 0 and ok
+        return ok
+
+    def delete_file(self, path):
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        return True
+
     # ---- Task Scheduler
     def task_register(self, name, xml):
         if self.platform() != "windows":
@@ -252,10 +302,28 @@ class RealWorld(World):
             return False
         return self.run(["schtasks", "/Delete", "/TN", name, "/F"], timeout=60).code == 0
 
+    # Task Scheduler's own answer for "no such task" (0x80070002 file, 0x80070003 path), in any Windows language
+    _NO_TASK = ("-2147024894", "-2147024893")
+
     def task_exists(self, name):
+        """True, False, or None when Windows could not say (access denied, a timeout): the caller must then refuse,
+        never overwrite (check 2026-12-04: any error used to read as "no such task")."""
         if self.platform() != "windows":
             return False
-        return self.run(["schtasks", "/Query", "/TN", name], timeout=60).code == 0
+        quoted = "'" + str(name).replace("'", "''") + "'"
+        ran = self.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                        "$s = New-Object -ComObject Schedule.Service; $s.Connect(); "
+                        f"try {{ $null = $s.GetFolder('\\').GetTask({quoted}); 'yes' }} "
+                        "catch { 'no ' + $_.Exception.InnerException.HResult + ' ' + $_.Exception.HResult }"],
+                       timeout=60)
+        words = (ran.out or "").split()
+        if ran.code != 0 or not words:
+            return None
+        if words[0] == "yes":
+            return True
+        if words[0] == "no" and any(w in self._NO_TASK for w in words[1:]):
+            return False
+        return None
 
     # ---- the network
     def http(self, method, url, body=None, headers=None, timeout=30, max_bytes=4 << 20):

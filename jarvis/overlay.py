@@ -476,38 +476,45 @@ class Overlay:
 
     # ---- public API, safe from any thread ---------------------------------
 
+    def _put(self, name: str, args: tuple) -> None:
+        """Queue a box change with its text masked now (jarvis.redact), while the caller's
+        run still holds its words: drawn up to 20 ms later, a word held for that run only
+        could be released by then (join check finding N6). _poll_once masks again."""
+        from .redact import mask
+        self._q.put((name, tuple(mask(a) if isinstance(a, str) else a for a in args)))
+
     def listening(self, prompt: str | None = None) -> None:
         """Start listening; `prompt` (e.g. Jarvis's question) stays until words arrive."""
-        self._q.put(("listening", (prompt,)))
+        self._put("listening", (prompt,))
 
     def partial(self, text: str) -> None:
-        self._q.put(("partial", (text,)))
+        self._put("partial", (text,))
 
     def thinking(self, text: str | None = None) -> None:
-        self._q.put(("thinking", (text,)))
+        self._put("thinking", (text,))
 
     def final(self, text: str, action: str | None = None) -> None:
-        self._q.put(("final", (text, action)))
+        self._put("final", (text, action))
 
     def working(self, status: str = "Working on it", text: str | None = None) -> None:
         """An action is running: keep showing that (design note: "it has to keep
         showing me that it's thinking about it or working on it")."""
-        self._q.put(("working", (status, text)))
+        self._put("working", (status, text))
 
     def message(self, text: str, status: str = "Jarvis", error: bool = False,
                 full: bool = False) -> None:
         """full: every line shown (a long answer to read), not cut after three."""
-        self._q.put(("message", (text, status, error, full)))
+        self._put("message", (text, status, error, full))
 
     def restricted(self, text: str, status: str = "Restricted") -> None:
         """A request Jarvis refuses: red, with a short shake (design note: "it
         should show red-colored restricted text on the box, and it should shake a little
         bit and then disappear"). The caller hides it."""
-        self._q.put(("restricted", (text, status)))
+        self._put("restricted", (text, status))
 
     def prompt(self, text: str, status: str, note: str | None = None) -> None:
         """Ask the user to say something; the orb follows the mic level."""
-        self._q.put(("prompt", (text, status, note)))
+        self._put("prompt", (text, status, note))
 
     def level(self, value: float) -> None:
         self._level = max(0.0, min(1.0, value))

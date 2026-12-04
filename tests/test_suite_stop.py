@@ -51,7 +51,9 @@ class StopEventTests(unittest.TestCase):
         data = json.loads((Path(__file__).resolve().parent.parent / "suite.json").read_text(encoding="utf-8"))
         self.assertEqual(data["stop"], {"kind": "event", "value": stopevent.STOP_EVENT})
         self.assertEqual(stopevent.STOP_EVENT, "Local\\JarvisStop")
-        self.assertEqual(data["stop_fallback"]["kind"], "command")
+        # no kill-by-command-line fallback: it ended ANY "-m jarvis" on the PC, the owner's own Jarvis too. The
+        # Suite's last resort now ends only programs in the part's own venv (release check 2026-12-04).
+        self.assertNotIn("stop_fallback", data)
 
     def test_setting_the_event_runs_the_stop_once(self):
         kernel, got = FakeKernel(), threading.Event()

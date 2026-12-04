@@ -91,12 +91,32 @@ installer and never sent anywhere except to the service they belong to.
 
 1. Open PowerShell with **Run as administrator** and go to the install folder:
    `cd $env:LOCALAPPDATA\Suite` (in an administrator window under another account, use the full path from above).
-2. Run `py -m suite remove` (or `python -m suite remove`). It stops the apps and deletes only the tasks the Suite
-   made. It then lists what is left.
-3. Delete the `Suite` folder and the two `Suite` shortcuts (desktop and Start menu). This also deletes the apps' own
-   data, such as Jarvis's memory and logs.
+2. Run `py -m suite remove` (or `python -m suite remove`). It stops the apps and deletes only the tasks and the two
+   `Suite` shortcuts (desktop and Start menu) the Suite made. It then lists what is left.
+3. Delete the `Suite` folder. This also deletes the apps' own data, such as Jarvis's memory and logs.
 4. Your keys stay as user settings, because other programs may use them. The remove command names them and shows the
    one line that deletes a key.
+
+## Try it without changing anything
+
+A trial install sets everything up in its own folder and starts nothing. Use it on a PC that already runs some of
+these apps, or to see what the installer does. Open a normal (not elevated) command prompt in the `suite` folder of
+the unzipped pack and run:
+
+    Install-Suite-Trial.cmd -Select jarvis,second-brain
+
+- That launcher can only make a trial: it adds `-Trial -NoKeys -SkipSetup` itself and refuses an elevated window.
+- Files go to `%LOCALAPPDATA%\SuiteTrial` (or the folder after `-Target`), never to the `Suite` folder.
+- Its tasks are called `Suite Trial - <app>` and are made switched off, so they never run by themselves.
+- No key is asked for or saved, no PIN is used, and no app is started, stopped or looked at while it runs.
+- The apps' own Python packages and setup steps (for Jarvis, the model downloads) are left out.
+- The shortcuts are called `Suite Trial`.
+- In the trial window, Update, My agent website and Add an agent are hidden, and the commands refuse in a trial.
+- `py -m suite remove` in that folder deletes exactly the tasks and shortcuts the trial made. Then delete the folder.
+
+A normal install (`Install-Suite.cmd`) stops before it copies anything when a chosen app already runs on this PC or
+has a sign-in task this install did not make (another copy of the same app, such as Jarvis's own "Jarvis at sign-in"
+task). It says so in one line and points to the trial launcher. It also never overwrites a task it did not make.
 
 ## For people who build apps
 

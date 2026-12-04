@@ -799,10 +799,18 @@ def _grid_named(win, rx):
     """The song list on screen whose own name matches `rx`, else None."""
     for c, _ in _descend(win, skip=_SKIP_SUBTREES + ("Related music videos",)):
         name = (c.Name or "").strip()
-        if c.ControlTypeName == "DataGridControl" and name not in _SIDE_GRIDS \
+        if c.ControlTypeName == "DataGridControl" and not _side_grid(name) \
                 and rx.search(name):
             return c
     return None
+
+
+def library_row_rx(name: str):
+    """A library row of his list `name`, whole: the plain name, or the name followed by
+    what Spotify adds ("Playlist • owner", and on the collapsed sidebar "Pinned
+    Downloaded Playlist • owner"). "Hindi" is never "Hindi Hits"."""
+    return re.compile(r"(?i)^" + re.escape(name.strip()) +
+                      r"(?: (?:Pinned|Downloaded|Playlist)\b.*)?$")
 
 
 def _open_list(win, name: str, timeout: float, sleep, clock):
@@ -820,17 +828,31 @@ def _open_list(win, name: str, timeout: float, sleep, clock):
         exact = re.escape(name.strip())
         # A name of his must match whole ("Hindi" isn't "Hindi Hits"); others by start.
         grid = re.compile(rf"(?i)^{exact}" + ("$" if name in playlists.LISTS else ""))
-        row = re.compile(rf"(?i)^{exact}" +
-                         (r"(?: Playlist\b.*)?$" if name in playlists.LISTS else ""))
-    end = clock() + timeout
-    while not current_page(win) and clock() < end:
-        _check_stop()
-        sleep(0.3)                             # a Spotify just started: let it draw
-    if _grid_named(win, grid) is None:
-        if not open_from_library(win, row, sleep=sleep):
+        row = library_row_rx(name) if name in playlists.LISTS else \
+            re.compile(rf"(?i)^{exact}")
+    if name in playlists.LISTS and row is not LIKED:
+        # One shared, proven way to show one of his lists (play_from_list's `_show_list`:
+        # the page's own wait after the click, the window looked up again each time).
+        try:
+            win, shown = _show_list(win, name, sleep, clock)
+        except LookupError:
             return None
+        grid = re.compile(rf"(?i)^{re.escape(shown)}$")
+    else:
+        end = clock() + timeout
+        while not current_page(win) and clock() < end:
+            _check_stop()
+            sleep(0.3)                         # a Spotify just started: let it draw
+        if _grid_named(win, grid) is None:
+            if not open_from_library(win, row, sleep=sleep):
+                return None
+    # A new deadline once the list is clicked: looking it up in the library can take
+    # longer than `timeout` (audit 2026-12-04: the old one had run out by then, so a list
+    # that had opened was reported as "couldn't open").
+    end = clock() + max(timeout, LIST_TIMEOUT)
     while clock() < end:
         _check_stop()
+        win = _find_window() or win
         try:
             g = _grid_named(win, grid)
             if g is not None and list_rows(g):
@@ -857,7 +879,9 @@ def play_nth(n: int, list_name: str | None = None, timeout: float = 10.0,
         grid = _open_list(win, list_name, timeout, sleep, clock)
         if grid is None:
             raise LookupError(f"couldn't open {list_name!r} from the library")
-        return _play_row(grid, n)
+        name = grid.Name or ""
+        return _play_row(grid, n, sleep=sleep,
+                         regrid=lambda: track_grid(win, name) or None)
     end = clock() + timeout
     grid = None
     while True:
@@ -876,14 +900,113 @@ def play_nth(n: int, list_name: str | None = None, timeout: float = 10.0,
         sleep(0.3)
     if grid is None:
         raise LookupError("no song list on Spotify's page")
-    return _play_row(grid, n)
+    name = grid.Name or ""
+    return _play_row(grid, n, sleep=sleep, regrid=lambda: track_grid(win, name) or None)
 
 
-def _play_row(grid, n: int) -> str:
-    rows = list_rows(grid)
-    if len(rows) < n:
-        raise LookupError(f"the list shows {len(rows)} songs")
-    row = rows[n - 1]
+def _nth_row(rows: list, n: int, at_top: bool | None):
+    """The Nth song of the list from the rows Spotify has drawn. Numbered rows (a
+    playlist, Liked Songs, an album) by their own number, never by their place among
+    the drawn rows: the list is virtualized, so when it is scrolled down the first row
+    drawn is song 41, not song 1 (audit 2026-12-04, "the third song"). Rows that are no
+    song (the header, an album's "Disc 2") have no number and never count. An album's
+    second disc numbers again from 1: the first row with that number (disc 1) wins.
+    A list filtered by its "Search in playlist" box keeps the songs' own numbers with
+    gaps ("4 Namastute", "9 11K"): seen from the top and not starting at 1, the rows
+    count in their order, as he sees them. Unnumbered rows (search results) count in
+    their order. None = not among these rows."""
+    numbered = [r for r in rows if _row_pos(r)]
+    if not numbered:
+        return rows[n - 1] if 0 < n <= len(rows) else None
+    for r in numbered:                       # sorted by number, stable: disc 1 first
+        if _row_pos(r) == n:
+            return r
+    pos = sorted({_row_pos(r) for r in numbered})
+    gaps = pos[-1] - pos[0] + 1 > len(pos)
+    # Filtered: seen from the top (the view at 0 %), or, when the view can't be read,
+    # numbers with gaps (a scrolled list's drawn rows are always a run with no gaps).
+    if pos[0] > 1 and (at_top is True or (at_top is None and gaps)):
+        return numbered[n - 1] if n <= len(numbered) else None
+    return None
+
+
+def _find_row(grid, n: int, sleep, regrid, settle: float = 0.15, wait: float = 1.5,
+              max_steps: int = 60):
+    """(the Nth song's row or None, the rows drawn last). When it isn't drawn, the
+    list's view is scrolled to the top and then down a screen at a time (as read_tracks
+    does) until that number shows or the list ends. The view is left where the song is."""
+    def rows() -> list:
+        nonlocal grid
+        got = list_rows(grid)
+        if not got and regrid is not None:   # the grid was re-made: find it again
+            grid = regrid() or grid
+            got = list_rows(grid)
+        return got
+
+    cur = rows()
+    sp = scroller(grid) if any(_row_pos(r) for r in cur) else None
+    at_top = None if sp is None else _pct(sp) <= 0.0
+    row = _nth_row(cur, n, at_top)
+    if row is not None or sp is None:
+        return row, cur
+    if not at_top:
+        before = frozenset(_row_pos(r) for r in cur)
+        sp.SetScrollPercent(-1, 0.0)
+        cur = _wait_rows(rows, before, sleep, settle, wait)
+        row = _nth_row(cur, n, True)
+        if row is not None:
+            return row, cur
+    pct, still = 0.0, 0
+    for _ in range(max_steps):
+        _check_stop()
+        top = max((_row_pos(r) for r in cur), default=0)
+        if pct >= 100.0 or (top and top >= n) or still >= 3:
+            break
+        try:
+            view = float(sp.VerticalViewSize)
+        except Exception:
+            view = 5.0
+        pct = min(100.0, pct + max(0.2, view * 0.75))
+        before = frozenset(_row_pos(r) for r in cur)
+        sp.SetScrollPercent(-1, pct)
+        cur = _wait_rows(rows, before, sleep, settle, wait)
+        row = _nth_row(cur, n, False)
+        if row is not None:
+            return row, cur
+        still = still + 1 if frozenset(_row_pos(r) for r in cur) == before else 0
+    return None, cur
+
+
+def _flanked_row(grid, n: int):
+    """The row between song n-1 and song n+1 that has no number of its own, in the order
+    Spotify draws them: the song playing now may show a sound-bars icon in place of its
+    number, so its row's name has none (audit 2026-12-04 17:34: "the list shows 28 songs"
+    with song 3 on screen). Only when both neighbours are drawn right beside it."""
+    kids = [k for k in _kids(grid) if k.ControlTypeName == "DataItemControl"]
+    for i in range(1, len(kids) - 1):
+        if not _row_pos(kids[i]) and _row_pos(kids[i - 1]) == n - 1 and \
+                _row_pos(kids[i + 1]) == n + 1 and (kids[i].Name or "").strip():
+            return kids[i]
+    return None
+
+
+def _play_row(grid, n: int, sleep=time.sleep, regrid=None) -> str:
+    row, rows = _find_row(grid, n, sleep, regrid)
+    if row is None:
+        row = _flanked_row(grid, n)
+        if row is not None:
+            log.info("spotify: song %d has no number in its row name (%r): the row "
+                     "between %d and %d", n, (row.Name or "")[:60], n - 1, n + 1)
+    if row is None:
+        shown = max((_row_pos(r) for r in rows), default=0) or len(rows)
+        try:
+            sp = scroller(grid)
+            at = "no scroller" if sp is None else f"view at {_pct(sp):.0f}%"
+        except Exception:
+            at = "scroller unreadable"
+        log.info("spotify: song %d not found; rows drawn: %s; %s", n,
+                 sorted(_row_pos(r) for r in rows)[:60], at)
+        raise LookupError(f"the list shows {shown} songs")
     button = _song_play_button(row)
     if button is None:
         raise LookupError("that row has no play button")
@@ -1275,6 +1398,15 @@ def play_top(artist: str, count: int = TOP_DEFAULT, timeout: float = 25.0,
 
 _SCROLL_PATTERN = 10004                      # UIA_ScrollPatternId
 _SIDE_GRIDS = ("Your Library", "Related music videos")
+# Grids on a list's page that are not its songs: the "Recommended based on what's in
+# this playlist" block under a playlist (its rows are numbered from 1 again), the queue
+# in the side panel. Never "the list" for "the third song" (audit 2026-12-04).
+_NOT_THE_LIST = re.compile(r"(?i)^(?:Recommended\b|Next in queue\b|Queue\b|Now playing\b)")
+
+
+def _side_grid(name: str) -> bool:
+    n = (name or "").strip()
+    return n in _SIDE_GRIDS or bool(_NOT_THE_LIST.match(n))
 _SKIP_SUBTREES = ("Now playing bar", "Player controls", "Your Library")
 TOP_LISTS = re.compile(r"^(?:Your All-Time Top Songs|Your Top Songs 20\d\d|On Repeat|"
                        r"Repeat Rewind)\b")
@@ -1335,7 +1467,7 @@ def track_grid(win, name: str = ""):
     for c, _ in _descend(win, skip=_SKIP_SUBTREES + ("Related music videos",)):
         if c.ControlTypeName == "DataGridControl":
             n = c.Name or ""
-            if n not in _SIDE_GRIDS and (not name or n == name):
+            if not _side_grid(n) and (not name or n == name):
                 return c
     return None
 
@@ -1622,7 +1754,20 @@ def open_from_library(win, pattern, sleep=time.sleep) -> str:
                 log.info("spotify: opened %r from the library (read-only)", n)
                 return n
         return None
-    return _scan_library(win, want, sleep) or ""
+    seen: list[str] = []
+
+    def note(r):
+        seen.append((r.Name or "").strip())
+        return want(r)
+    got = _scan_library(win, note, sleep) or ""
+    if not got:
+        # Audit 2026-12-04: "couldn't open 'hindi'" named no rows. Titles only.
+        lib = library_grid(win)
+        log.info("spotify: no library row matches %s; rows seen (%d): %s; library %s; "
+                 "scroller %s", rx.pattern, len(seen), seen[:40],
+                 "not found" if lib is None else "found",
+                 "none" if lib is None or scroller(lib) is None else "yes")
+    return got
 
 
 def go_back(win) -> bool:
@@ -1701,7 +1846,7 @@ def _show_list(win, name: str, sleep, clock):
         os.startfile(LIKED_URI)
         resend_at = clock() + RESEND_AFTER
     else:
-        rx = re.compile(r"(?i)^" + re.escape(name.strip()) + r"(?: Playlist\b.*)?$")
+        rx = library_row_rx(name)
         if not open_from_library(win, rx, sleep=sleep):
             raise LookupError(f"I couldn't find a playlist called {name} in your Spotify "
                               "library.")

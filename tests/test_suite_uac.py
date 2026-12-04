@@ -188,8 +188,11 @@ class ScriptPlumbing(unittest.TestCase):
         body = self.ps1[self.ps1.index("# ---------------------------------------------------------------- the install"):]
         moved = body.index("Set-Location -LiteralPath $Target")
         self.assertLess(body.index("Copy-Pack"), moved)
-        for first in ("Suite activate", "Suite-Json parts --json", "Suite apply"):
+        for first in ("Suite activate", "Suite apply"):
             self.assertLess(moved, body.index(first), first)
+        # before the copy, the parts list and the preflight run from the unzipped pack (--root), never the target
+        self.assertLess(body.index("Pack-Json parts --json"), body.index("\nCopy-Pack\n"))
+        self.assertIn('-m suite --root $pack', self.ps1)
         app = (ROOT / "suite" / "SuiteApp.ps1").read_text(encoding="ascii")
         self.assertLess(app.index("Set-Location -LiteralPath $Root"), app.index("function Run-Suite"))
 

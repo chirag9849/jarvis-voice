@@ -30,8 +30,11 @@ def key_rows(parts: list, world: World) -> list:
     return list(rows.values())
 
 
-def save_key(world: World, parts: list, env: str, value: str) -> None:
-    """Save one key as a user environment variable. Only names that some part asks for are accepted."""
+def save_key(world: World, parts: list, env: str, value: str, trial: bool = False) -> None:
+    """Save one key as a user environment variable. Only names that some part asks for are accepted. A trial install
+    saves none: the names (ANTHROPIC_API_KEY...) are user-wide, and a PC with a real install already uses them."""
+    if trial:
+        raise KeyProblem("A trial install saves no keys, so nothing was saved.")
     allowed = {k["env"] for p in parts for k in p.keys}
     if env not in allowed:
         raise KeyProblem(f"No part asks for a key called {env}.")

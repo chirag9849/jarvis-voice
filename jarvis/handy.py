@@ -116,6 +116,8 @@ def running() -> bool:
 
 
 def _down(keys: list[int]) -> None:
+    from . import inputwatch
+    inputwatch.own("key")
     for k in keys:
         wispr.user32.keybd_event(k, 0, 0, 0)
         time.sleep(0.02)

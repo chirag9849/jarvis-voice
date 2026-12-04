@@ -78,6 +78,8 @@ def running() -> bool:
 
 def _press(keys: list[int]) -> None:
     """Hold the keys down in order, let go in reverse (one shortcut press)."""
+    from . import inputwatch
+    inputwatch.own("key")
     for k in keys:
         user32.keybd_event(k, 0, 0, 0)
         time.sleep(0.02)

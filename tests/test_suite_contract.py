@@ -75,7 +75,7 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(part.id, "jarvis")
         self.assertEqual(part.running["value"], "Local\\JarvisVoiceAssistant")
         self.assertEqual(part.stop, {"kind": "event", "value": "Local\\JarvisStop"})
-        self.assertEqual(part.stop_fallback["kind"], "command")      # for a Jarvis started before the event existed
+        self.assertIsNone(part.stop_fallback)      # the venv stop replaced the "-m jarvis" kill (2026-12-04)
         self.assertEqual(part.platforms, ["windows"])
         need = {k["env"]: k["need"] for k in part.keys}
         self.assertEqual(need["ANTHROPIC_API_KEY"], "required")

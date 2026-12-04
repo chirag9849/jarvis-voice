@@ -1166,5 +1166,42 @@ class LinkTests(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.dest, "link.txt")))
 
 
+class RunOutputTests(unittest.TestCase):
+    """2026-12-04: what a command prints to stderr next to a good answer is never parsed (git on
+    Windows with core.autocrlf prints "LF will be replaced by CRLF" there)."""
+
+    def test_a_command_that_worked_gives_its_stdout_only(self):
+        code = ("import sys; sys.stdout.write('a b.md\\0c.md\\0'); "
+                "sys.stderr.write(\"warning: in the working copy of 'a b.md', LF will be replaced by CRLF\\n\")")
+        rc, out = pp.default_run([sys.executable, "-c", code])
+        self.assertEqual((rc, [n for n in out.split("\0") if n]), (0, ["a b.md", "c.md"]))
+
+    def test_a_command_that_failed_keeps_its_error_text(self):
+        code = "import sys; sys.stdout.write('half\\n'); sys.stderr.write('fatal: repository not found\\n'); sys.exit(2)"
+        rc, out = pp.default_run([sys.executable, "-c", code])
+        self.assertEqual(rc, 2)
+        self.assertIn("half", out)
+        self.assertTrue(pp.NOT_FOUND.search(out))
+
+    def test_the_file_list_of_a_clone_with_autocrlf_holds_only_files(self):
+        d = tempfile.mkdtemp(prefix="pprun_")
+        self.addCleanup(shutil.rmtree, d, True)
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t.example",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t.example"}
+        for cmd in (["git", "init", "-q", "-b", "main"], ["git", "config", "core.autocrlf", "true"],
+                    ["git", "config", "core.safecrlf", "warn"]):
+            subprocess.run(cmd, cwd=d, check=True, capture_output=True, env=env)
+        with open(os.path.join(d, "a b.md"), "wb") as f:
+            f.write(b"one\ntwo\n")
+        subprocess.run(["git", "add", "-A"], cwd=d, check=True, capture_output=True, env=env)
+        subprocess.run(["git", "commit", "-qm", "seed"], cwd=d, check=True, capture_output=True, env=env)
+        with open(os.path.join(d, "a b.md"), "wb") as f:
+            f.write(b"one\ntwo\nthree\n")
+        rc, out = pp.default_run(["git", "diff", "--name-only", "-z"], cwd=d)  # git warns on stderr here
+        self.assertEqual((rc, out), (0, "a b.md\0"))
+        files, left = pp.plan(pp.default_run, d)
+        self.assertEqual((files, left), (["a b.md"], []))
+
+
 if __name__ == "__main__":
     unittest.main()

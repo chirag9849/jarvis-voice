@@ -27,7 +27,7 @@ enabled = false            # owner-voice check; run voice setup first, then set 
 [llm]
 backend = "claude"         # "claude" (needs ANTHROPIC_API_KEY) or "local" (needs a model file)
 claude_model = "claude-haiku-5-5"
-claude_timeout = 4.0       # seconds to wait for Claude before the local backup brain takes over
+claude_timeout = 8.0       # longest seconds one Claude call may take; the backup brain warms up at backup_warm_after_s (4 s) and answers if Claude has not by then
 model_path = "models/Qwen3.5-9B-Q4_K_M.gguf"   # used when backend = "local"; not fetched by setup_models.py (download it yourself, ~5.4 GB, needs an NVIDIA GPU)
 names = []
 
@@ -61,6 +61,13 @@ usd_to_inr = 88            # only changes how the spend report shows costs in ru
 # sign-in box and delete after a typed "allowed, allowed". Read the guide first.
 full_access = false
 
+[agent]
+# With full_access, a screen task sent from the phone may move to another app (one the
+# task names, or one already open that it needs; never a bank, payment, password or
+# system app). false = it stays in one window, like a voice task.
+remote_switch_apps = true
+remote_max_switches = 3    # app switches per task at most
+
 [second_brain]
 enabled = false            # only if you also run the separate Second Brain app
 # dir = 'C:\path\to\Second Brain'
@@ -74,6 +81,8 @@ enabled = false            # Outlook & Tasks Guardian sub-agent (127.0.0.1:8781)
 [phoneir]
 enabled = false            # projector / speaker through Sinric Pro + a phone IR app (docs/PHONE_SETUP.md)
 speaker_check = true       # popcorn / jukebox listen that the speaker really switched on (false = off)
+speaker_retoggles = 2      # toggle power code: up to 2 more presses, only when Windows knows the speaker and saw it stay off the whole wait (0 = never twice)
+speaker_boot_s = 15       # the speaker's own start-up + Bluetooth time: no second press sooner
 
 [stt.whisper]
 # Local Whisper is an optional second hearing (needs an NVIDIA GPU). setup_models.py does
