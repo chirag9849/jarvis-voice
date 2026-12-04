@@ -1,0 +1,823 @@
+"""Draws Jarvis's box: a small glass island at the bottom of the screen, like the iPhone's
+Dynamic Island, in Apple's "Liquid Glass" style.
+
+Design note: "fully liquid glass ... like a dynamic island, but at the bottom ...
+quite a bit smaller ... some sort of animation"; then "generally glassmorphism with a sort
+of liquid glass effect ... the primary majority color should be a very neutral tone,
+greyish ... At the bottom, a small wave with these purple and all colors to give it a
+slight tint"; then (21:05, picked the light one): "it's still not liquid glass ...
+especially the edges are wrong ... the shadow" and "the wave: slightly Gaussian-blurred,
+a slight wave, simple animation".
+
+How Liquid Glass gets its look (WWDC25 "Meet Liquid Glass"; web re-creations such as
+kube.io's "Liquid Glass in the Browser" and LogRocket's CSS/SVG guide):
+  - no outline: the edge is a rounded bevel of thick glass. Near the rim the background
+    is bent inward (lensing): pixels there show content from further in, so straight
+    lines behind it curve at the edge.
+  - a specular highlight that follows the bevel: bright where the edge faces the light
+    (top-left), a fainter reflection on the opposite edge (bottom-right).
+  - the body: what's behind, blurred and a little more vivid, under a light frost; the
+    tint adapts so text stays readable (dark text on light, light text on dark).
+  - a very soft, wide, faint shadow.
+This draws one frame (Pillow + numpy). `backdrop` is what's behind the island (captured by
+jarvis.overlay); without it, the glass is a plain frosted pill.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
+
+# The wave's colours, from the owner's picture.
+VIOLET = np.array((124, 92, 246), np.float32)
+PINK = np.array((236, 112, 180), np.float32)
+ICE = np.array((140, 190, 255), np.float32)
+WARN = np.array((246, 140, 96), np.float32)        # errors: warm orange
+RED = np.array((236, 64, 64), np.float32)          # restricted (design note): red
+WAVE = [VIOLET, PINK, ICE, VIOLET]
+FROST = np.array((246, 246, 250), np.float32)      # the frost over the backdrop
+PLAIN = np.array((232, 232, 238), np.float32)      # body colour when nothing is behind
+DARK_TEXT = ((24, 24, 32, 255), (78, 78, 92, 235), (82, 56, 170, 255))
+LIGHT_TEXT = ((250, 250, 253, 255), (222, 222, 232, 225), (236, 226, 255, 255))
+FONTS = Path("C:/Windows/Fonts")
+
+
+@lru_cache(maxsize=32)
+def font(size: int, weight: str = "semibold") -> ImageFont.FreeTypeFont:
+    names = {"semibold": ("seguisb.ttf", "segoeuib.ttf", "segoeui.ttf"),
+             "regular": ("segoeui.ttf",), "bold": ("segoeuib.ttf", "seguisb.ttf"),
+             "light": ("segoeuisl.ttf", "segoeuil.ttf", "segoeui.ttf")}[weight]
+    for n in names + ("arial.ttf",):
+        p = FONTS / n
+        if p.exists():
+            return ImageFont.truetype(str(p), max(6, size))
+    return ImageFont.load_default(max(6, size))
+
+
+@lru_cache(maxsize=8)
+def mono_font(size: int) -> ImageFont.FreeTypeFont:
+    for n in ("consola.ttf", "cour.ttf"):
+        p = FONTS / n
+        if p.exists():
+            return ImageFont.truetype(str(p), max(6, size))
+    return ImageFont.load_default(max(6, size))
+
+
+@lru_cache(maxsize=8)
+def symbol_font(size: int) -> ImageFont.FreeTypeFont:
+    for n in ("seguisym.ttf", "seguiemj.ttf", "segoeui.ttf"):
+        p = FONTS / n
+        if p.exists():
+            return ImageFont.truetype(str(p), max(6, size))
+    return ImageFont.load_default(max(6, size))
+
+
+# Open fonts for previews off Windows (Linux, macOS), where Segoe UI is missing. Only the
+# preview scripts call use_open_fonts(); the app and the tests keep the fonts above.
+OPEN_FONTS = {"semibold": ("Inter-SemiBold.otf", "LiberationSans-Bold.ttf", "FreeSansBold.ttf",
+                           "DejaVuSans-Bold.ttf", "Arial Bold.ttf", "Helvetica.ttc"),
+              "bold": ("Inter-Bold.otf", "LiberationSans-Bold.ttf", "FreeSansBold.ttf",
+                       "DejaVuSans-Bold.ttf", "Arial Bold.ttf", "Helvetica.ttc"),
+              "regular": ("Inter-Regular.otf", "LiberationSans-Regular.ttf", "FreeSans.ttf",
+                          "DejaVuSans.ttf", "Arial.ttf", "Helvetica.ttc"),
+              "light": ("Inter-Light.otf", "LiberationSans-Regular.ttf", "FreeSans.ttf",
+                        "DejaVuSans.ttf", "Arial.ttf", "Helvetica.ttc"),
+              "mono": ("LiberationMono-Regular.ttf", "DejaVuSansMono.ttf", "FreeMono.ttf",
+                       "Menlo.ttc", "Courier New.ttf"),
+              "symbol": ("DejaVuSans.ttf", "FreeSans.ttf", "Apple Symbols.ttf",
+                         "Arial Unicode.ttf")}
+
+
+@lru_cache(maxsize=64)
+def open_font(size: int, weight: str = "regular"):
+    """The first open font of that weight found in the system font folders (cached, so
+    _wlen's width cache keeps working)."""
+    for name in OPEN_FONTS.get(weight, OPEN_FONTS["regular"]):
+        try:
+            return ImageFont.truetype(name, max(6, size))
+        except OSError:
+            continue
+    return ImageFont.load_default(max(6, size))
+
+
+def use_open_fonts() -> bool:
+    """Off Windows, draw with open fonts (close to Segoe UI, not exact). True if switched."""
+    global font, mono_font, symbol_font
+    if FONTS.exists():
+        return False
+    font = lambda size, weight="semibold": open_font(size, weight)      # noqa: E731
+    mono_font = lambda size: open_font(size, "mono")                    # noqa: E731
+    symbol_font = lambda size: open_font(size, "symbol")                # noqa: E731
+    return True
+
+
+@lru_cache(maxsize=20000)
+def _wlen(f, text: str) -> float:
+    """Width of one word in a font (cached: wrapping long text tries many widths)."""
+    return f.getlength(text)
+
+
+@dataclass
+class State:
+    mode: str = "idle"           # listening | thinking | done | message
+    status: str = ""             # small label ("Listening", "Got it", "Jarvis asks")
+    text: str = ""               # the main line(s)
+    action: str = ""             # what will happen ("▶ Netflix · Dark")
+    error: bool = False
+    restricted: bool = False     # a refused request: red (design note)
+    full: bool = False           # show every line (the spend answer, owner 03:52)
+    level: float = 0.0           # mic level 0..1 (listening)
+    dim_text: bool = False       # live words, not final yet
+    extra: dict = field(default_factory=dict)
+
+
+@dataclass
+class Layout:
+    w: int
+    h: int
+    lines: list
+    action_lines: list
+    status_y: int
+    text_y: int
+    action_y: int
+    text_x: int
+    line_h: int
+    f_status: object = None      # the fonts this layout was fitted with (a step smaller
+    f_text: object = None        # when the text needed it, 2026-11-18)
+    f_action: object = None
+    pages: int = 1               # more than 1 only as the last resort (too much text)
+    page: int = 0
+    status: str = ""             # the status line as drawn (adds "1/3" when paged)
+
+
+@lru_cache(maxsize=24)
+def _shape(w: int, h: int, r: int):
+    """Distance inside the rounded shape (px, >0 inside) and the outward edge direction
+    (nx, ny) at every pixel: what the bevel, lensing and highlights are built from."""
+    y, x = np.mgrid[0:h, 0:w].astype(np.float32) + 0.5
+    qx = np.abs(x - w / 2) - (w / 2 - r)
+    qy = np.abs(y - h / 2) - (h / 2 - r)
+    outside = (np.hypot(np.maximum(qx, 0), np.maximum(qy, 0))
+               + np.minimum(np.maximum(qx, qy), 0) - r)
+    gy, gx = np.gradient(outside)
+    n = np.hypot(gx, gy) + 1e-6
+    return -outside, gx / n, gy / n, x, y
+
+
+@lru_cache(maxsize=24)
+def _shadow(W: int, H: int, w: int, h: int, r: int, p: int, s: float) -> Image.Image:
+    """A very soft, wide, faint shadow plus a faint closer one, like iOS glass."""
+    sh = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(sh).rounded_rectangle((p, p + round(4 * s), p + w, p + h + round(4 * s)),
+                                         r, fill=46)
+    sh = sh.filter(ImageFilter.GaussianBlur(9 * s))
+    near = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(near).rounded_rectangle((p, p + round(1 * s), p + w, p + h + round(1 * s)),
+                                           r, fill=22)
+    sh = Image.fromarray(np.maximum(np.asarray(sh), np.asarray(
+        near.filter(ImageFilter.GaussianBlur(2 * s)))))
+    out = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    out.paste(Image.new("RGBA", (W, H), (20, 18, 40, 255)), (0, 0), sh)
+    return out
+
+
+THEME_NAMES = ("glass", "sui")
+# The "Sui" theme (design note, from the Sui brand identity on Behance): black,
+# electric blue to white stepped ("blocky") gradients that slide, a fine dot grid, grain,
+# light type with monospace labels.
+SUI_BLUE = np.array((30, 108, 255), np.float32)
+SUI_NAVY = np.array((8, 22, 70), np.float32)
+SUI_WHITE = np.array((238, 242, 250), np.float32)
+SUI_GREY = np.array((140, 150, 168), np.float32)
+SUI_BLACK = np.array((4, 5, 9), np.float32)
+
+
+@lru_cache(maxsize=8)
+def _dots(w: int, h: int, step: int) -> np.ndarray:
+    """The dot grid (1 on a dot), Sui's dot-matrix texture."""
+    g = np.zeros((h, w), np.float32)
+    g[step // 2::step, step // 2::step] = 1.0
+    return g
+
+
+@lru_cache(maxsize=8)
+def _dot_idx(w: int, h: int, step: int):
+    """Row and column of every dot of the grid (the pixels _dots() sets to 1)."""
+    ys, xs = np.nonzero(_dots(w, h, step))
+    return ys, xs
+
+
+@lru_cache(maxsize=1)
+def _noise() -> np.ndarray:
+    """A sheet of grain, made once; big boxes take a shifted piece of it each frame."""
+    return np.random.default_rng(7).normal(0, 5.0, (512, 2048)).astype(np.float32)
+
+
+def _tile(nz: np.ndarray, h: int, w: int, oy: int, ox: int) -> np.ndarray:
+    """h x w of the sheet starting at (oy, ox), wrapping round (box wider than the sheet)."""
+    rows = np.arange(oy, oy + h) % nz.shape[0]
+    cols = np.arange(ox, ox + w) % nz.shape[1]
+    return nz[rows[:, None], cols[None, :]]
+
+
+def _stepped(v: np.ndarray, steps: int) -> np.ndarray:
+    """Quantise 0..1 into `steps` flat bands: the blocky gradient look."""
+    return np.floor(np.clip(v, 0, 0.999) * steps) / (steps - 1)
+
+
+def _sui_ramp(v: np.ndarray) -> np.ndarray:
+    """black -> navy -> electric blue -> white along v (0..1)."""
+    v = np.clip(v, 0, 1)[..., None]
+    a = np.clip(v / 0.35, 0, 1)
+    b = np.clip((v - 0.35) / 0.35, 0, 1)
+    c = np.clip((v - 0.7) / 0.3, 0, 1)
+    col = SUI_BLACK + (SUI_NAVY - SUI_BLACK) * a
+    col = col + (SUI_BLUE - col) * b
+    return col + (SUI_WHITE - col) * c
+
+
+class Island:
+    """Sizes in physical pixels for one screen scale `s` (1.0 = 100%, 1.25 = 125%).
+    theme: "glass" (light Liquid Glass) or "sui" (black, blocky blue gradients)."""
+    MAX_LINES = 3                # lines of text at the small width; more = widen first
+    SHRINK = 0.82                # the one font step when even the full screen is too small
+    PAGE_S = 6.0                 # last resort: seconds each page of text stays up
+
+    def __init__(self, s: float = 1.0, max_w: int | None = None, theme: str = "glass",
+                 screen_w: int | None = None, screen_h: int | None = None):
+        self.s = s
+        self.theme = theme if theme in THEME_NAMES else "glass"
+        self.pad = round(16 * s)              # room around the island for the soft shadow
+        self.margin = round(14 * s)           # extra backdrop around it (blur + lensing)
+        self.h0 = round(40 * s)               # compact height (iPhone island ~37 pt)
+        self.min_w = round(190 * s)
+        self.max_w = min(round(420 * s), max_w or 10**6)     # small: wraps, not wide
+        # Long text (design note: "it gets cut off ... it can even increase in
+        # width ... to 90% of the screen width, and then ... in height"): up to 90% of the
+        # screen's own width, then taller, up to 90% of its height.
+        sw = screen_w or max_w or self.max_w
+        self.wide_w = max(self.max_w, round(0.9 * sw))
+        self.max_h = max(self.h0 * 2, round(0.9 * screen_h)) if screen_h else 10**6
+        self.orb = round(18 * s)
+        self.right_extra = 0
+        self.vpad = round(16 * s)
+        self.f_status, self.f_text, self.f_action = self._fonts(1.0)
+        if self.theme == "sui":
+            self.h0 = round(46 * s)
+            self.vpad = round(24 * s)
+            self.right_extra = round(64 * s)      # room for the sliding blue blocks
+        self._cache: dict = {}       # layouts
+        self._kids: dict = {}        # low-resolution helper islands, by factor
+
+    def _fonts(self, k: float):
+        """(status, text, action) fonts, all scaled by k (1.0 = the normal size)."""
+        s = self.s * k
+        if self.theme == "sui":
+            return (mono_font(round(9.5 * s)), font(round(15 * s), "light"),
+                    mono_font(round(10.5 * s)))
+        return (font(round(10.5 * s), "semibold"), font(round(14.5 * s), "semibold"),
+                font(round(12 * s), "regular"))
+
+    # ---- layout --------------------------------------------------------------------
+
+    @staticmethod
+    def _wrap(text: str, f, width: int) -> list[str]:
+        """Every line, wrapped at word boundaries; never cut (2026-11-18). A single word
+        wider than the box is broken between letters, not dropped."""
+        sp = _wlen(f, " ")
+        lines, cur, cur_w = [], "", 0.0
+        for w in text.split():
+            ww = _wlen(f, w)
+            if not cur:
+                cur, cur_w = w, ww
+            elif cur_w + sp + ww <= width:         # word widths summed: much faster than
+                cur, cur_w = cur + " " + w, cur_w + sp + ww     # measuring each line
+            else:
+                lines.append(cur)
+                cur, cur_w = w, ww
+            while cur_w > width and len(cur) > 1:
+                # the longest prefix that fits: guess from the average letter, then adjust
+                n = min(len(cur) - 1, max(1, int(width / (cur_w / len(cur)))))
+                while n > 1 and f.getlength(cur[:n]) > width:
+                    n -= 1
+                while n < len(cur) - 1 and f.getlength(cur[:n + 1]) <= width:
+                    n += 1
+                lines.append(cur[:n])
+                cur = cur[n:]
+                cur_w = f.getlength(cur)
+        if cur:
+            lines.append(cur)
+        return lines or [""]
+
+    def _wrap_text(self, text: str, f, width: int, full: bool) -> list[str]:
+        if full:                                  # its own line breaks kept (spend answer)
+            return [x for para in text.split("\n") for x in self._wrap(para, f, width)]
+        return self._wrap(text, f, width)
+
+    def _fit(self, text: str, action: str, status: str, full: bool, k: float):
+        """Width first, then height. Returns (w, lines, alines, fonts, left, right)."""
+        s = self.s
+        fs, ft, fa = self._fonts(k)
+        left = round(13 * s) + self.orb + round(10 * s)
+        right = round(18 * s) + self.right_extra
+        target = max(self.MAX_LINES, len(text.split("\n")) if full else 0)
+
+        def wrapped(w: int):
+            avail = w - left - right
+            return (self._wrap_text(text, ft, avail, full),
+                    self._wrap(action, fa, avail) if action else [])
+
+        def ok(w: int) -> bool:
+            ln, al = wrapped(w)
+            return len(ln) <= target and len(al) <= 2
+
+        w = self.max_w                            # today's size when it fits
+        if not ok(w):
+            if ok(self.wide_w):                   # the smallest width that fits
+                lo, hi = w, self.wide_w
+                while hi - lo > 4:
+                    mid = (lo + hi) // 2
+                    lo, hi = (lo, mid) if ok(mid) else (mid, hi)
+                w = hi
+            else:                                 # the widest, and taller
+                w = self.wide_w
+        lines, alines = wrapped(w)
+        status_w = fs.getlength(status) if status else 0
+        text_w = max([ft.getlength(x) for x in lines] + [0])
+        act_w = max([fa.getlength(x) for x in alines] + [0])
+        w = int(min(w, max(self.min_w, left + max(text_w, act_w, status_w) + right)))
+        return w, lines, alines, (fs, ft, fa), left
+
+    def layout(self, st: State, page: int = 0) -> Layout:
+        """The box for this state. Text is never cut: it widens (to 90% of the screen),
+        then gets taller; if even that is too tall, one smaller font step, and only then
+        pages (Layout.pages > 1, the caller picks `page` over time)."""
+        full = bool(getattr(st, "full", False))
+        text = st.text or ("…" if st.mode == "listening" else "")     # "…" = waiting mark
+        key = (text, st.action, st.status, full, page)
+        hit = self._cache.get(key)
+        if hit is not None:
+            return hit
+        s = self.s
+        pages = 1
+        for k in (1.0, self.SHRINK):
+            w, lines, alines, (fs, ft, fa), left = self._fit(text, st.action, st.status, full, k)
+            line_h = round(ft.size * 1.28)
+            status_h = round(fs.size * 1.25) if st.status else 0
+            act_h = round(fa.size * 1.3) * len(alines)
+            extra = status_h + (round(3 * s) + act_h if alines else 0) + self.vpad
+            rows = max(1, (self.max_h - extra) // line_h)
+            if len(lines) <= rows:
+                break
+        shown = lines
+        if len(lines) > rows:                     # last resort: pages of `rows` lines
+            pages = -(-len(lines) // rows)
+            page = page % pages
+            shown = lines[page * rows:(page + 1) * rows]
+            nl = rows
+        else:
+            nl = len(lines)
+        label = f"{st.status}  {page + 1}/{pages}" if pages > 1 and st.status else st.status
+        body = status_h + line_h * nl + (round(3 * s) + act_h if alines else 0)
+        h = max(self.h0, body + self.vpad)
+        top = (h - body) // 2 - round(1 * s)
+        lay = Layout(w, h, shown, alines, top, top + status_h,
+                     top + status_h + line_h * nl + round(3 * s), left, line_h)
+        lay.f_status, lay.f_text, lay.f_action = fs, ft, fa
+        lay.pages, lay.page, lay.status = pages, page, label
+        if len(self._cache) > 48:
+            self._cache.clear()
+        self._cache[key] = lay
+        return lay
+
+    # ---- drawing ------------------------------------------------------------------------
+
+    def radius(self, h: int) -> int:
+        if self.theme == "sui":
+            return round(5 * self.s)              # blocky
+        # A pill while compact; an iPhone-island-like rounded card when it grows.
+        return min(h // 2, round(22 * self.s)) if h > self.h0 + 4 else h // 2
+
+    def frame(self, st: State, w: int, h: int, t: float, opacity: float = 1.0,
+              shimmer: float = -1.0, lay: Layout | None = None,
+              backdrop: Image.Image | None = None,
+              dark_text: bool | None = None) -> Image.Image:
+        """One frame of a w x h island (may differ from the layout while it springs) at
+        time t (s). shimmer 0..1: a light sweep (a result arrived). backdrop: what's
+        behind the island plus `margin` px all round. dark_text: None = pick by the glass.
+        The frame is (w + 2 pad) x (h + 2 pad); the island sits at (pad, pad)."""
+        s, p = self.s, self.pad
+        W, H = w + 2 * p, h + 2 * p
+        r = self.radius(h)
+        if self.theme == "sui":
+            return self._sui_frame(st, w, h, r, t, opacity, shimmer, lay)
+        out = _shadow(W, H, w, h, r, p, s).copy()       # very soft, wide, faint
+
+        f = self._quality(w, h)
+        if f > 1:
+            rgb, alpha, lum = self._glass_lo(st, w, h, t, shimmer, backdrop, f)
+        else:
+            rgb, alpha, lum = self._glass(st, w, h, r, t, shimmer, backdrop)
+        glass = Image.fromarray(np.concatenate([rgb, alpha[..., None]], 2).astype(np.uint8), "RGBA")
+        out.alpha_composite(glass, (p, p))
+        dark = (lum > 0.58) if dark_text is None else dark_text
+        self._orb(out, st, p, p, h, t, dark)
+        self._text(out, st, p, p, w, h, lay, dark)
+        if opacity < 1.0:
+            al = np.asarray(out.getchannel("A"), np.float32) * max(0.0, opacity)
+            out.putalpha(Image.fromarray(al.astype(np.uint8)))
+        self.last_luminance = lum
+        return out
+
+    BIG_PX = 80_000              # a box bigger than this is drawn at lower resolution
+
+    def _quality(self, w: int, h: int) -> int:
+        """1 = full resolution (every box today's size). A big box (long text, up to 90%
+        of the screen wide) has its glass body drawn at 1/f size and scaled up, keeping the
+        frame time near a small box's (2026-11-18). Text is always drawn at full size."""
+        area = w * h
+        return 1 if area <= self.BIG_PX else min(6, math.ceil(math.sqrt(area / 30_000)))
+
+    def _glass_lo(self, st, w, h, t, shimmer, backdrop, f):
+        """_glass at 1/f size (a child island at scale s / f), scaled back up."""
+        kid = self._kids.get(f)
+        if kid is None:
+            kid = self._kids[f] = Island(self.s / f, theme=self.theme)
+        wl, hl = max(8, w // f), max(8, h // f)
+        bl = None
+        if backdrop is not None:
+            ml = kid.margin
+            bl = backdrop.resize((wl + 2 * ml, hl + 2 * ml), Image.BILINEAR)
+        rgb, alpha, lum = kid._glass(st, wl, hl, kid.radius(hl), t, shimmer, bl)
+        im = Image.fromarray(np.clip(rgb, 0, 255).astype(np.uint8), "RGB").resize(
+            (w, h), Image.BICUBIC)
+        am = Image.fromarray(np.clip(alpha, 0, 255).astype(np.uint8), "L").resize(
+            (w, h), Image.BICUBIC)
+        return np.asarray(im, np.float32), np.asarray(am, np.float32), lum
+
+    def _glass(self, st, w, h, r, t, shimmer, backdrop):
+        """(rgb float, alpha, mean luminance 0..1) of the glass body, edge included."""
+        s = self.s
+        d, nx, ny, x, y = _shape(w, h, r)
+        bevel = min(h * 0.42, 15 * s)
+        edge = np.clip(1.0 - d / bevel, 0.0, 1.0)            # 1 at the rim, 0 inside
+        inside = np.clip(d + 0.5, 0.0, 1.0)                  # anti-aliased coverage
+        if backdrop is not None:
+            m = self.margin
+            b = backdrop.convert("RGB")
+            b = b.filter(ImageFilter.GaussianBlur(7 * s))
+            b = ImageEnhance.Color(b).enhance(1.45)          # glass makes colour livelier
+            src = np.asarray(b, np.float32)
+            # Lensing: near the rim, sample from further in (the bevel bends the light).
+            shift = edge ** 2.4 * bevel * 0.85
+            sx = np.clip(x - nx * shift + m - 0.5, 0, src.shape[1] - 1.001)
+            sy = np.clip(y - ny * shift + m - 0.5, 0, src.shape[0] - 1.001)
+            x0, y0 = sx.astype(np.int32), sy.astype(np.int32)
+            fx, fy = (sx - x0)[..., None], (sy - y0)[..., None]
+            behind = (src[y0, x0] * (1 - fx) * (1 - fy) + src[y0, x0 + 1] * fx * (1 - fy)
+                      + src[y0 + 1, x0] * (1 - fx) * fy + src[y0 + 1, x0 + 1] * fx * fy)
+            # Light frost; more over dark content so the glass still reads as glass.
+            dark_bg = 1.0 - float(np.mean(behind)) / 255.0
+            frost = 0.30 + 0.22 * dark_bg
+            col = behind * (1 - frost) + FROST * frost
+            col = col * 1.04 + 4
+            a = np.full((h, w), 255.0, np.float32)
+        else:
+            col = np.broadcast_to(PLAIN, (h, w, 3)).copy()
+            a = np.full((h, w), 228.0, np.float32)
+        # Thickness: the glass darkens a touch towards its lower edge.
+        col *= (1.0 - 0.07 * (edge ** 2) * np.maximum(ny, 0))[..., None]
+        # A soft light drifting slowly inside (the "liquid").
+        u, v = x / w, y / h
+        cx, cy = 0.5 + 0.42 * math.sin(t * 0.45), 0.3 + 0.12 * math.cos(t * 0.6)
+        blob = np.exp(-(((u - cx) * w / max(h, 1)) ** 2 + ((v - cy) * 1.8) ** 2) * 0.9)
+        col += (255 - col) * (blob * 0.06)[..., None]
+        # The wave: a slight, soft, blurred band of colour along the bottom.
+        col = self._wave(col, w, h, t, st.error, warn=_warn(st))
+        # Specular highlights following the bevel: strong where the rim faces the light
+        # (top-left), a fainter reflection opposite (bottom-right). No outline.
+        lit = np.maximum(0.0, -(nx * 0.42 + ny * 0.91))
+        back = np.maximum(0.0, nx * 0.42 + ny * 0.91) * 0.45
+        spec = edge ** 5 * (0.75 * lit ** 1.5 + back)
+        rim = np.exp(-((d - 0.9 * s) / (0.9 * s)) ** 2) * (0.30 + 0.70 * lit + 0.5 * back)
+        light = np.clip(spec * 0.85 + rim * 0.75, 0, 1)
+        col += (255 - col) * light[..., None]
+        if 0.0 <= shimmer <= 1.0:
+            band = (u * w + v * h * 0.6) / (w + h * 0.6)
+            sweep = np.exp(-((band - (shimmer * 1.4 - 0.2)) / 0.06) ** 2) * 0.28
+            col += (255 - col) * sweep[..., None]
+        col = np.clip(col, 0, 255)
+        lum = float(np.mean(col[..., 0] * 0.3 + col[..., 1] * 0.59 + col[..., 2] * 0.11)) / 255
+        return col, a * inside, lum
+
+    def _wave(self, col: np.ndarray, w: int, h: int, t: float, error: bool,
+              warn: np.ndarray = WARN) -> np.ndarray:
+        """Two gentle sine waves along the bottom, Gaussian-blurred into a soft glow,
+        coloured violet -> pink -> icy blue, drifting slowly."""
+        s = self.s
+        # The wave sits in the bottom strip only, and its size follows a normal box's
+        # height, not a tall one's (2026-11-18, long text: a 500 px box would get a 160 px
+        # band, and the whole-box maths made big frames slow). Short boxes: as before.
+        hw = min(h, round(self.h0 * 1.9))
+        sh = min(h, round(hw * 0.34 + 14 * s))             # rows the wave can touch
+        y0 = h - sh
+        y, x = np.mgrid[y0:h, 0:w].astype(np.float32)
+        u = x / max(1, w - 1)
+        cycles = max(1.0, w / (hw * 2.2))
+        m = np.zeros((sh, w), np.float32)
+        for amp, speed, phase, level, weight in ((0.07, 0.9, 0.0, 0.74, 1.0),
+                                                 (0.05, -0.6, 2.1, 0.80, 0.7)):
+            line = (h - hw) + hw * (level + amp * np.sin(2 * math.pi * cycles * u
+                                                         + t * speed + phase))
+            m = np.maximum(m, weight * (y > line))
+        m = np.asarray(Image.fromarray((m * 255).astype(np.uint8)).filter(
+            ImageFilter.GaussianBlur(4.5 * s)), np.float32) / 255
+        if error:
+            wcol = np.broadcast_to(warn, (sh, w, 3))
+        else:
+            f = ((u + t * 0.05) % 1.0) * (len(WAVE) - 1)
+            i = np.clip(f.astype(int), 0, len(WAVE) - 2)
+            k = (f - i)[..., None]
+            stops = np.stack(WAVE)
+            wcol = stops[i] * (1 - k) + stops[i + 1] * k
+        a = (m * 0.30)[..., None]
+        out = col.copy() if y0 else None
+        if out is None:
+            return col * (1 - a) + wcol * a
+        out[y0:] = col[y0:] * (1 - a) + wcol * a
+        return out
+
+    def _orb(self, out: Image.Image, st: State, x0: int, y0: int, h: int, t: float,
+             dark: bool) -> None:
+        """A small glowing dot: pulses with the voice while listening, circles while
+        thinking, still when done; orange on errors."""
+        s = self.s
+        size = self.orb
+        cx, cy = x0 + round(13 * s) + size / 2, y0 + h / 2 - round(1 * s)
+        if st.mode == "listening":
+            pulse, spin = 1.0 + 0.45 * min(1.0, st.level * 1.6), 1.4
+        elif st.mode == "thinking":
+            pulse, spin = 1.0 + 0.1 * math.sin(t * 6), 5.0
+        else:
+            pulse, spin = 1.0, 0.6
+        k = 3
+        R = int(size * 1.9)
+        im = Image.new("RGBA", (R * k, R * k), (0, 0, 0, 0))
+        d = ImageDraw.Draw(im)
+        cols = [tuple(int(c) for c in _warn(st))] * 3 if st.error else \
+            [tuple(int(c) for c in c3) for c3 in (VIOLET, PINK, ICE)]
+        rad = size * 0.32 * pulse
+        for i, c in enumerate(cols):
+            ang = t * spin + i * 2.094
+            px = R / 2 + math.cos(ang) * size * 0.14
+            py = R / 2 + math.sin(ang) * size * 0.14
+            d.ellipse(((px - rad) * k, (py - rad) * k, (px + rad) * k, (py + rad) * k),
+                      fill=c + (200,))
+        im = im.resize((R, R), Image.LANCZOS).filter(ImageFilter.GaussianBlur(size * 0.12))
+        out.alpha_composite(im, (round(cx - R / 2), round(cy - R / 2)))
+        core = Image.new("RGBA", (R, R), (0, 0, 0, 0))
+        cr = size * 0.19 * (0.9 + 0.1 * pulse)
+        ImageDraw.Draw(core).ellipse((R / 2 - cr, R / 2 - cr, R / 2 + cr, R / 2 + cr),
+                                     fill=(255, 255, 255, 240))
+        out.alpha_composite(core.filter(ImageFilter.GaussianBlur(size * 0.05)),
+                            (round(cx - R / 2), round(cy - R / 2)))
+
+    def _text(self, out: Image.Image, st: State, x0: int, y0: int, w: int, h: int,
+              lay: Layout | None, dark: bool) -> None:
+        text_c, dim_c, accent_c = DARK_TEXT if dark else LIGHT_TEXT
+        lay = lay or self.layout(st)
+        clip = Image.new("RGBA", (w, h), (0, 0, 0, 0))     # text stays inside while it springs
+        d = ImageDraw.Draw(clip)
+        dy = (h - lay.h) // 2
+        f_status, f_text, f_action = lay.f_status or self.f_status, lay.f_text or self.f_text, \
+            lay.f_action or self.f_action
+        if st.status:
+            d.text((lay.text_x, lay.status_y + dy), lay.status or st.status, font=f_status,
+                   fill=dim_c)
+        col = dim_c if st.dim_text else (tuple(int(c) for c in _warn(st)) + (255,)
+                                         if st.error else text_c)
+        for i, line in enumerate(lay.lines):
+            d.text((lay.text_x, lay.text_y + dy + i * lay.line_h), line, font=f_text,
+                   fill=col)
+        for i, line in enumerate(lay.action_lines):
+            y = lay.action_y + dy + i * round(f_action.size * 1.3)
+            x = lay.text_x
+            sym = line[:1]
+            if sym and ord(sym) > 0x2000:
+                # Symbols (▶ ♫ 🔊) aren't in Segoe UI: draw them with Segoe UI Symbol.
+                f_sym = symbol_font(f_action.size)
+                d.text((x, y), sym, font=f_sym, fill=accent_c)
+                x += round(f_sym.getlength(sym))
+                line = line[1:]
+            d.text((x, y), line, font=f_action, fill=accent_c)
+        out.alpha_composite(clip, (x0, y0))
+
+
+    # ---- the Sui theme --------------------------------------------------------------------
+
+    def _sui_frame(self, st, w, h, r, t, opacity, shimmer, lay) -> Image.Image:
+        s, p = self.s, self.pad
+        W, H = w + 2 * p, h + 2 * p
+        out = _shadow(W, H, w, h, r, p, s).copy()
+        y, x = np.mgrid[0:h, 0:w].astype(np.float32)
+        col = np.broadcast_to(SUI_BLACK, (h, w, 3)).copy()
+        # Sliding blocks on the right: rows of stepped black -> blue -> white gradients,
+        # each row sliding at its own speed (the Sui header animation), fading out
+        # towards the text so the words sit on black.
+        # Rows stay about the same height in a tall box (more rows), and only the strip
+        # the blocks live in is computed: a wide box was 10x slower (2026-11-18).
+        rows = max(4, round(h / (self.h0 * 0.3)))
+        row_h = h / rows
+        bx0 = w - self.right_extra - round(18 * s)
+        xs = max(0, int(bx0))
+        xx = x[0:1, xs:]                          # one row: the maths is along x only
+        fade = np.clip((xx - bx0) / (self.right_extra * 0.9), 0, 1)
+        gap = max(1, round(1 * s))
+        level = st.level if st.mode == "listening" else 0.35
+        strip = col[:, xs:]
+        for i in range(rows):
+            ya = math.ceil(i * row_h)                # the rows y with i*row_h <= y < end
+            yb = min(h, math.ceil((i + 1) * row_h - gap))
+            if yb <= ya:
+                continue
+            speed = (0.35, -0.5, 0.25, -0.3)[i % 4]
+            phase = (xx / (w * 0.5) + t * speed + i * 0.37) % 1.0
+            v = np.abs(np.sin(math.pi * phase)) * (0.55 + 0.6 * level)
+            v = _stepped(v, 7) * fade
+            strip[ya:yb] = _sui_ramp(v)              # the same colours on every row of a band
+        col[:, xs:] = strip
+        # The dot grid, with a few dots lit by a slow travelling light.
+        step = max(4, round(5 * s))
+        # Only the dots (1 pixel in ~25) change, and the glow depends on x alone: a wide
+        # box did this over every pixel (2026-11-18). Same picture as before.
+        dy_, dx_ = _dot_idx(w, h, step)
+        glow = 0.16 + 0.5 * np.exp(-((dx_.astype(np.float32) / w)
+                                     - (0.5 + 0.45 * math.sin(t * 0.5))) ** 2 / 0.12 ** 2)
+        k = (glow * 0.55)[:, None]
+        col[dy_, dx_] += (SUI_WHITE - col[dy_, dx_]) * k
+        # A light streak across when a result arrives (their diagonal light lines).
+        if 0.0 <= shimmer <= 1.0:
+            band = (x + y * 0.8) / (w + h * 0.8)
+            streak = np.exp(-((band - (shimmer * 1.4 - 0.2)) / 0.025) ** 2) * 0.6
+            col += (SUI_BLUE - col) * streak[..., None]
+        # Grain.
+        if w * h > self.BIG_PX:                   # big box: a cached noise sheet, shifted
+            nz = _noise()
+            ox, oy = int(t * 24 * 37) % nz.shape[1], int(t * 24 * 11) % nz.shape[0]
+            col += _tile(nz, h, w, oy, ox)[..., None]
+        else:
+            rng = np.random.default_rng(int(t * 24) % 997)
+            col += rng.normal(0, 5.0, (h, w, 1)).astype(np.float32)
+        col = np.clip(col, 0, 255)
+        body = Image.fromarray(np.concatenate([col, np.full((h, w, 1), 250, np.float32)], 2)
+                               .astype(np.uint8), "RGBA")
+        d = ImageDraw.Draw(body)
+        d.rounded_rectangle((0, 0, w - 1, h - 1), r, outline=(40, 52, 80, 255),
+                            width=max(1, round(1 * s)))
+        if w * h > self.BIG_PX:                   # big box: edge from the cached distance map
+            cover = np.clip(_shape(w, h, r)[0] + 0.5, 0.0, 1.0)
+            a = np.asarray(body.getchannel("A"), np.float32) * cover
+        else:
+            mask = Image.new("L", (w * 3, h * 3), 0)
+            ImageDraw.Draw(mask).rounded_rectangle((0, 0, w * 3 - 1, h * 3 - 1), r * 3,
+                                                   fill=255)
+            mask = mask.resize((w, h), Image.LANCZOS)
+            a = np.asarray(body.getchannel("A"), np.float32) * np.asarray(mask, np.float32) / 255
+        body.putalpha(Image.fromarray(a.astype(np.uint8)))
+        out.alpha_composite(body, (p, p))
+        self._sui_meter(out, st, p, p, h, t)
+        self._sui_text(out, st, p, p, w, h, lay)
+        if opacity < 1.0:
+            al = np.asarray(out.getchannel("A"), np.float32) * max(0.0, opacity)
+            out.putalpha(Image.fromarray(al.astype(np.uint8)))
+        self.last_luminance = 0.1
+        return out
+
+    def _sui_meter(self, out, st, x0, y0, h, t) -> None:
+        """Four stepped bars where the orb is: they rise with the voice while listening,
+        run while thinking, rest when done."""
+        s = self.s
+        n, bw, gap = 4, max(2, round(3 * s)), max(1, round(2 * s))
+        full = round(min(h, round(self.h0 * 1.6)) * 0.5)    # not tall in a tall box
+        cx = x0 + round(13 * s)
+        base = y0 + h // 2 + full // 2
+        im = Image.new("RGBA", out.size, (0, 0, 0, 0))
+        d = ImageDraw.Draw(im)
+        for i in range(n):
+            if st.mode == "listening":
+                v = 0.25 + 0.75 * min(1.0, st.level * 1.6) * (0.6 + 0.4 * math.sin(t * 9 + i * 1.7))
+            elif st.mode == "thinking":
+                v = 0.3 + 0.6 * (0.5 + 0.5 * math.sin(t * 7 - i * 0.9))
+            else:
+                v = (0.45, 0.8, 0.6, 0.35)[i]
+            steps = max(1, round(v * 6))
+            seg = full / 6
+            for k in range(steps):
+                c = _sui_ramp(np.array((k + 1) / 6.0, np.float32))
+                colr = (_sui_warn(st) if st.error else tuple(int(z) for z in c)) + (255,)
+                x = cx + i * (bw + gap)
+                d.rectangle((x, base - (k + 1) * seg + 1, x + bw - 1, base - k * seg), fill=colr)
+        out.alpha_composite(im)
+
+    def _sui_text(self, out, st, x0, y0, w, h, lay) -> None:
+        s = self.s
+        lay = lay or self.layout(st)
+        clip = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        d = ImageDraw.Draw(clip)
+        dy = (h - lay.h) // 2
+        f_status, f_text, f_action = lay.f_status or self.f_status, lay.f_text or self.f_text, \
+            lay.f_action or self.f_action
+        if st.status:
+            # The white tag with a blue triangle, like "▲ $25.14M".
+            label = (lay.status or st.status).upper()
+            tx, ty = lay.text_x, lay.status_y + dy
+            tw = round(f_status.getlength(label)) + round(14 * s)
+            th = round(f_status.size * 1.3)
+            d.rectangle((tx, ty, tx + tw, ty + th), fill=(240, 243, 250, 255))
+            tri = round(3 * s)
+            ty_mid = ty + th // 2
+            d.polygon([(tx + round(3 * s), ty_mid + tri), (tx + round(3 * s) + tri * 2, ty_mid + tri),
+                       (tx + round(3 * s) + tri, ty_mid - tri)],
+                      fill=tuple(int(c) for c in SUI_BLUE) + (255,))
+            d.text((tx + round(11 * s), ty + round(1 * s)), label, font=f_status,
+                   fill=(8, 10, 16, 255))
+        col = (150, 160, 182, 255) if st.dim_text else (
+            _sui_warn(st) + (255,) if st.error else (244, 246, 252, 255))
+        for i, line in enumerate(lay.lines):
+            d.text((lay.text_x, lay.text_y + dy + i * lay.line_h + round(2 * s)), line,
+                   font=f_text, fill=col)
+        for i, line in enumerate(lay.action_lines):
+            yy = lay.action_y + dy + i * round(f_action.size * 1.3) + round(2 * s)
+            x = lay.text_x
+            sym = line[:1]
+            if sym and ord(sym) > 0x2000:
+                f_sym = symbol_font(f_action.size)
+                d.text((x, yy), sym, font=f_sym, fill=(90, 150, 255, 255))
+                x += round(f_sym.getlength(sym))
+                line = line[1:]
+            d.text((x, yy), line.upper(), font=f_action, fill=(140, 150, 170, 255))
+        out.alpha_composite(clip, (x0, y0))
+
+
+SUI_WARN_RGB = (255, 112, 80)
+SUI_RED_RGB = (255, 72, 72)
+
+
+def _warn(st: State) -> np.ndarray:
+    """The error colour: red for a refused (restricted) request, else orange."""
+    return RED if getattr(st, "restricted", False) else WARN
+
+
+def _sui_warn(st: State) -> tuple:
+    return SUI_RED_RGB if getattr(st, "restricted", False) else SUI_WARN_RGB
+
+
+def spring(x: float, v: float, target: float, dt: float, stiffness: float = 260.0,
+           damping: float = 22.0) -> tuple[float, float]:
+    """One step of a damped spring (a slight overshoot, like the island's morph)."""
+    a = stiffness * (target - x) - damping * v
+    v += a * dt
+    return x + v * dt, v
+
+
+DOTS_W, DOTS_H = 46, 20          # the "..." pill at 100% scaling, pixels
+DOTS_HZ = 1.4                    # pulses a second
+
+
+def dots_pill(s: float = 1.0, theme: str = "glass", t: float = 0.0,
+              opacity: float = 1.0) -> Image.Image:
+    """The small "..." pill shown on the other screens while the island is up (owner
+    2026-11-28: "a very small triple-dot thing on the other monitors ... to just signify
+    that Jarvis has started noting things down"). Three dots that brighten in turn."""
+    k = 3                                         # drawn 3x larger, then scaled down
+    w, h = max(24, round(DOTS_W * s)), max(10, round(DOTS_H * s))
+    W, H = w * k, h * k
+    if theme == "sui":
+        body, edge, dot = (4, 5, 9), (46, 60, 92), tuple(int(c) for c in SUI_BLUE)
+        body_a = 235
+    else:
+        body, edge, dot = tuple(int(c) for c in PLAIN), (150, 150, 166), \
+            tuple(int(c) for c in VIOLET)
+        body_a = 230
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle((0, 0, W - 1, H - 1), radius=H // 2, fill=body + (body_a,),
+                        outline=edge + (body_a,), width=max(1, k))
+    r = H * 0.13
+    for i in range(3):
+        phase = (t * DOTS_HZ - i * 0.18) % 1.0
+        glow = math.sin(math.pi * phase) ** 2 if phase < 0.5 else 0.0
+        a = 0.35 + 0.65 * glow                    # dim to full, one dot after another
+        col = tuple(round(b * (1 - a) + c * a) for b, c in zip(body, dot))
+        cx, cy = W / 2 + (i - 1) * H * 0.48, H / 2
+        d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=col + (255,))
+    img = img.resize((w, h), Image.LANCZOS)
+    if opacity < 1.0:
+        arr = np.asarray(img).copy()
+        arr[..., 3] = (arr[..., 3].astype(np.float32) * max(0.0, opacity)).astype(np.uint8)
+        img = Image.fromarray(arr, "RGBA")
+    return img

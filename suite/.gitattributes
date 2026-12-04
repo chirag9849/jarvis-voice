@@ -1,0 +1,3 @@
+# cmd.exe reads batch files with Windows line ends; build_pack.py writes them that way into the pack too.
+*.cmd text eol=crlf
+*.bat text eol=crlf

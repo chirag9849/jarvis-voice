@@ -1,0 +1,290 @@
+"""The install plan as data (venvs, requirements, setup steps, sign-in tasks), and the code that carries it out.
+
+build_plan only reads. apply_plan changes the PC, and only through a World, so tests can fake it.
+"""
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import tasks
+from .contract import Part
+from .layout import Layout
+from .state import State
+from .world import World
+
+
+class PlanError(Exception):
+    """A request that cannot be planned, in plain words."""
+
+
+@dataclass
+class Step:
+    id: str
+    kind: str                 # venv, deps, setup, task
+    part: str                 # part id, or "" for the Suite's own check task
+    title: str
+    argv: list = field(default_factory=list)
+    cwd: str = ""
+    task: str = ""            # Task Scheduler name (kind task)
+    xml: str = ""             # the task definition (kind task)
+    requirements: str = ""    # path of the requirements file (kind deps)
+
+    def as_dict(self) -> dict:
+        out = {"id": self.id, "kind": self.kind, "part": self.part, "title": self.title, "argv": self.argv,
+               "cwd": self.cwd}
+        if self.task:
+            out["task"] = self.task
+        return out
+
+
+@dataclass
+class Plan:
+    steps: list
+    selected: list
+    skipped: list             # (part id, why)
+    notes: list
+
+    def as_dict(self) -> dict:
+        return {"selected": self.selected, "skipped": [{"part": p, "why": w} for p, w in self.skipped],
+                "notes": self.notes, "steps": [s.as_dict() for s in self.steps]}
+
+
+def setup_id(part_id: str, argv) -> str:
+    """A setup step's id comes from its words, not its place in the list: a step a later version adds or changes
+    runs on the next update, and a step that only moved is not run again."""
+    return f"setup:{part_id}:" + hashlib.sha256("\x00".join(argv).encode("utf-8")).hexdigest()[:12]
+
+
+def resolve_argv(part: Part, argv, layout: Layout, platform: str) -> list:
+    """"python" and "pythonw" in front mean the part's own venv; everything else is run as written."""
+    first = argv[0].lower()
+    if first.endswith(".exe"):
+        first = first[:-4]
+    if first in ("python", "pythonw"):
+        exe = layout.venv_python(part.id, platform, windowless=(first == "pythonw"))
+        return [str(exe)] + list(argv[1:])
+    return list(argv)
+
+
+def _order(parts: list) -> list:
+    """Parts after the parts they need; otherwise in the order given."""
+    done, out = set(), []
+    by_id = {p.id: p for p in parts}
+
+    def visit(p, trail=()):
+        if p.id in done:
+            return
+        if p.id in trail:
+            raise PlanError(f"{p.title} needs itself through {' -> '.join(trail)}")
+        for n in p.needs:
+            if n in by_id:
+                visit(by_id[n], trail + (p.id,))
+        done.add(p.id)
+        out.append(p)
+
+    for p in parts:
+        visit(p)
+    return out
+
+
+def select(parts: list, platform: str, selected=None) -> tuple[list, list, list]:
+    """(chosen parts in install order, skipped as (id, why), notes)."""
+    by_id = {p.id: p for p in parts}
+    if selected is None:
+        wanted = [p.id for p in parts if p.default_on]
+    else:
+        wanted = list(dict.fromkeys(selected))
+        for pid in wanted:
+            if pid not in by_id:
+                raise PlanError(f"There is no part called {pid!r}.")
+    skipped, notes, chosen = [], [], []
+    queue = list(wanted)
+    seen = set()
+    while queue:
+        pid = queue.pop(0)
+        if pid in seen:
+            continue
+        seen.add(pid)
+        p = by_id.get(pid)
+        if p is None:
+            continue
+        if not p.runs_on(platform):
+            why = f"{p.title} is skipped: it runs on {', '.join(p.platforms)} only, and this PC is {platform}."
+            skipped.append((pid, why))
+            continue
+        chosen.append(p)
+        for n in p.needs:
+            if n not in seen and n not in wanted:
+                notes.append(f"{p.title} needs {by_id[n].title}, so that one is installed too.")
+            queue.append(n)
+    # a part whose needed part was skipped cannot work
+    names = {p.id for p in chosen}
+    for p in list(chosen):
+        gone = [n for n in p.needs if n not in names]
+        if gone:
+            chosen.remove(p)
+            skipped.append((p.id, f"{p.title} is skipped: it needs {', '.join(gone)}, which cannot run on this PC."))
+    return _order(chosen), skipped, notes
+
+
+def suite_argv(python_exe: str, layout: Layout, *command) -> list:
+    """A windowless "python -m suite" command for a task. --root goes BEFORE the command: argparse refuses it after."""
+    exe = Path(python_exe)
+    if exe.name.lower() == "python.exe":
+        exe = exe.with_name("pythonw.exe")
+    return [str(exe), "-E", "-s", "-m", "suite", "--root", str(layout.root), *command]
+
+
+def build_plan(parts: list, layout: Layout, platform: str, selected=None, friend: bool = False, user: str = "",
+               python_exe: str = "python") -> Plan:
+    chosen, skipped, notes = select(parts, platform, selected)
+    steps = []
+    for p in chosen:
+        folder = str(p.folder)
+        steps.append(Step(f"venv:{p.id}", "venv", p.id, f"{p.title}: its own Python environment",
+                          [python_exe, "-m", "venv", str(layout.venv(p.id))], folder))
+        if p.requirements:
+            req = str(p.folder / p.requirements)
+            steps.append(Step(f"deps:{p.id}", "deps", p.id, f"{p.title}: its Python packages",
+                              [str(layout.venv_python(p.id, platform)), "-m", "pip", "install", "-r", req], folder,
+                              requirements=req))
+        for i, argv in enumerate(p.setup):
+            steps.append(Step(setup_id(p.id, argv), "setup", p.id, f"{p.title}: setup step {i + 1}",
+                              resolve_argv(p, argv, layout, platform), folder))
+        if p.at_sign_in:
+            if platform == "windows":
+                if friend:
+                    # Friend mode: the task asks the Suite to start the part, so a cancelled or lapsed invite keeps it
+                    # off at sign-in too (the Suite's start refuses then). Open mode starts the part itself.
+                    argv, cwd = suite_argv(python_exe, layout, "start", p.id), str(layout.root)
+                else:
+                    argv, cwd = resolve_argv(p, p.start, layout, platform), folder
+                steps.append(Step(f"task:{p.id}", "task", p.id, f"{p.title}: start at sign-in", argv, cwd,
+                                  task=tasks.task_name(p.id, p.task_name),
+                                  xml=tasks.sign_in_xml(user, argv, cwd, f"Starts {p.title} when you sign in.")))
+            else:
+                notes.append(f"{p.title}: starting at sign-in is only set up on Windows for now.")
+    if friend and platform == "windows":
+        argv = suite_argv(python_exe, layout, "check", "--quiet")
+        steps.append(Step("task:check", "task", "", "Suite: the hourly access check", argv, str(layout.root),
+                          task=tasks.CHECK_TASK,
+                          xml=tasks.hourly_xml(user, argv, str(layout.root), "Checks that this Suite is still allowed.")))
+    return Plan(steps, [p.id for p in chosen], skipped, notes)
+
+
+def _tail(text: str, lines: int = 12) -> str:
+    rows = [r for r in (text or "").splitlines() if r.strip()]
+    return "\n".join("    " + r for r in rows[-lines:])
+
+
+def _need_python(world: World, part: Part) -> str | None:
+    have = world.python_version()
+    want = tuple(int(x) for x in part.python.split("."))
+    if tuple(have[:2]) < want:
+        return (f"{part.title} needs Python {part.python} or newer, and this PC has "
+                f"{have[0]}.{have[1]}. Install a newer Python and run the setup again.")
+    return None
+
+
+def apply_plan(world: World, plan: Plan, layout: Layout, parts: list, say=print, force: bool = False) -> dict:
+    """Carry out the steps. Returns {part id or "": "ok" or a plain reason it failed}. A failed part stops there; the
+    other parts go on. Steps already done are skipped unless force."""
+    state = State(layout)
+    by_id = {p.id: p for p in parts}
+    platform = world.platform()
+    results: dict = {}
+    failed: set = set()
+    for step in plan.steps:
+        if step.part in failed:
+            continue
+        part = by_id.get(step.part)
+        fail = None
+        if part is not None and step.kind == "venv":
+            fail = _need_python(world, part)
+        if fail is None:
+            fail = _run_step(world, step, part, layout, state, say, force, platform)
+        if fail:
+            say(f"  NOT DONE: {fail}")
+            failed.add(step.part)
+            results[step.part] = fail
+        else:
+            results.setdefault(step.part, "ok")
+    return results
+
+
+def venv_looks_made(layout, part_id: str, platform: str) -> bool:
+    """The files a finished venv has: its Python and pyvenv.cfg. Cheap: no process is started."""
+    return layout.venv_python(part_id, platform).exists() and (layout.venv(part_id) / "pyvenv.cfg").is_file()
+
+
+def venv_works(world, layout, part_id: str, platform: str) -> bool:
+    """The venv's Python starts and has pip (`python -m venv` killed before ensurepip leaves one without)."""
+    ran = world.run([str(layout.venv_python(part_id, platform)), "-c", "import pip"], timeout=60)
+    return ran.code == 0
+
+
+def _run_step(world, step, part, layout, state, say, force, platform):
+    """None when done (or already done), else the reason in plain words."""
+    entry = state.part(step.part) if step.part else {}
+    if step.kind == "venv":
+        there = venv_looks_made(layout, step.part, platform)
+        if there and not force and venv_works(world, layout, step.part, platform):
+            say(f"  {step.title}: already there.")
+            return None
+        argv = list(step.argv)
+        if there or layout.venv(step.part).exists():
+            # a venv cut short (no pyvenv.cfg, or no working pip) is made again from scratch, and its packages with it
+            say(f"  {step.title}: it is incomplete or broken, so it is made again...")
+            argv.append("--clear")
+        else:
+            say(f"  {step.title}: creating it...")
+        ran = world.run(argv, cwd=step.cwd)
+        if ran.code != 0:
+            return f"{step.title} could not be made.\n{_tail(ran.out)}"
+        state.set_part(step.part, venv=True, deps=None)
+        return None
+    if step.kind == "deps":
+        try:
+            digest = hashlib.sha256(Path(step.requirements).read_bytes()).hexdigest()
+        except OSError:
+            return f"{step.title}: the requirements file {step.requirements} is missing."
+        if entry.get("deps") == digest and not force:
+            say(f"  {step.title}: already installed.")
+            return None
+        say(f"  {step.title}: installing (a few minutes the first time)...")
+        ran = world.run(step.argv, cwd=step.cwd)
+        if ran.code != 0:
+            return f"{step.title} could not be installed.\n{_tail(ran.out)}"
+        state.set_part(step.part, deps=digest)
+        return None
+    if step.kind == "setup":
+        done = entry.get("setup_done") if isinstance(entry.get("setup_done"), list) else []
+        if step.id in done and not force:
+            say(f"  {step.title}: already done.")
+            return None
+        say(f"  {step.title}: running...")
+        ran = world.run(step.argv, cwd=step.cwd)
+        if ran.code != 0:
+            return f"{step.title} did not finish. What is done is kept; run the setup again.\n{_tail(ran.out)}"
+        state.set_part(step.part, setup_done=done + [step.id])
+        return None
+    if step.kind == "task":
+        # The task's definition is remembered by its checksum. An update registers only a task that changed: the
+        # update runs without administrator rights, and Windows may refuse to overwrite a task an elevated install
+        # made, so re-registering an unchanged task could only fail.
+        digest = hashlib.sha256(step.xml.encode("utf-8")).hexdigest()
+        had = entry.get("task") if step.part else state.read().get("check_task")
+        if had == digest and not force and world.task_exists(step.task):
+            say(f"  {step.title}: already there.")
+            return None
+        say(f"  {step.title}: registering the task...")
+        if not world.task_register(step.task, step.xml):
+            return f"{step.title}: Windows did not accept the task. Run the installer again with 'Run as administrator'."
+        if step.part:
+            state.set_part(step.part, task=digest, task_name=step.task)       # remove finds it by this name
+        else:
+            state.set_flag("check_task", digest)
+        return None
+    return f"unknown step {step.id}"

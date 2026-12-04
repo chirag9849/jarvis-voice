@@ -1,0 +1,95 @@
+# Jarvis settings. Copy this file to config.toml and change what you need.
+# Anything left out falls back to the defaults in jarvis/config.py.
+# config.toml is git-ignored: it is your own local file.
+
+[general]
+browser = 'C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe'
+search_engine = "google"   # google | brave | duckduckgo
+country_code = "1"         # your phone country code, used when a saved WhatsApp number has no country code
+stop_word = "terminate"    # say it during a command to cancel it
+
+[commands]
+mode = "model"             # "model": the AI model decides every command. "rules": fixed phrases first.
+
+[audio]
+device = "Microphone"      # part of your mic's name
+echo_cancel = "while_playing"   # while_playing | always | off
+
+[wake]
+duck_to = 0.15             # "Hey Jarvis" over a video fades it to this share of its volume
+
+[speed]
+keepalive_s = 0            # 0 = off; 60 keeps Claude's connection open 60 s between commands (saves ~0.35 s)
+
+[voice]
+enabled = false            # owner-voice check; run voice setup first, then set true
+
+[llm]
+backend = "claude"         # "claude" (needs ANTHROPIC_API_KEY) or "local" (needs a model file)
+claude_model = "claude-haiku-5-5"
+claude_timeout = 4.0       # seconds to wait for Claude before the local backup brain takes over
+model_path = "models/Qwen3.5-9B-Q4_K_M.gguf"   # used when backend = "local"; not fetched by setup_models.py (download it yourself, ~5.4 GB, needs an NVIDIA GPU)
+names = []
+
+[cleanup]
+# Off unless you turn it on. When on, every every_days it deletes files in your Windows
+# Temp folder that nothing has touched for min_age_days (never links or files in use).
+# Deleting is permanent (no Recycle Bin). Preview: python -m jarvis.cleanup --preview
+enabled = false
+every_days = 4
+min_age_days = 4
+
+[overlay]
+position = "bottom"        # bottom | top
+screen = "active"          # active | mouse | primary
+width = 760
+font_size = 20
+hold_ms = 900
+opacity = 1.0
+margin = 28
+
+[screens]
+by_refresh = []   # your screen numbers by refresh rate in Hz, e.g. [144, 240, 60]; empty = left to right
+
+[spend]
+usd_to_inr = 88            # only changes how the spend report shows costs in rupees
+
+[telegram_link]
+# Only used once you set up the Telegram bot (docs/PHONE_SETUP.md).
+# false: the phone runs ordinary commands only (no screen agent, nothing that needs
+# "allowed, allowed"). true: the phone can also send email, type a password into a
+# sign-in box and delete after a typed "allowed, allowed". Read the guide first.
+full_access = false
+
+[second_brain]
+enabled = false            # only if you also run the separate Second Brain app
+# dir = 'C:\path\to\Second Brain'
+confirm_do = true
+
+# Optional links to the author's own other apps. They are off here; leave them off unless
+# you run those apps yourself.
+[guardian]
+enabled = false            # Outlook & Tasks Guardian sub-agent (127.0.0.1:8781)
+
+[phoneir]
+enabled = false            # projector / speaker through Sinric Pro + a phone IR app (docs/PHONE_SETUP.md)
+speaker_check = true       # popcorn / jukebox listen that the speaker really switched on (false = off)
+
+[stt.whisper]
+# Local Whisper is an optional second hearing (needs an NVIDIA GPU). setup_models.py does
+# NOT fetch it. Without it Jarvis hears with Parakeet (and ElevenLabs Scribe if you have a
+# key). To use it: get a Windows build of whisper.cpp with whisper-server.exe and a model
+# such as ggml-large-v3-q5_0.bin (see the README), point exe / large_model at them, and
+# set enabled = true.
+enabled = false
+
+[followup]
+enabled = true             # an answer to Jarvis's question is read with the request it answers (false = off)
+ai_pick = true             # a reply close to a listed choice ("NBX YL" for "NBX-YL") that no free match settles goes to Claude (false = free match only)
+
+[askgate]
+enabled = false            # words with no command, question, name or number are ignored without a model call (off by default)
+shadow = true              # only logs what it would have ignored (scripts/askgate_week.py reads a week; false = no logging)
+
+[nearcmd]
+enabled = true             # a misheard command is repaired by sound to a phrase you often say (false = off)

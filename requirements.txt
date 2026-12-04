@@ -1,0 +1,24 @@
+# Versions the author's Windows PC runs (the same pins as requirements-cloud.txt).
+# comtypes, pycaw and uiautomation are Windows-only and not pinned yet.
+# openwakeword is skipped on Linux: 0.6.0 needs tflite-runtime there, which has no wheel
+# for current Python. Jarvis itself runs on Windows; the Linux tests do not need it.
+anthropic==2.9.0
+beautifulsoup4==4.15.0
+comtypes
+livekit-wakeword==2.1.2
+numpy==2.5.3
+openwakeword==0.6.0; platform_system != "Linux"
+pillow==13.0.0
+psutil==7.2.2
+pycaw
+pywebrtc-audio==0.2.0
+requests==2.34.2
+scikit-learn==1.9.1
+scipy==1.18.1
+sherpa-onnx==2.0.1
+sounddevice==0.5.6
+uiautomation
+websockets==17.1
+youtube-transcript-api==1.2.5
+soundfile==0.14.0
+pypdf==7.1.1

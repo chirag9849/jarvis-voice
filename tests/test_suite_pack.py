@@ -1,0 +1,265 @@
+"""The pack builder and signer (private, in suite-pack/), with tiny fake folders. Skipped where suite-pack/ is absent
+(the public copy). Also: the Windows scripts in suite/ must be plain ASCII."""
+import importlib.util
+import json
+import unittest
+import zipfile
+from pathlib import Path
+
+from suite import signing, updates
+
+from tests.suite_fakes import have_crypto, make_key, temp_root, write_part
+
+ROOT = Path(__file__).resolve().parent.parent
+PACK_DIR = ROOT / "suite-pack"
+# Built from pieces, so this file itself never holds the header a secrets scan looks for (the pack check, gitleaks).
+PEM_HEADER = "-----BEGIN " + "PRIVATE KEY-----"
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location("suite_pack_" + name, PACK_DIR / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class ScriptsAreAscii(unittest.TestCase):
+    def test_windows_scripts_are_ascii(self):
+        for name in ("Install-Suite.cmd", "Install-Suite.ps1", "SuiteApp.ps1"):
+            data = (ROOT / "suite" / name).read_bytes()
+            self.assertTrue(all(b < 128 for b in data), name)
+
+    def test_no_em_dashes_in_suite_text(self):
+        for f in (ROOT / "suite").rglob("*"):
+            if f.is_file() and f.suffix in (".py", ".md", ".ps1", ".cmd"):
+                self.assertNotIn("—", f.read_text(encoding="utf-8"), f.name)
+
+
+def fake_jarvis(base: Path, with_suite=True) -> Path:
+    j = base / "jarvis-public"
+    write_part(j.parent, j.name, id="jarvis", title="Jarvis")
+    (j / "jarvis").mkdir(exist_ok=True)
+    (j / "jarvis" / "app.py").write_text("x = 1\n", encoding="utf-8")
+    if with_suite:
+        suite = j / "suite"
+        suite.mkdir()
+        for name in ("__init__.py", "__main__.py", "cli.py", "Install-Suite.cmd", "Install-Suite.ps1",
+                     "SuiteApp.ps1"):
+            (suite / name).write_text("# " + name + "\n", encoding="ascii")
+    return j
+
+
+@unittest.skipUnless(PACK_DIR.is_dir() and have_crypto(), "suite-pack/ or cryptography is not here")
+class BuildTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = temp_root()
+        self.base = Path(self.tmp.name)
+        self.bp = load("build_pack")
+        self.jarvis = fake_jarvis(self.base)
+        self.sb = self.base / "sb"
+        write_part(self.base, "sb", id="second-brain", title="Second Brain")
+        self.agents = self.base / "agents-public"
+        write_part(self.agents, "guardian")
+        self.key, self.public, self.key_b64 = make_key()
+        self.public_file = self.base / "activation_public.json"
+        self.public_file.write_text(json.dumps(self.public), encoding="utf-8")
+        self.out = self.base / "out"
+        self.out.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def build(self, **over):
+        args = dict(jarvis=self.jarvis, second_brain=self.sb, agents=self.agents, platform="windows",
+                    public_key=self.public_file, invite_url="https://invite.example.test/", log=lambda *_: None)
+        args.update(over)
+        return self.bp.build(self.out, **args)
+
+    def test_friend_pack_layout(self):
+        target = self.build()
+        self.assertEqual(target.name, "SuitePack-windows.zip")
+        with zipfile.ZipFile(target) as zf:
+            names = set(zf.namelist())
+            info = json.loads(zf.read("SuitePack/pack_version.json"))
+        for need in ("SuitePack/suite/Install-Suite.ps1", "SuitePack/suite/activation_public.json",
+                     "SuitePack/suite/invite.json", "SuitePack/jarvis/suite.json", "SuitePack/jarvis/jarvis/app.py",
+                     "SuitePack/second-brain/suite.json", "SuitePack/agents/guardian/suite.json"):
+            self.assertIn(need, names)
+        self.assertFalse([n for n in names if n.startswith("SuitePack/jarvis/suite/")])   # shipped once, on top
+        self.assertEqual(info["platform"], "windows")
+        self.assertEqual(info["label"], "1.0")
+        self.assertRegex(info["version"], r"^\d{8}\.\d{6}$")
+
+    def test_open_pack_has_no_pin_files(self):
+        target = self.build(public_key=None, invite_url=None, open_mode=True)
+        with zipfile.ZipFile(target) as zf:
+            names = zf.namelist()
+        self.assertFalse([n for n in names if n.endswith(("activation_public.json", "invite.json"))])
+
+    def test_no_pin_files_only_when_open_mode_is_asked_for(self):
+        # Forgetting --public-key and --invite-url once made an open pack with no PIN and no kill switch, which
+        # sign_pack.py then signed for the invite service.
+        with self.assertRaises(self.bp.BuildError) as cm:
+            self.build(public_key=None, invite_url=None)
+        self.assertIn("--open", str(cm.exception))
+        self.assertFalse((self.out / "SuitePack").exists())
+        with self.assertRaises(self.bp.BuildError):
+            self.build(open_mode=True)                    # --open together with PIN files
+        self.assertEqual(self.bp.main(["--jarvis", str(self.jarvis), "--out", str(self.out)]), 1)
+
+    def test_half_friend_settings_are_refused(self):
+        with self.assertRaises(self.bp.BuildError):
+            self.build(invite_url=None)
+
+    def test_the_built_pack_passes_the_clients_own_checks(self):
+        target = self.build()
+        dest = self.base / "unpacked"
+        dest.mkdir()
+        info = json.loads(zipfile.ZipFile(target).read("SuitePack/pack_version.json"))
+        updates.unpack_pack(target.read_bytes(), dest, info["version"])
+
+    def test_stray_key_or_non_ascii_script_stops_the_build(self):
+        (self.jarvis / ".env").write_text("A=1", encoding="utf-8")
+        with self.assertRaises(self.bp.BuildError):
+            self.build()
+        (self.jarvis / ".env").unlink()
+        (self.jarvis / "notes.txt").write_text(PEM_HEADER + "\nx\n", encoding="utf-8")
+        with self.assertRaises(self.bp.BuildError):
+            self.build()
+        (self.jarvis / "notes.txt").unlink()
+        (self.jarvis / "suite" / "SuiteApp.ps1").write_text("# café\n", encoding="utf-8")
+        with self.assertRaises(self.bp.BuildError):
+            self.build()
+        self.assertFalse((self.out / "SuitePack").exists())
+
+    def test_tests_folders_stay_out_of_the_pack(self):
+        # The real public copies keep test files that hold a made-up private-key header on purpose (jarvis's own
+        # tests here, second-brain's privacy tests). They are left out, so the build goes on and the zip is smaller.
+        for base in (self.jarvis, self.sb):
+            (base / "tests").mkdir(exist_ok=True)
+            (base / "tests" / "test_secrets.py").write_text(f"KEY = {PEM_HEADER!r}\n", encoding="utf-8")
+        target = self.build()
+        with zipfile.ZipFile(target) as zf:
+            names = zf.namelist()
+        self.assertFalse([n for n in names if "/tests/" in n])
+        self.assertIn("SuitePack/jarvis/jarvis/app.py", names)
+
+    def test_this_repositorys_own_code_passes_the_pack_checks(self):
+        # A pack is built from this repository's public copy. Its code folders and top files must pass the same
+        # checks (no private-key header, ASCII-only Windows scripts), or the first real build stops. A test once held
+        # the whole header, and every real build failed while the tests with small fake folders passed.
+        tops = [t for t in ("jarvis", "suite", "scripts", "tools", "docs", "assets") if (ROOT / t).is_dir()]
+        self.assertEqual(self.bp.check_tree(ROOT, tops), [])
+        for f in sorted(ROOT.iterdir()):
+            if f.is_file() and f.suffix.lower() in (".md", ".json", ".toml", ".txt", ".ps1", ".cmd"):
+                self.assertNotRegex(f.read_text(encoding="utf-8", errors="ignore"), self.bp.PRIVATE_MARKER, f.name)
+
+    def test_part_with_a_broken_suite_json_stops_the_build(self):
+        (self.agents / "guardian" / "suite.json").write_text("{", encoding="utf-8")
+        with self.assertRaises(self.bp.BuildError):
+            self.build()
+
+    def test_label_counts_up_from_published(self):
+        (self.out / "published.json").write_text(json.dumps({"label": "1.9"}), encoding="utf-8")
+        target = self.build()
+        info = json.loads(zipfile.ZipFile(target).read("SuitePack/pack_version.json"))
+        self.assertEqual(info["label"], "1.10")
+
+    def test_main_returns_one_on_failure(self):
+        code = self.bp.main(["--jarvis", str(self.base / "missing"), "--out", str(self.out), "--open"])
+        self.assertEqual(code, 1)
+
+
+@unittest.skipUnless(PACK_DIR.is_dir() and have_crypto(), "suite-pack/ or cryptography is not here")
+class SignTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = temp_root()
+        self.base = Path(self.tmp.name)
+        self.bp, self.sp = load("build_pack"), load("sign_pack")
+        self.key, self.public, self.key_b64 = make_key()
+        self.public_file = self.base / "activation_public.json"
+        self.public_file.write_text(json.dumps(self.public), encoding="utf-8")
+        self.key_file = self.base / "signing_key.pkcs8.b64"       # outside the repo, like the real one
+        self.key_file.write_text(self.key_b64, encoding="ascii")
+        jarvis = fake_jarvis(self.base)
+        self.out = self.base / "out"
+        self.out.mkdir()
+        self.zip = self.bp.build(self.out, jarvis=jarvis, public_key=self.public_file,
+                                 invite_url="https://invite.example.test/", log=lambda *_: None)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_signature_checks_with_the_clients_verify(self):
+        result = self.sp.sign_pack(self.zip, self.key_file, self.public_file, "Fixes\nMore fixes")
+        policy = signing.check_policy({**self.public, "url": "https://invite.example.test/"})
+        self.assertTrue(signing.verify(policy, result["payload"], result["sig"]))
+        body = json.loads(result["payload"])
+        self.assertEqual(body["kind"], "suite-pack")
+        self.assertEqual(body["platform"], "windows")
+        self.assertEqual(body["notes"], "Fixes\nMore fixes")
+        reply = {"manifest": {"payload": result["payload"], "sig": result["sig"]}}
+        import base64
+        reply["pack"] = base64.b64encode(self.zip.read_bytes()).decode()
+        checked, _ = updates.verify_reply(policy, reply, "windows")
+        self.assertEqual(checked["version"], result["version"])
+
+    def test_a_pack_built_with_another_public_key_stops_here(self):
+        # The signature was checked against --public only, so a pack that carried another key was signed, and every
+        # friend PC would then refuse its activations and updates.
+        _, other_public, other_b64 = make_key()
+        other_pub = self.base / "other_public.json"
+        other_pub.write_text(json.dumps(other_public), encoding="utf-8")
+        other_key = self.base / "other_key.b64"
+        other_key.write_text(other_b64, encoding="ascii")
+        with self.assertRaises(self.sp.SignError) as cm:
+            self.sp.sign_pack(self.zip, other_key, other_pub, "")
+        self.assertIn("inside the pack", str(cm.exception))
+
+    def test_an_open_pack_is_never_signed_for_the_invite_service(self):
+        open_out = self.base / "open"
+        open_out.mkdir()
+        open_zip = self.bp.build(open_out, jarvis=fake_jarvis(self.base / "o"), open_mode=True, log=lambda *_: None)
+        with self.assertRaises(self.sp.SignError) as cm:
+            self.sp.sign_pack(open_zip, self.key_file, self.public_file, "")
+        self.assertIn("no PIN files", str(cm.exception))
+
+    def test_wrong_key_for_the_pack_stops_here(self):
+        other, _, other_b64 = make_key()
+        wrong = self.base / "wrong.b64"
+        wrong.write_text(other_b64, encoding="ascii")
+        with self.assertRaises(self.sp.SignError):
+            self.sp.sign_pack(self.zip, wrong, self.public_file, "")
+
+    def test_key_inside_the_repo_is_refused(self):
+        inside = ROOT / "tests" / "_never_a_key.b64"
+        with self.assertRaises(self.sp.SignError) as cm:
+            self.sp.sign_pack(self.zip, inside, self.public_file, "")
+        self.assertIn("inside the repository", str(cm.exception))
+
+    def test_notes_rules(self):
+        for bad in ("a" * 1000, "has an em dash — here"):
+            with self.assertRaises(self.sp.SignError):
+                self.sp.sign_pack(self.zip, self.key_file, self.public_file, bad)
+
+    def test_not_a_suite_pack(self):
+        junk = self.base / "junk.zip"
+        with zipfile.ZipFile(junk, "w") as zf:
+            zf.writestr("x.txt", "x")
+        with self.assertRaises(self.sp.SignError):
+            self.sp.sign_pack(junk, self.key_file, self.public_file, "")
+
+    def test_main_prints_one_json_line(self):
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = self.sp.main(["--zip", str(self.zip), "--key", str(self.key_file), "--public",
+                                 str(self.public_file)])
+        self.assertEqual(code, 0)
+        self.assertEqual(len(out.getvalue().strip().splitlines()), 1)
+        self.assertNotIn(self.key_b64[:40], out.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

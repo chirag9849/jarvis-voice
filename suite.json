@@ -1,0 +1,23 @@
+{
+  "id": "jarvis",
+  "title": "Jarvis",
+  "about": "A voice assistant for your PC. Say \"Hey Jarvis\" to play music, open pages, move windows and set timers.",
+  "python": "3.12",
+  "requirements": "requirements.txt",
+  "setup": [["python", "-c", "import os,shutil; os.path.exists('config.toml') or shutil.copy('config.example.toml','config.toml')"],
+            ["python", "scripts/setup_models.py", "--yes"]],
+  "start": ["pythonw", "-m", "jarvis", "--startup"],
+  "stop": {"kind": "event", "value": "Local\\JarvisStop"},
+  "stop_fallback": {"kind": "command", "value": ["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match '-m jarvis' -and $_.Name -match '^pythonw?\\.exe$' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"]},
+  "running": {"kind": "mutex", "value": "Local\\JarvisVoiceAssistant"},
+  "keys": [
+    {"env": "ANTHROPIC_API_KEY", "need": "required", "why": "Jarvis thinks with Claude. Get a key at console.anthropic.com."},
+    {"env": "ELEVENLABS_API_KEY", "need": "optional", "why": "Better speech recognition (ElevenLabs Scribe). Without it Jarvis hears with local models only."},
+    {"env": "JARVIS_TELEGRAM_TOKEN", "need": "optional", "why": "Lets you send Jarvis commands from Telegram on your phone."},
+    {"env": "JARVIS_SINRIC_API_KEY", "need": "optional", "why": "Lets Jarvis switch a projector or speaker through Sinric Pro."}
+  ],
+  "at_sign_in": true,
+  "default_on": true,
+  "needs": [],
+  "platforms": ["windows"]
+}

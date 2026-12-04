@@ -1,0 +1,55 @@
+# Runs the Suite's tests when the Suite changes. Linux is enough: the Suite's logic is plain Python, and every Windows
+# call goes through a fake World in the tests. The invite service tests run only where suite-pack/ exists (the private
+# repository); the public copy has no suite-pack/ and skips them.
+name: Suite tests
+
+on:
+  push:
+    branches: [main]
+    # paths and paths-ignore cannot be used together, so the notes files are excluded here with "!" patterns.
+    paths:
+      - "suite/**"
+      - "suite.json"
+      - "jarvis/stopevent.py"
+      - "tests/test_suite_*.py"
+      - "tests/suite_fakes.py"
+      - "suite-pack/**"
+      - ".github/workflows/suite.yml"
+      - "!**/*.md"
+      - "!.claude/**"
+      - "!docs/**"
+      - "!the author's private notes"
+      - "!PROGRESS.md"
+      - "!CATCH_UP.md"
+      - "!FABLE_BOARD.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install the test tools
+        run: python -m pip install cryptography pyflakes
+      - name: Lint the Suite
+        run: python -m pyflakes suite jarvis/stopevent.py tests/suite_fakes.py tests/test_suite_*.py
+      - name: Suite tests
+        run: python -m unittest discover -s tests -t . -p "test_suite_*.py"
+      - name: Invite service tests
+        if: hashFiles('suite-pack/invite/test_worker.mjs') != ''
+        working-directory: suite-pack/invite
+        run: node test_worker.mjs

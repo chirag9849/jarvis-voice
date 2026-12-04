@@ -1,0 +1,27 @@
+# Packages for running the tests on Linux (the public GitHub Actions job and the author's
+# cloud sessions). Pinned to the versions the Windows PC uses.
+# Left out on purpose:
+#   Windows only: comtypes, uiautomation, pycaw, monitorcontrol, dxcam, glfw, moderngl.
+#   Huge or GPU (training and local models, not needed for tests): torch, transformers, peft,
+#   sentencepiece, pandas, yfinance.
+#   No Linux install: openwakeword (needs tflite-runtime, which has no wheel for Python 3.12+).
+# sounddevice is listed but needs the system library PortAudio (libportaudio2), which is
+#   not always installed on Linux; without it the tests use a stand-in microphone module.
+# Public AI models are not in git: list and fetch them with tools/fetch_models.py.
+anthropic==2.9.0
+beautifulsoup4==4.15.0
+numpy==2.5.3
+onnxruntime==1.32.0
+livekit-wakeword==2.1.2
+pillow==13.0.0
+psutil==7.2.2
+pypdf==7.1.1
+pywebrtc-audio==0.2.0
+requests==2.34.2
+scikit-learn==1.9.1
+scipy==1.18.1
+sherpa-onnx==2.0.1
+sounddevice==0.5.6
+soundfile==0.14.0
+websockets==17.1
+youtube-transcript-api==1.2.5

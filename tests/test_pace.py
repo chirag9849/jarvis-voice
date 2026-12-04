@@ -1,0 +1,56 @@
+"""jarvis.pace: the wait before an action and the least time the box stays up. Pure
+functions: no clock, no windows."""
+import unittest
+
+from jarvis import pace
+
+
+class TimingTest(unittest.TestCase):
+    def test_one_word_undo_acts_at_once(self):
+        for tool, args in [("media", {"action": "pause"}), ("media", {"action": "play"}),
+                           ("app_control", {"app": "youtube", "action": "full_screen"}),
+                           ("window", {"action": "move", "monitor": 2}),
+                           ("volume", {"direction": "up"}), ("theme", {"name": "sui"})]:
+            with self.subTest(tool=tool):
+                before, linger = pace.timing(tool, args)
+                self.assertEqual(before, 0.0)
+                self.assertGreater(linger, 0.0)
+
+    def test_starting_something_waits_a_little(self):
+        before, linger = pace.timing("youtube_play", {"query": "x"})
+        self.assertEqual(before, pace.START_S)
+        self.assertGreater(linger, 0.0)
+        self.assertEqual(pace.timing("spotify_play", {"query": "x"}, base=0.2)[0], 0.2)
+
+    def test_heavier_things_keep_the_full_wait(self):
+        for tool, args in [("screen_task", {"goal": "x"}), ("audio_output", {"device": "x"}),
+                           ("wifi_connect", {"network": "x"}), ("dictate", {}),
+                           ("app_control", {"app": "brave", "action": "other",
+                                            "keys": "ctrl+t"}), ("unknown_tool", {})]:
+            with self.subTest(tool=tool):
+                self.assertEqual(pace.timing(tool, args, base=0.9), (0.9, 0.0))
+
+    def test_unsure_wake_keeps_the_full_wait(self):
+        self.assertEqual(pace.timing("media", {"action": "pause"}, {"unsure": True}),
+                         (0.9, 0.0))
+
+    def test_steps_take_the_longest(self):
+        steps = [{"tool": "window", "args": {"action": "move"}},
+                 {"tool": "video", "args": {"query": "x"}}]
+        self.assertEqual(pace.for_steps(steps), (pace.START_S, pace.LINGER_S))
+        self.assertEqual(pace.for_steps([]), (0.9, 0.0))
+        self.assertEqual(pace.for_steps(steps + [{"tool": "screen_task"}])[0], 0.9)
+
+    def test_zero_hold_means_no_waits(self):
+        for tool, args in [("media", {"action": "pause"}), ("youtube_play", {"query": "x"}),
+                           ("screen_task", {"goal": "x"})]:
+            self.assertEqual(pace.timing(tool, args, base=0.0), (0.0, 0.0))
+        self.assertEqual(pace.for_steps([{"tool": "window", "args": {}}], base=0), (0.0, 0.0))
+
+    def test_linger_left(self):
+        self.assertAlmostEqual(pace.linger_left(10.0, 10.2, 0.7), 0.5)
+        self.assertEqual(pace.linger_left(10.0, 12.0, 0.7), 0.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

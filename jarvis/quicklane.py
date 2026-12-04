@@ -1,0 +1,278 @@
+"""Common command shapes decided with no model (design note: "can you find more ways
+to make it even faster again? Maybe hardcoding some more commands ... Without losing any
+quality").
+
+From his command log (21-24 Nov), what Claude still decided (~1.9 s each) that has a
+clear shape and one right answer:
+
+- "Full screen Brave" / "Exit full screen Brave" / "Full screen my Brave browser"
+- "Bring Brave browser to screen three", "Shift Spotify to third monitor", "Bring
+  signal RGB to third monitor", "move this to the second monitor"
+- "Open Prime Video", "Open settings", "Open WhatsApp" (a known app, nothing else)
+- "Search Hunger Games franchise list", "Search X on YouTube"
+- "Play songs from my liked songs"
+
+Quality first: the whole request must be one of these shapes (anchored patterns, no
+"and then"), the app a known one, the second hearing must say the same or be a close
+hearing of it, and the result goes through the same after-checks as Claude's choice
+(`brain.sanity_check`); anything else goes to Claude as before. Called from the habit
+lane's hook (`app._habit_lane`), so voice, Telegram and the split's parts all use it.
+"""
+from __future__ import annotations
+
+import logging
+import re
+import time
+
+log = logging.getLogger(__name__)
+
+LAST: dict = {}
+_ON = False          # app._startup turns it on ([quick] enabled); tests that want it too
+
+
+def enable(on: bool = True) -> None:
+    global _ON
+    _ON = bool(on)
+
+
+def enabled() -> bool:
+    return _ON
+
+# Known apps: canonical name -> the words for it. Only these are opened or moved here.
+APPS: dict[str, str] = {
+    "Brave": r"brave(?: browser)?|(?:the |my )?browser|brave window",
+    "Spotify": r"spotify(?: app)?",
+    "VLC": r"vlc(?: media player| player)?|(?:the )?video player|(?:the )?media player",
+    "Claude": r"claude(?: app)?|claude ai",
+    "ChatGPT": r"chat ?gpt",
+    "WhatsApp": r"whats ?app",
+    "Gmail": r"gmail",
+    "YouTube": r"you ?tube",
+    "Netflix": r"netflix",
+    "Prime Video": r"(?:amazon )?prime video|amazon prime",
+    "JioHotstar": r"(?:jio ?)?hotstar|disney (?:plus )?hotstar",
+    "Apple TV": r"apple ?tv",
+    "Settings": r"(?:windows |pc )?settings",
+    "File Explorer": r"file explorer|explorer|my files",
+    "Telegram": r"telegram",
+    "Discord": r"discord",
+    "Steam": r"steam",
+    "SignalRGB": r"signal ?rgb",
+    "Calendar": r"(?:google )?calendar",
+    "Google Tasks": r"google tasks",
+    "Behance": r"behance",
+}
+# Opened by their own action, not open_app (what Claude picks for them).
+_OPEN_AS = {"WhatsApp": ("whatsapp_open", {}), "Apple TV": ("appletv", {"op": "open"})}
+# Not opened here: they have their own meaning ("open my files" = a folder, a video
+# player with nothing to play).
+_NOT_OPEN = {"File Explorer", "VLC"}
+
+_APP_RX = [(name, re.compile(rf"^(?:{words})$")) for name, words in APPS.items()]
+
+
+def _app(words: str) -> str | None:
+    w = re.sub(r"^(?:my |the |this |that )", "", words.strip())
+    w = re.sub(r" (?:app|application|window)$", "", w)
+    for name, rx in _APP_RX:
+        if rx.match(w):
+            return name
+    return None
+
+
+_SCREEN = (r"(?:the |my )?(?:(?:first|second|third|1st|2nd|3rd|one|two|three|main|left|right|"
+           r"middle|big|projector)(?: (?:monitor|screen|display))?|(?:monitor|screen|display) "
+           r"(?:\d|one|two|three)|projector)")
+_FS = r"(?:full ?screen|full-screen)"
+_JOIN = re.compile(r"\b(?:and then|then|and (?:also )?(?:open|play|pause|move|shift|close|"
+                   r"turn|search|type|send|bring|put|full ?screen|exit|set|mute))\b")
+
+_FULL = [
+    ("full_screen", re.compile(rf"^(?:make |put |turn )?(?P<app>.+?) (?:in |into |to )?{_FS}"
+                               rf"(?: mode)?$")),
+    ("full_screen", re.compile(rf"^(?:go |make it |put it )?{_FS} (?:on |in |for |of )?"
+                               rf"(?P<app>.+)$")),
+    ("exit_full_screen", re.compile(rf"^(?:exit|leave|close|quit|get out of|come out of|"
+                                    rf"turn off|end) (?:the )?{_FS}(?: mode)? (?:on |in |of |"
+                                    rf"for )?(?P<app>.+)$")),
+    ("exit_full_screen", re.compile(rf"^(?:exit|leave|close|quit|get out of|take) (?P<app>.+?)"
+                                    rf" (?:out of |from )?{_FS}(?: mode)?$")),
+]
+_MOVE = re.compile(rf"^(?:move|shift|bring|put|send|take|throw|drag) (?P<app>.+?) "
+                   rf"(?:to|on|onto|over to|in) {_SCREEN}$")
+_OPEN = re.compile(rf"^(?:open|launch|start|open up|bring up) (?P<app>.+?)"
+                   rf"(?: (?:on|in) {_SCREEN})?$")
+_SEARCH_YT = [
+    re.compile(r"^(?:search|search for|look up|find) (?P<q>.+?) (?:on|in) you ?tube$"),
+    re.compile(r"^(?:search )?you ?tube (?:search )?(?:for )?(?P<q>.+)$"),
+    re.compile(r"^search you ?tube for (?P<q>.+)$"),
+]
+_SEARCH_WEB = [
+    re.compile(r"^(?:search for|search up|search|google|look up)(?: (?:on|in) (?:google|the web|"
+               r"the internet))? (?P<q>.+?)(?: on (?:google|the web|the internet))?$"),
+]
+# "Search Robert Pattinson James Bond Reddit": Reddit's own search, like Claude's choice.
+_ON_REDDIT = re.compile(r"^(?P<q>.+?)(?: on| in| from)? reddit$")
+# A sentence cut off ("Search do I need what do I", 2026-11-21): Claude decides.
+_CUT_OFF = {"i", "a", "an", "the", "to", "of", "what", "do", "does", "is", "are", "my",
+            "and", "or", "for", "with", "on", "in", "at", "about", "if", "that", "which",
+            "how", "why", "when", "where", "who", "should", "can", "could", "would", "will"}
+# A search that belongs somewhere else (its own action, or Claude decides).
+_SEARCH_ELSEWHERE = re.compile(
+    r"\b(?:on|in) (?:my )?(?:spotify|netflix|prime|hotstar|apple ?tv|amazon|flipkart|"
+    r"whats ?app|gmail|mail|email|second brain|notes|files|drive|drives|computer|pc|"
+    r"chat ?gpt|claude|telegram|this page|the page|this tab|history)\b|"
+    r"\b(?:second brain|my notes|my files)\b|^(?:it|that|this|it up|that up|this up)$")
+# "Liked songs" is heard as "light / live / line / like songs" (his log 21-24 Nov; 24 Nov
+# 00:51 Claude played a playlist called "light songs"), so those count as it too.
+LIKED_WORDS = r"(?:liked|like|likes|light|lite|lights|live|line|lied|lyked|life|lifes)"
+_LIKED = re.compile(rf"^(?:play|put on|start|shuffle)(?: (?:some )?(?:songs|music|tracks) "
+                    rf"from)? (?:my |the )?{LIKED_WORDS} songs(?: playlist)?(?: on spotify)?$")
+
+
+def _norm(text: str) -> str:
+    from .commands import normalize
+    return normalize(text or "")
+
+
+def _said(text: str, low_part: str) -> str:
+    """The words of `low_part` in his hearing's own letters (names keep their case)."""
+    parts = re.findall(r"[a-z0-9]+", low_part)
+    if not parts:
+        return low_part
+    m = re.search(r"\b" + r"[\W_]+".join(re.escape(p) for p in parts) + r"\b", text or "",
+                  re.I)
+    return m.group(0) if m else low_part
+
+
+def _screen(text: str) -> int | None:
+    from .brain import screen_number
+    try:
+        return screen_number(text, strict=True)
+    except Exception:
+        return None
+
+
+def _decide_one(text: str):
+    """(tool, args, kind) for one hearing, else None."""
+    t = _norm(text)
+    if not t or len(t) > 160 or _JOIN.search(t):
+        return None
+    if _LIKED.match(t):
+        return "spotify_play", {"query": "liked songs", "kind": "playlist"}, "liked"
+    from . import patterns
+    if patterns.enabled():
+        got = patterns.usual(t)          # "play my usual" (2026-11-24): his own habit
+        if got is not None:
+            return got[0], got[1], "usual"
+    for action, rx in _FULL:
+        m = rx.match(t)
+        if m and _app(m.group("app")) == "Brave":
+            return "app_control", {"app": "brave", "action": action}, "full"
+    m = _MOVE.match(t)
+    if m:
+        n = _screen(t)
+        who = m.group("app").strip()
+        if n:
+            if re.fullmatch(r"(?:this|that|it)(?: (?:window|app|tab|thing))?", who):
+                return "window", {"action": "move", "monitor": n}, "move"
+            app = _app(who)
+            if app:
+                return "window", {"action": "move", "app": app, "monitor": n}, "move"
+        return None
+    m = _OPEN.match(t)
+    if m:
+        app = _app(m.group("app"))
+        if app and app not in _NOT_OPEN:
+            tool, args = _OPEN_AS.get(app, ("open_app", {"name": app}))
+            args = dict(args)
+            if re.search(rf"(?:on|in) {_SCREEN}$", t):
+                n = _screen(t)
+                if not n or tool != "open_app":
+                    return None
+                args["monitor"] = n
+            return tool, args, "open"
+        return None
+    for rx in _SEARCH_YT:
+        m = rx.match(t)
+        if m:
+            q = _query(text, m.group("q"))
+            return ("youtube_search", {"query": q}, "search") if q else None
+    for rx in _SEARCH_WEB:
+        m = rx.match(t)
+        if m:
+            if _SEARCH_ELSEWHERE.search(t):
+                return None
+            low_q, site = m.group("q"), None
+            r = _ON_REDDIT.match(low_q)
+            if r:
+                low_q, site = r.group("q"), "reddit.com"
+            q = _query(text, low_q)
+            if not q:
+                return None
+            args = {"query": q}
+            if site:
+                args["site"] = site
+            return "web_search", args, "search"
+    return None
+
+
+def _query(text: str, low_q: str) -> str | None:
+    from .brain import content_words
+    q = low_q.strip()
+    if not q or _SEARCH_ELSEWHERE.search(q) or not content_words(q):
+        return None
+    words = q.split()
+    if len(words) > 20 or words[-1] in _CUT_OFF:
+        return None
+    return _said(text, q).strip(" .,!?;:\"'")
+
+
+def decide(text: str, alt: str | None = None):
+    """(tool, args) for a whole request with a clear shape, else None (Claude decides)."""
+    t0 = time.perf_counter()
+    LAST.clear()
+    LAST.update(hit=None, why="")
+    try:
+        got = _decide_one(text)
+        if got is None:
+            LAST["why"] = "no shape"
+            return None
+        tool, args, kind = got
+        if alt and alt.strip():
+            # The second hearing must come to the very same thing. A close hearing with
+            # another name ("ASDS" / "ASTS" stock, 2026-11-17) goes to Claude, which picks
+            # the right one; so does a garbled second hearing.
+            other = _decide_one(alt)
+            if other is None or other[0] != tool or _plain(other[1]) != _plain(args):
+                LAST["why"] = "the second hearing says something else"
+                return None
+        from .brain import sanity_check
+        checked = sanity_check(text, tool, dict(args), alt=alt)
+        if not checked or checked[0] != tool:
+            LAST["why"] = f"after-checks said {checked[0] if checked else None}"
+            return None
+        LAST.update(hit=[tool, checked[1]], kind=kind)
+        return tool, dict(checked[1])
+    except Exception:
+        log.exception("quick lane failed on %r", text)
+        LAST["why"] = "error"
+        return None
+    finally:
+        LAST["ms"] = round((time.perf_counter() - t0) * 1000, 2)
+
+
+_NUMBERS = {"one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6",
+            "seven": "7", "eight": "8", "nine": "9", "ten": "10", "first": "1st",
+            "second": "2nd", "third": "3rd"}
+
+
+def _plain(args: dict) -> dict:
+    """Arguments compared across hearings: case, punctuation and "One" / "1" don't count
+    ("Hunger Games One and Two Recap" = "Hunger Games 1 and 2 recap")."""
+    def p(v):
+        if not isinstance(v, str):
+            return v
+        words = re.findall(r"[a-z0-9]+", v.lower())
+        return " ".join(_NUMBERS.get(w, w) for w in words)
+    return {k: p(v) for k, v in (args or {}).items()}

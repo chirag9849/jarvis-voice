@@ -1,0 +1,93 @@
+# Changelog
+
+## v0.1.6 (2026-12-04): answers to Jarvis's own questions
+
+- Follow-up answers (`[followup] enabled`, on): a short answer to a question Jarvis asked ("Which app should be your default for email?" / "Outlook.") is read together with the request it answers and decided like a fresh request, with every safety check. `enabled = false` turns it off.
+- A reply close to one of the choices Jarvis listed, but not written the same way (spaces, hyphens, spelled-out letters, "the second one"), is matched to that choice for free. Two choices that both fit, or two hearings that name different ones, mean the question is asked again. Only when nothing fits clearly does the reply go to Claude Haiku with the question and the numbered choices (about $0.00003 a call); its answer counts only as one option number. `[followup] ai_pick = false` keeps the free match only. Wi-Fi keeps its own match.
+- Repair by sound (`[nearcmd] enabled`, on): when both hearings of a short command sound like a phrase you have used cleanly twice or more, the phrase is decided by the free local lanes, never by a guess about what to do. Words that decide the meaning (numbers, on / off, play / pause...) must be heard exactly. `enabled = false` turns it off.
+- The ask gate (`[askgate]`) stays off; with `shadow = true` it only notes in the command log what it would have ignored. `scripts/askgate_week.py` prints a week's verdict as numbers.
+- Projector and speaker scenes (`[phoneir] speaker_check`, on): "popcorn" and "jukebox" check that the speaker really shows up as a Windows sound device (waits up to 20 s). A toggle code is never sent twice; a speaker name Windows does not know is said plainly.
+- The speed test loads on a plain install (it used a library the Anthropic SDK no longer installs).
+- Maintainer tool: `tools/publish_public.py` reports a public-repo lookup it could not make instead of treating it as "no repo", and scans release files inside archives by their contents.
+
+## v0.1.5 (2026-12-03): tests pass on a freshly started machine
+
+- Tests no longer depend on how long the machine has been running. Two tests failed on a machine started under two minutes ago, which is why the Linux run on GitHub was red. The app itself was not affected.
+- `python -m unittest tests.<name>` finds the shared test helpers on Windows too.
+- Voice setup closes the voiceprint file after reading it.
+- The ask gate (a trial setting, off by default) never ignores a blocked request: it goes on to the normal refusal.
+
+## v0.1.4 (2026-12-03): usable from a fresh clone
+
+- First run: with no `config.toml` yet, Jarvis uses `config.example.toml` (the Claude brain, no private links), not the author's own defaults.
+- Safer defaults in `config.example.toml`: `[telegram_link] full_access = false`, and the Temp-folder cleanup (`[cleanup]`) is off unless you turn it on.
+- A start that fails says why in the box and in `data/jarvis.log` (a mistake in `config.toml`, a damaged data file). A cut-off `data/apps.json` no longer stops every later start.
+- With no `ANTHROPIC_API_KEY` and no working backup brain, the box says the key is missing instead of "Something went wrong".
+- `python -m jarvis` off Windows prints one clear line instead of a traceback.
+- `--dry-run` decides with the feature modules (timers, the commands page, the clock, scroll, summaries) but starts none of their threads.
+- The commands page's first ten commands all work on a new install.
+- README: a moving demo and an even screenshot (`scripts/readme_images.py`), the glossary first, the venv Python in every step, a full list of what leaves the PC, the local history file, uninstall steps, and how to run the tests on Linux.
+- Phone guide: the step that turns the projector and speaker link on, and what `full_access = true` allows.
+- Playlist names are no longer in the code: yours go in `playlists.local.json` (see `playlists.local.example.json`).
+- `requirements.txt` pins the versions the author runs (three Windows-only packages are still open) and installs on Linux too.
+- Tests run on Linux in GitHub Actions: `tools/ci_linux.py` allows the Windows-only failures in `tests/linux_known_failures.txt`, runs a new failure once more on its own, and fails on any other. The run also scans for secrets.
+- Made-up keys in the tests are built at run time, so secret scanners find nothing.
+- `scripts/preview_island.py` runs on Linux and macOS.
+- Release notes come from this file.
+- Suite installer: runs every Suite command from the install folder (it stopped at the first one before), finds
+  Python as the signed-in person before Windows asks for permission, also finds Python 3.14 through `py -3`, and
+  skips Python from the Microsoft Store.
+- Suite: a copy of this repository is not a Suite pack; the installer and `python -m suite parts` now say so and
+  say how to make a pack, instead of showing an empty list. `suite/README.md` shows how to make a Jarvis-only pack
+  from this repository; no pack download is published yet.
+- Suite: Jarvis gets its `config.toml` from `config.example.toml` on install, so it thinks with Claude as the README
+  says. Setup steps are tracked by their words, so a step a later version adds runs on update.
+- Suite: apps start at sign-in at normal priority. A sign-in task is registered again only when it changed.
+- Suite: `python -m suite remove` stops the apps and deletes the Suite's own sign-in tasks.
+- Suite: an app unticked in a later install is stopped and no longer starts at sign-in.
+- Safety: a chat message's own words no longer hide a delete or money word in a screen goal; "not allowed allowed"
+  inside a command is not an OK; spoken screen goals get the same money check as typed ones; emptying the recycle bin
+  and a factory reset count as hard; bank, broker and payment sites are blocked for the screen agent by their address
+  (a trailing dot or `view-source:` no longer gets past it); hidden or look-alike characters no longer hide a word.
+- "Play Terminator 2" plays the film: "terminator" inside a play, watch or search request is a title, not the stop word.
+- Telegram: `full_access` is off when `config.toml` has no `[telegram_link]` section.
+- A data file of the wrong shape (timers, routines, the Guardian's state, the spend ledger, a log line) no longer stops
+  a feature; one broken character no longer stops memory saves.
+- Suite: a release candidate is not newer than its release; a half-made venv is made again; key names that would
+  redirect traffic (proxies, CA files, pip settings, base URLs) are refused; linked folders in a pack are skipped.
+- Suite: "My agent website" hands over to the agents' own deploy tool.
+- Suite: an update without a PIN finds each app in its release by the app's id, checks the release before copying,
+  and says plainly when a file is in use. Without a repository to update from, the window says how to update by hand.
+- Suite: two Suite commands at once no longer break `data/install.json`; output with characters outside the Windows
+  code page no longer stops the window.
+- Suite window: Start, Stop and Fix work from a folder whose name has an apostrophe; agent buttons show only when the
+  agents are installed; the refresh every 8 seconds no longer stalls the window.
+- Suite with a PIN: the hourly access check runs (its command was refused before), also two minutes after sign-in;
+  sign-in goes through the access check, so a cancelled invite keeps the apps off.
+- With no `config.toml`, the box says Jarvis is using `config.example.toml` (it was silent).
+- `scripts/setup_models.py --help`; it lists what it will download, with sizes, and asks first when run in a
+  terminal (`--yes` skips the question).
+- README: says Windows 11 only and the version at the top, and what the Suite is.
+- Tests and comments use made-up folder names.
+
+## v0.1.3 (2026-12-02): friend Suite and a clean stop
+
+- New `suite/` folder: the friend Suite installer and app, so Jarvis can be installed and managed alongside other parts, with an add-agent step, signed update packs and a Windows account setup. Docs in `suite/README.md`, tests in `tests/test_suite_*.py`.
+- Jarvis can now be stopped cleanly from outside. It listens for a Windows named event, `Local\JarvisStop`; when something sets it, Jarvis shuts down the same way as the voice command "shut down" (volumes restored, helper servers stopped) instead of being killed.
+- Tests added for the Suite and the stop event.
+
+## v0.1.2 (2026-12-02): tests on Linux
+
+- `tests/_linux_shim.py` stands in for the Windows-only parts, so the tests also run on Linux. `tests/LINUX_STATUS.md` lists the test files that still need Windows and why.
+- Test fixtures use made-up names only.
+
+## v0.1.0 (2026-12-02): first public version
+
+- Voice control of a Windows 11 PC: "Hey Jarvis" wake word, speech to text (ElevenLabs Scribe, local Whisper and Parakeet), and a small on-screen box.
+- Claude (Haiku) decides each command; fixed rules and habits answer common ones without an AI call; a local Qwen model is the backup brain.
+- Actions for Spotify, YouTube, Netflix, Prime Video, JioHotstar, Apple TV, Brave tabs, windows and screens, volume, timers, routines, summaries and files.
+- Two safety tiers: some things are always blocked, some need "allowed, allowed".
+- Optional Telegram phone control (buttons and voice notes) and Sinric Pro IR scenes.
+- Learning from use: habits, taught rules, optional nightly review, wake-word and phrase training.
+- A screen agent for jobs with no fixed action.
+- Setup guide in `docs/PHONE_SETUP.md`, tests in `tests/`, helper scripts in `scripts/`.

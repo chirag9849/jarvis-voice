@@ -1,0 +1,62 @@
+# keys and secrets
+*.key
+*.pem
+*.jks
+*.keystore
+# the invite service's signing key (also *.pem / *.key above): never in the repo, wherever it was made
+*.pkcs8*
+key.properties
+secrets*.toml
+!secrets*.example.toml
+*token*.json
+*client_secret*.json
+.env
+.env.*
+!.env.example
+
+# local settings and personal lists
+config.toml
+playlists.local.json
+
+# personal data and working notes
+data/
+downloads/
+reports/
+research_notes/
+previews/
+downloads_log.txt
+@AutomationLog.txt
+COST-REPORT*
+.claude/hooks/*
+!.claude/hooks/notes_sync.py
+.claude/settings.local.json
+*.bak
+*.bak-*
+*.bak*
+
+# build output
+build/
+dist/
+out/
+obj/
+bin/
+*.apk
+*.zip
+*.exe
+*.crx
+__pycache__/
+*.pyc
+
+# re-downloadable (links to a separate folder on the author's PC)
+.venv
+.venv/
+venv/
+node_modules/
+models
+models/
+runtime
+runtime/
+.wrangler/
+*.gguf
+*.onnx
+*.bin
