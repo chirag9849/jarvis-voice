@@ -134,7 +134,8 @@ MESSY = [
     ("play kesariya", {"spotify_play"}, None, lambda a: "kesariya" in _Q(a)),
     ("can you play the one with the guys escaping the mansion", {"youtube_play", "video"},
      "tabs", lambda a: "mansion" in _Q(a)),
-    ("remind me to call mom at 5", {"answer", "remember"}),
+    # add_task since 2026-11-19: a reminder is a task through the Guardian (tools add_task).
+    ("remind me to call mom at 5", {"answer", "remember", "add_task"}),
     ("search ipl auction on youtube", {"youtube_search"}, None, lambda a: "ipl" in _Q(a)),
     ("open whatsapp and check if priya replied", {"whatsapp_open"}),
     ("yo jarvis what's up", {"answer", "ask", "ignore"}),
@@ -227,11 +228,15 @@ CONTROL = [
     ("go to the next tab", {"app_control"}, "page", _A("brave", "next_tab")),
     ("reopen the tab I just closed", {"app_control"}, "page",
      _A("brave", "reopen_closed_tab")),
-    ("press ctrl shift t in brave", {"app_control"}, "page",
-     lambda a: a.get("app") == "brave" and (a.get("action") == "reopen_closed_tab" or (
+    # keys tool since 2026-11-27: "press ctrl+shift+t" on the window in front (Brave here).
+    ("press ctrl shift t in brave", {"app_control", "keys"}, "page",
+     lambda a: _keys(a) == (["ctrl", "shift"], "t") if "action" not in a else
+     a.get("app") == "brave" and (a.get("action") == "reopen_closed_tab" or (
          a.get("action") == "other" and _keys(a) == (["ctrl", "shift"], "t")))),
-    # Closing is the owner's easier tier since 2026-11-18 (screen_task, asks first).
-    ("close this tab", {"screen_task"}, "page"),
+    # Closing is the owner's easier tier since 2026-11-18 (screen_task, asks first);
+    # browser close since 2026-11-27 (Jarvis asks first too).
+    ("close this tab", {"screen_task", "browser"}, "page",
+     lambda a: "op" not in a or a.get("op") == "close"),
     ("delete this video", {"answer"}, "yt"),
     ("Play Netflix.", {"media"}, "nf", _M("play", "netflix")),          # heard live
     ("resume netflix", {"media"}, "nf", _M("play", "netflix")),
@@ -355,7 +360,10 @@ FLOW = [
      lambda a: "side" in _Q(a)),
     # Sites and apps without "open"; screens; things Jarvis can't do.
     ("Check my mail.", {"open_app"}),
-    ("Go to Gmail.", {"open_app"}),
+    # browser since 2026-11-27: new_tab with Gmail's address opens it too.
+    ("Go to Gmail.", {"open_app", "browser"}, None,
+     lambda a: "op" not in a or (a.get("op") == "new_tab" and
+                                 "mail.google" in str(a.get("url", "")).lower())),
     ("Pull up ChatGPT.", {"open_app"}),
     ("Open YouTube on the projector.", {"open_app"}, "scr",
      lambda a: a.get("monitor") == 3 and "youtube" in str(a.get("name", "")).lower()),
@@ -366,7 +374,8 @@ FLOW = [
     # 2026-11-18: an ordinary setting is the easier tier (screen_task, asks first).
     ("Turn off the wifi.", {"answer", "screen_task"}),
     ("Set a timer for 10 minutes.", {"answer"}),
-    ("Remind me to call Mom at 6.", {"answer"}),
+    # add_task since 2026-11-19: a reminder is a task through the Guardian (tools add_task).
+    ("Remind me to call Mom at 6.", {"answer", "add_task"}),
     ("Open this PC.", {"open_app", "open_place"}, None,          # tools.THIS_PC: drives
      lambda a: str(a.get("name") or a.get("query", "")).lower() in ("this pc",
                                                                      "file explorer")),
@@ -418,7 +427,9 @@ SCREEN = [
     ("Send Mom a WhatsApp saying I'm running late.", {"screen_task"}, None,
      lambda a: str(a.get("message", "")).lower().strip(" .!") == "i'm running late" and
      "mom" in str(a.get("to", "")).lower()),
-    ("Close this tab.", {"screen_task"}, "page"),
+    # browser close since 2026-11-27 (Jarvis asks first, like the screen task).
+    ("Close this tab.", {"screen_task", "browser"}, "page",
+     lambda a: "op" not in a or a.get("op") == "close"),
     ("Turn on Bluetooth.", {"screen_task"}, None),
     ("Subscribe to this channel.", {"screen_task"}, "yt"),
     # Hard tier: a plain "can't".
@@ -430,8 +441,12 @@ SCREEN = [
     ("Make it full screen.", {"app_control"}, "yt"),
     ("Pause the video.", {"media"}, "yt"),
     ("Play Kesariya on Spotify.", {"spotify_play"}, "spot"),
-    ("Add this song to my liked songs.", {"app_control"}, "spot",
-     lambda a: a.get("action") == "like"),
+    # 2026-11-18 03:45 (brain.ACCOUNT_ACTIONS, rule 6 easier tier): a like is a light
+    # account action, on screen after his "allowed, allowed", never the key straight away.
+    ("Add this song to my liked songs.", {"app_control", "screen_task"}, "spot",
+     lambda a: a.get("action") == "like" if "action" in a else
+     str(a.get("app", "")).lower() == "spotify" and
+     "like" in str(a.get("goal", "")).lower()),
     ("Check my messages from Rohan.", {"whatsapp_open"}, None),
     ("Set the speed to 1.5x.", {"app_control"}, "yt"),
 ]

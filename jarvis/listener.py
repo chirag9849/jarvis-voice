@@ -47,6 +47,16 @@ SOFT_PERSONAL = 0.5
 # under its 0.9 trigger, and the stock model 0.001-0.07). Only with a voice heard in the
 # room over the PC's sound, and checked like an unsure wake (Whisper must hear it).
 PLAY_TRIGGER = 0.5
+# While a video or song plays, only a wake "strong over the sound" skips the wake check
+# (design note: "it wakes falsely a lot from YouTube / Netflix / Spotify"). On 11-12
+# Dec a show's "Pause." woke it at stock 0.52 with his model at 0.0, and a video's lines
+# at his model 0.54-0.96 with the stock one at 0.001-0.02, the sound check saying "voice"
+# for them and voice id off. Strong = the stock model at PLAY_SURE_STOCK or more with his
+# model at its own trigger, or the stock model at PLAY_SURE_STOCK_ALONE or more on its
+# own. Anything weaker is checked like an unsure wake and needs a yes. Config: [wake]
+# play_sure_stock, play_sure_stock_alone. Nothing changes while no media plays.
+PLAY_SURE_STOCK = 0.7
+PLAY_SURE_STOCK_ALONE = 0.85
 DEBOUNCE_S = 1.5
 REWAKE_AFTER_S = 1.5              # no second "Hey Jarvis" this soon after the first one
 NOTE_S = 2.0                      # a note after an unanswered question stays this long
@@ -92,6 +102,17 @@ def is_soft_wake(stock: float, personal: float, by_stock: bool, unsure: bool,
     stock 0.31 with his model at 0.006)."""
     return (not unsure and by_stock and personal_on and stock < SOFT_STOCK
             and personal < SOFT_PERSONAL)
+
+
+def strong_over_sound(stock: float, personal: float, personal_threshold: float | None,
+                      sure: float = PLAY_SURE_STOCK,
+                      alone: float = PLAY_SURE_STOCK_ALONE) -> bool:
+    """A wake while media plays that needs no wake check: both models clearly on it, or
+    the stock model very sure on its own (personal_threshold None: no trained model)."""
+    if stock >= alone:
+        return True
+    return (personal_threshold is not None and stock >= sure
+            and personal >= personal_threshold)
 
 
 def wake_heard_ok(source: str, text: str, loose: bool = False) -> bool:
@@ -209,6 +230,7 @@ class Listener:
     _unsure = False          # this wake might be talk: no live words in the box
     _input_stop = False      # he clicked or typed while Jarvis listened (stop_for_input)
     _soft = False            # ...because only the stock model barely fired (SOFT_STOCK)
+    _play_wake = False       # media played at this wake: the check is strict (no "Hey ...")
     # The mic itself (jarvis.micwatch, design note): the one in use, whether it is a
     # fallback because his own (config audio.device) is missing, and the look for his.
     _mic_name = ""
@@ -658,6 +680,13 @@ class Listener:
         while not self.vad.empty():
             self.vad.pop()
 
+    def _play_sure(self) -> tuple[float, float]:
+        """([wake] play_sure_stock, play_sure_stock_alone): see PLAY_SURE_STOCK."""
+        cfg = getattr(self, "cfg", None) or {}
+        w = cfg.get("wake", {}) if isinstance(cfg, dict) else {}
+        return (float(w.get("play_sure_stock", PLAY_SURE_STOCK)),
+                float(w.get("play_sure_stock_alone", PLAY_SURE_STOCK_ALONE)))
+
     def _idle_step(self, x: np.ndarray) -> None:
         self._ring.append(x)
         self._watch_speech(x)
@@ -787,6 +816,14 @@ class Listener:
             return
         # Confident it was the owner: the stock model was sure, or his voice matched.
         strong = score >= 0.5 or v >= 0.6
+        # A video or song plays: a wake not strong over its sound (PLAY_SURE_STOCK) is
+        # checked like an unsure wake and needs a yes (design note, false wakes from
+        # YouTube / Netflix / Spotify). Nothing changes while no media plays.
+        media = bool(playing and self.pc_sound.media_playing())
+        sure_stock, sure_alone = self._play_sure()
+        play_check = media and not strong_over_sound(
+            score, mine, self.personal.threshold if self.personal is not None else None,
+            sure_stock, sure_alone)
         # Only his trained model fired and the stock one barely moved: as likely talk as
         # "Hey Jarvis" (design note: "talking amongst each other ... it's
         # still picking it up a few times and then writing some words"; those wakes had
@@ -801,23 +838,30 @@ class Listener:
         if soft:
             log.info("soft wake: only the stock model (%.2f), the trained one %.2f", score,
                      mine)
-        self._unsure, self._soft = unsure or soft, soft
+        if play_check and not (unsure or soft):
+            log.info("wake while media plays, not strong over its sound (stock %.2f, his "
+                     "model %.3f): checking", score, mine)
+        self._unsure, self._soft = unsure or soft or play_check, soft
+        # Media plays: the check of the wake clip is strict, Whisper's "Hey ..." doesn't
+        # count for a soft wake (a video's "Hey ..." line passed that way).
+        self._play_wake = media
         self._wake_meta = {"stock": round(float(score), 3), "personal": round(float(mine), 3),
                            "voice": round(float(v), 3), "echo": verdict, "strong": strong,
-                           "unsure": unsure or soft}
+                           "unsure": self._unsure}
         if soft:
             self._wake_meta["soft"] = True
-        if by_music or whisper_decides:
+        if play_check:
+            self._wake_meta["play_check"] = True
+        if by_music or whisper_decides or (media and self._unsure):
             # Past the usual checks only on the strength of the check of the wake clip:
             # no answer in time is a no (a video's line must never run as a command).
+            # Every unsure wake while media plays, too (2026-12-13).
             self._wake_meta["needs_yes"] = True
         event = self.learner.woke(strong=strong) if self.learner is not None else None
         duck = getattr(self._app, "duck_for_wake", None)
         on_media = self.cfg["wake"].get("on_media", "duck") if getattr(self, "cfg", None) \
             else "duck"
-        media = bool(playing and self.pc_sound.media_playing())
-        if by_music or whisper_decides or (self._unsure and media and duck is not None and
-                                           on_media == "duck"):
+        if by_music or whisper_decides or (self._unsure and media):
             # His talk over music scores this high too (his model is 0.5+ on everyday
             # talk all day), and the new echo cancelling lets a video's word through now
             # and then: an unsure wake turns the music down only once the check hears
@@ -944,7 +988,8 @@ class Listener:
             return
         app = self._app
         clip = self._wake_clip
-        loose = bool(getattr(self, "_soft", False))
+        # The loose "Hey ..." rule only while no media played at the wake (2026-12-13).
+        loose = bool(getattr(self, "_soft", False)) and not getattr(self, "_play_wake", False)
         if clip is None or getattr(app, "dry_run", False):
             return
         pcs = getattr(self, "pc_sound", None)

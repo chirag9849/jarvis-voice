@@ -52,13 +52,13 @@ def make_ctx(root, world: World, suite_dir=None) -> Ctx:
         try:
             policy = signing.read_policy(layout.suite_dir)
         except ValueError:
-            raise ModeError("This copy of the Suite has a damaged activation file. Ask whoever gave it to you for a "
+            raise ModeError("This copy of Nova has a damaged activation file. Ask whoever gave it to you for a "
                             "fresh download.") from None
     state = State(layout)
     if kind == "open" and state.read().get("mode") == "friend":
         # installed with a PIN, and both PIN files are gone: deleting them must not turn the copy into one with no
         # PIN check and no kill switch (check 2026-12-04)
-        raise ModeError("This copy of the Suite was installed with a PIN, and its PIN files are missing. Ask whoever "
+        raise ModeError("This copy of Nova was installed with a PIN, and its PIN files are missing. Ask whoever "
                         "gave it to you for a fresh download.")
     parts, problems = load_parts(layout.root)
     return Ctx(layout, world, kind, Access(layout, world, policy), parts, problems, state)

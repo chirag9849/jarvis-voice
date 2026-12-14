@@ -128,7 +128,8 @@ class MusicWakeTest(unittest.TestCase):
         self.assertIsNotNone(lis._on_wake_yes)
 
     def test_a_sure_wake_still_dips_at_once(self):
-        lis = make(0.99, stock=0.6)
+        # Strong over the sound (both models on it, 2026-12-13: stock 0.6 is checked now).
+        lis = make(0.99, stock=0.75)
         self.assertTrue(step(lis))
         self.assertFalse(lis._unsure)
         lis._app.duck_for_wake.assert_called_once()

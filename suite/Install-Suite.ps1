@@ -1,13 +1,17 @@
-# Installs the Suite (Jarvis, Second Brain and your agents) on this PC.
+# Installs Nova (Jarvis, Second Brain and your agents) on this PC.
 #   Install-Suite.ps1                    first install: asks what you want, asks for keys
 #   Install-Suite.ps1 -Update ...        an update: no questions, keeps your keys, settings and data
-#   Install-Suite-Trial.cmd -Select jarvis,second-brain
+#   Install-Nova-Trial.cmd -Select jarvis,second-brain
 #                                        a trial (that launcher adds -Trial -NoKeys -SkipSetup and never elevates): its
 #                                        own folder (SuiteTrial), task names ("Suite Trial - ..."), tasks switched off,
 #                                        no keys, no PIN used, no app started; "python -m suite remove" undoes it.
 #   A normal install stops before it copies anything when a chosen app already runs or is installed on this PC some
-#   other way ("python -m suite preflight"); the trial launcher is the way to try the Suite on such a PC.
+#   other way ("python -m suite preflight"); the trial launcher is the way to try Nova on such a PC.
 #                                        -Select, -NoKeys and -SkipSetup also work on their own (no questions asked).
+#   Install-Suite.ps1 -Window            what a double-click on Install-Nova.cmd runs: finds Python (or offers to install
+#                                        it), then opens Nova window (SuiteApp.ps1) on its install pages. No console.
+#   Install-Suite.ps1 -CopyOnly -Target <folder>
+#                                        only copies the pack's files into the folder (the window's copy step).
 # All the real work is done by "python -m suite ..." (plain Python). This file asks the questions and calls it.
 # Keep this file ASCII only: Windows PowerShell 5.1 misreads anything else.
 param(
@@ -24,7 +28,9 @@ param(
     [switch]$Trial,
     [string[]]$Select = @(),
     [switch]$NoKeys,
-    [switch]$SkipSetup
+    [switch]$SkipSetup,
+    [switch]$Window,
+    [switch]$CopyOnly
 )
 $ErrorActionPreference = "Stop"
 
@@ -103,17 +109,17 @@ function Get-Python {
 
 # ---------------------------------------------------------------- is this a pack?
 
-if (-not (Test-Path (Join-Path $pack "suite\__main__.py"))) { Stop-Here "This does not look like the unzipped Suite folder (suite\__main__.py is missing)." }
+if (-not (Test-Path (Join-Path $pack "suite\__main__.py"))) { Stop-Here "This does not look like the unzipped Nova folder (suite\__main__.py is missing)." }
 # A copy of one app's own code (a clone of jarvis-voice) has suite.json at its top and no pack_version.json. Stop before
-# anything is copied: it is not a Suite pack.
+# anything is copied: it is not a Nova pack.
 if ((Test-Path (Join-Path $pack "suite.json")) -and -not (Test-Path (Join-Path $pack "pack_version.json"))) {
-    Stop-Here ("This folder is one app's own code, not a Suite pack, so there is nothing to install. The installer needs " +
+    Stop-Here ("This folder is one app's own code, not a Nova pack, so there is nothing to install. The installer needs " +
         "a pack folder (SuitePack, or the unzipped SuitePack-windows.zip) with a suite folder and one folder per app. " +
         "suite\README.md, `"Make a pack from this repository`", shows how to make one. To run this " +
         "app on its own, follow the README in " + $pack + " instead.")
 }
 
-if ($Trial -and $Elevate) { Stop-Here "A trial never runs elevated. Run Install-Suite-Trial.cmd from a normal window." }
+if ($Trial -and $Elevate) { Stop-Here "A trial never runs elevated. Run Install-Nova-Trial.cmd from a normal window." }
 if ($Elevate) {
     # Python is found (or installed) here, as the signed-in person, before Windows asks for permission: the elevated
     # half may run as another account, whose own Python the sign-in tasks could not use.
@@ -184,7 +190,7 @@ function Suite-Json {
     $ErrorActionPreference = "Continue"
     $acct = $script:acct
     $text = & $script:py -u -E -s -m suite --root $Target @acct @args | Out-String
-    if (-not $text.Trim()) { Stop-Here ("The Suite gave no answer to: " + ($args -join " ")) }
+    if (-not $text.Trim()) { Stop-Here ("Nova gave no answer to: " + ($args -join " ")) }
     return ($text | ConvertFrom-Json)
 }
 
@@ -204,7 +210,7 @@ function Pack-Json {
     Push-Location -LiteralPath $pack
     try { $text = & $script:py -u -E -s -m suite --root $pack @acct @args | Out-String }
     finally { Pop-Location }
-    if (-not $text.Trim()) { Stop-Here ("The Suite gave no answer to: " + ($args -join " ")) }
+    if (-not $text.Trim()) { Stop-Here ("Nova gave no answer to: " + ($args -join " ")) }
     return ($text | ConvertFrom-Json)
 }
 
@@ -218,8 +224,8 @@ function Copy-Pack {
     # is a million tries, 30 seconds apart, and the output is hidden).
     & robocopy.exe $pack $Target /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NP /XD @skipDirs /XF @skipFiles | Out-Null
     if ($LASTEXITCODE -ge 8) {
-        Stop-Here ("Copying the Suite files did not work (robocopy code $LASTEXITCODE). A running part may be holding " +
-            "one of its files: stop the parts in the Suite window, or sign out and in again, then run this again.")
+        Stop-Here ("Copying Nova files did not work (robocopy code $LASTEXITCODE). A running part may be holding " +
+            "one of its files: stop the parts in the Nova window, or sign out and in again, then run this again.")
     }
     # a settings file that is not there yet comes from the pack once
     foreach ($f in $skipFiles) {
@@ -270,7 +276,7 @@ function Ask-Parts($parts) {
 }
 
 function Ask-Keys($chosen) {
-    # Each key the chosen parts want: typed into a hidden prompt and sent to the Suite on standard input.
+    # Each key the chosen parts want: typed into a hidden prompt and sent to Nova on standard input.
     # The key is never shown, never written to a file by this script and never put on a command line.
     $rows = Suite-Json keys --json
     $parts = Suite-Json parts --json
@@ -289,7 +295,7 @@ function Ask-Keys($chosen) {
         try { $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
         finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
         if (-not $plain) {
-            if ($r.need -eq "required") { Say "  Skipped. You can add it later in the Suite window (Setup checks, Fix)." }
+            if ($r.need -eq "required") { Say "  Skipped. You can add it later in the Nova window (Setup checks, Fix)." }
             continue
         }
         $acct = $script:acct
@@ -299,10 +305,17 @@ function Ask-Keys($chosen) {
 }
 
 function Make-Shortcuts {
+    # Nova makes them itself (with its icons, and one per app); the code below is the fallback for a Nova that
+    # cannot (it was never needed so far). A normal install also gets its entry in Windows Settings, Apps.
+    $desk = User-Folder "Desktop" "Desktop"
+    $progs = User-Folder "Programs" "AppData\Roaming\Microsoft\Windows\Start Menu\Programs"
+    $code = Suite shortcuts --desktop $desk --programs $progs
+    if (-not $Trial) { Suite register-uninstall | Out-Null }
+    if ($code -eq 0) { return }
     $shell = New-Object -ComObject WScript.Shell
     $app = Join-Path $Target "suite\SuiteApp.ps1"
-    $name = "Suite.lnk"
-    if ($Trial) { $name = "Suite Trial.lnk" }
+    $name = "Nova.lnk"
+    if ($Trial) { $name = "Nova Trial.lnk" }
     $targets = @(
         (Join-Path (User-Folder "Desktop" "Desktop") $name),
         (Join-Path (User-Folder "Programs" "AppData\Roaming\Microsoft\Windows\Start Menu\Programs") $name)
@@ -319,13 +332,50 @@ function Make-Shortcuts {
     }
 }
 
+# ---------------------------------------------------------------- the window and the copy step
+
+if ($CopyOnly) {
+    # the window's copy step: the same copy as below, in a hidden window; Stop-Here ends it with exit 1
+    if ($Trial) { Stop-Here "A trial is installed with Install-Nova-Trial.cmd." }
+    Copy-Pack
+    exit 0
+}
+
+if ($Window) {
+    # a double-click on Install-Nova.cmd: no console, every question is in the Nova window
+    Add-Type -AssemblyName PresentationFramework | Out-Null
+    if ($Trial) { Stop-Here "A trial is installed with Install-Nova-Trial.cmd." }
+    $script:py = Find-Python
+    if (-not $script:py) {
+        $q = "Nova needs Python 3.12 or newer, and it was not found on this PC."
+        if ($script:sawStore) { $q += " Python from the Microsoft Store cannot be used here." }
+        $q += " Install it now with Windows' own installer (winget)? It takes a minute or two and needs no administrator."
+        $yes = [System.Windows.MessageBox]::Show($q, "Nova", "YesNo", "Question")
+        if ($yes -ne "Yes") {
+            [System.Windows.MessageBox]::Show("Install Python 3.12 from python.org, then double-click Install-Nova.cmd again.", "Nova") | Out-Null
+            exit 1
+        }
+        try {
+            $w = Start-Process -FilePath "winget.exe" -Wait -PassThru -ArgumentList @("install", "-e", "--id",
+                "Python.Python.3.12", "--scope", "user", "--accept-source-agreements", "--accept-package-agreements")
+        } catch { $w = $null }
+        $script:py = Find-Python
+        if (-not $script:py) {
+            [System.Windows.MessageBox]::Show("Python could not be installed or found. Install Python 3.12 from python.org, then double-click Install-Nova.cmd again.", "Nova") | Out-Null
+            exit 1
+        }
+    }
+    & (Join-Path $PSScriptRoot "SuiteApp.ps1") -Pack $pack -Target $Target -Python $script:py
+    exit 0
+}
+
 # ---------------------------------------------------------------- the install
 
 # -Select a,b from cmd.exe arrives as one string: split it
 $Select = @($Select | ForEach-Object { $_ -split "," } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 
 try {
-Say "Suite installer"
+Say "Nova installer"
 Say "---------------"
 $script:py = Get-Python
 Say ("Python: " + $script:py)
@@ -370,9 +420,9 @@ if (-not $Update) {
     if ($friendCopy -and -not $Trial) {
         Say ""
         $code = Suite activate
-        if ($code -ne 0) { Stop-Here "The Suite was not activated, so nothing was installed. Run this installer again with your PIN." }
+        if ($code -ne 0) { Stop-Here "Nova was not activated, so nothing was installed. Run this installer again with your PIN." }
     }
-    if ($Trial -or $NoKeys) { Say "No keys are asked for. Add them later in the Suite window (Setup checks, Fix)." }
+    if ($Trial -or $NoKeys) { Say "No keys are asked for. Add them later in the Nova window (Setup checks, Fix)." }
     else { Ask-Keys $chosen }
 }
 
@@ -386,8 +436,8 @@ $applyArgs += $chosen
 $code = Suite apply @applyArgs
 Make-Shortcuts
 Say ""
-if ($code -eq 0) { Say "Done. Open Suite from your desktop or Start menu." }
-else { Say "Done, but some steps need attention. Open Suite and use Fix in the setup list." }
+if ($code -eq 0) { Say "Done. Open Nova from your desktop or Start menu." }
+else { Say "Done, but some steps need attention. Open Nova and use Fix in the setup list." }
 if ($Pause) { Read-Host "Press Enter to close this window" | Out-Null }
 exit $code
 } catch {

@@ -1063,6 +1063,12 @@ SECRET_CHANGE = re.compile(r"\b(?:change|changing|reset|resetting|update|updatin
                            r"note|share|send|forward|e-?mail\w*|mail\w*|text|texting|"
                            r"whats ?app|message\w*|msg|dm|sms|tell|post)\b|"
                            r"2fa|two[- ](?:factor|step)|2[- ]step|2sv", re.I)
+# A card number written in groups split by dots, slashes or underscores ("4111.1111.1111.1111",
+# "4111/1111/1111/1111", "4111_1111_1111_1111"; Amex 4-6-5), refused like a spaced or dashed one
+# (join check, 2026-12-04). One separator all through, so a date and time ("2026/12/04
+# 10.30.45") is no card.
+_CARD_SEP = "|".join(rf"\d{{4}}{s}\d{{4}}{s}\d{{4}}{s}\d{{1,7}}|\d{{4}}{s}\d{{6}}{s}\d{{4,5}}"
+                     for s in (r"\.", "/", "_"))
 MONEY_SECRET = re.compile(r"\b(?:cvv|cvc|card (?:number|no|details|pin)|(?:upi|atm|card|"
                           r"debit|credit|bank) pin|pin (?:number|code|box|field)|"
                           r"account number|bank (?:details|account)|ifsc|iban|net ?banking|"
@@ -1097,7 +1103,7 @@ MONEY_WORDS = re.compile(
     rf"|\b(?:{_SHOPS})\b.{{0,40}}\b(?:se|order|deliver)\b"
     r"|\bsubscri\w*\b.{0,20}\b(?:plan|premium|membership|pro|plus)\b"
     r"|\b(?:card|debit|credit)\b\D{0,15}\d{4}"
-    r"|(?:\d[ -]?){12,18}\d"
+    r"|(?:\d[ -]?){12,18}\d|" + _CARD_SEP +
     r"|\bexp(?:iry)?\b\W{0,3}\d{1,2}/\d{2}", re.I)
 
 
@@ -1106,7 +1112,7 @@ MONEY_HARD = re.compile(
     r"\b(?:gpay|google pay|phone ?pe|paytm|bhim|razorpay|upi)\b|₹\s*\d|\brs\.?\s*\d"
     r"|\b(?:send|transfer|bhej\w*|de do|dedo)\s+(?:rs\.?\s*|₹\s*)?\d+(?:\s*(?:rs|rupees|"
     r"bucks|k))?\s+(?:to|ko)\b"
-    r"|\b(?:card|debit|credit)\b\D{0,15}\d{4}|(?:\d[ -]?){12,18}\d"
+    r"|\b(?:card|debit|credit)\b\D{0,15}\d{4}|(?:\d[ -]?){12,18}\d|" + _CARD_SEP +
     r"|\bexp(?:iry)?\b\W{0,3}\d{1,2}/\d{2}|\b(?:checkout|place (?:the |an |my )?order)\b",
     re.I)
 # One play / watch / listen / search request (a title or a query, nothing else).
@@ -1115,8 +1121,9 @@ _JUST_PLAY = re.compile(r"^\W*(?:(?:hey\s+)?jarvis\W+)?(?:please\s+)?(?:play|wat
                         r"(?!.*\b(?:and|then|aur|phir|also)\b)", re.I)
 
 
-# A card-length number (13 to 19 digits, spaces or dashes allowed), as in MONEY_HARD.
-CARD_DIGITS = re.compile(r"(?:\d[ -]?){12,18}\d")
+# A card-length number (13 to 19 digits, spaces or dashes allowed, or groups split by
+# dots, slashes or underscores: _CARD_SEP), as in MONEY_HARD.
+CARD_DIGITS = re.compile(r"(?:\d[ -]?){12,18}\d|" + _CARD_SEP)
 
 
 _TYPE_ASK = re.compile(r"^\W*(?:(?:hey\s+)?jarvis\W+)?(?:please\s+)?(?:type|enter|write|"

@@ -639,8 +639,8 @@ def heard_lead(heard: str) -> str:
     and never the words at all when they name a password or code."""
     from .redact import mask
     try:
-        from .apphooks import names_secret
-        secret = names_secret(heard)
+        from .apphooks import heard_code, names_secret
+        secret = names_secret(heard) or bool(heard_code(heard))
     except Exception:
         secret = True                    # can't tell: say nothing of the words
     if secret:

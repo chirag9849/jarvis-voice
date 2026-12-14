@@ -149,10 +149,11 @@ and Parakeet. It is free but less accurate and less tested. Summaries still need
 - The Brave browser (the web commands drive it) and, for music, the Spotify desktop app.
 - Optional keys: `ELEVENLABS_API_KEY` (better hearing), `JARVIS_TELEGRAM_TOKEN` (phone
   control), `JARVIS_SINRIC_API_KEY` (IR remote scenes).
-- About 5 to 8 GB of disk for the models and servers `setup_models.py` downloads.
-- An NVIDIA graphics card is strongly recommended. `setup_models.py` downloads the CUDA
-  build of llama.cpp for the local backup brain. Without a GPU, keep `[llm] backend =
-  "claude"` and expect the local backup brain to be slow or unavailable.
+- About 1 GB of disk for the speech and wake word models `setup_models.py` downloads.
+- Optional: the local backup brain (answers only when Claude cannot). It needs an NVIDIA
+  graphics card and about 3 GB more: run `setup_models.py --backup`, then set `[llm] backup
+  = "on_demand"` in `config.toml`. `config.example.toml` has it `"off"`, and Jarvis turns it
+  off by itself when its files are missing. `setup_models.py --remove-backup` deletes them.
 - Setup takes roughly an hour, most of it downloads.
 
 ## Install and first run
@@ -168,8 +169,8 @@ copy config.example.toml config.toml
    `[Environment]::SetEnvironmentVariable("ANTHROPIC_API_KEY", "<key>", "User")`.
    Then open a new terminal.
 2. Edit `config.toml` (see Configuration). `scripts\setup_models.py` downloads the speech
-   models and the llama.cpp server into `models\` and `runtime\`. Re-run it any time:
-   finished files are skipped.
+   models into `models\` (add `--backup` for the backup brain and the llama.cpp server in
+   `runtime\`). Re-run it any time: finished files are skipped.
 3. Try it with no microphone and nothing opening:
    `.venv\Scripts\python -m jarvis --type --dry-run`. Type commands and watch the box.
 4. Run it for real: `.venv\Scripts\python -m jarvis`, then say "Hey Jarvis, play some

@@ -137,7 +137,7 @@ class NormalInstallGuardTests(unittest.TestCase):
             w.tasks[HIS_TASK] = "<his task/>"
             code, out = run_cli(["apply", "--select", "guardian"], w, root)
             self.assertEqual(code, 1)
-            self.assertIn("this Suite did not make it", out)
+            self.assertIn("Nova did not make it", out)
             self.assertEqual(w.tasks, {HIS_TASK: "<his task/>"})
             run_cli(["remove"], w, root)
             self.assertEqual(w.tasks, {HIS_TASK: "<his task/>"})            # and remove never deletes it
@@ -234,7 +234,7 @@ class InstallerTextTests(unittest.TestCase):
         self.ps1 = (Path(__file__).resolve().parent.parent / "suite" / "Install-Suite.ps1").read_text(encoding="ascii")
 
     def test_the_main_body_is_inside_one_try(self):
-        body = self.ps1[self.ps1.index("try {\nSay \"Suite installer\""):]
+        body = self.ps1[self.ps1.index("try {\nSay \"Nova installer\""):]
         self.assertIn("} catch {", body)
         self.assertIn("Stop-Here (\"The installer stopped: \"", body)
 
@@ -254,7 +254,7 @@ class InstallerTextTests(unittest.TestCase):
         self.assertIn('$applyArgs += "--trial"', self.ps1)
         self.assertIn('$applyArgs += "--skip-setup"', self.ps1)
         self.assertIn('$folderName = "SuiteTrial"', self.ps1)
-        self.assertIn('$name = "Suite Trial.lnk"', self.ps1)
+        self.assertIn('$name = "Nova Trial.lnk"', self.ps1)
         elevate = self.ps1[self.ps1.index("if ($Elevate) {"):self.ps1.index("Add-Type -AssemblyName")]
         for word in ('"-Trial"', '"-NoKeys"', '"-SkipSetup"', '"-Select"'):
             self.assertIn(word, elevate)

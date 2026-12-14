@@ -1049,7 +1049,11 @@ SPECS: list[dict] = [
                     "(no tab_id: the tab showing) to url, or to a web search for query; "
                     "new_tab = a new tab with url or a search for query. No tab_id with "
                     "switch / close: query = the tab's name as he said it. Prefer this "
-                    "over app_control keys or screen_task for anything about tabs.",
+                    "over app_control keys or screen_task for a tab he names. Only these "
+                    "ops: next / previous tab, a tab by its number, reopening a closed "
+                    "tab and page zoom are app_control brave (next_tab, previous_tab, "
+                    "tab_1 .. tab_8, reopen_closed_tab, zoom_in); \"open X on YouTube\" "
+                    "is X's channel, not a tab.",
      "parameters": {"op": {"type": "string",
                            "enum": ["switch", "close", "navigate", "reload", "back",
                                     "forward", "full_screen", "new_tab"]},

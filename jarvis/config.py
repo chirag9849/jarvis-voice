@@ -79,6 +79,11 @@ DEFAULTS: dict = {
         # "Hey Jarvis" over a video turns it down to this much of its volume while he
         # speaks (jarvis.duck). 0.15 kept after the 2026-11-17 test: gentler cost words.
         "duck_to": 0.15,
+        # While media plays, a wake skips the wake check only when it is strong over the
+        # sound: stock >= play_sure_stock with his model at its trigger, or stock >=
+        # play_sure_stock_alone (jarvis.listener.PLAY_SURE_STOCK, 2026-12-13).
+        "play_sure_stock": 0.7,
+        "play_sure_stock_alone": 0.85,
     },
     "stt": {
         "streaming_dir": "models/sherpa-onnx-nemotron-speech-streaming-en-0.6b-160ms-int8-2026-04-25",
@@ -201,6 +206,12 @@ DEFAULTS: dict = {
         # fails, is slow or is out of credit (kept ready while Claude is out of credit or
         # down); "always" keeps it loaded and asks it every command; "off" = none.
         "backup": "on_demand",
+        # Second route to Claude when a network blocks api.anthropic.com (college Wi-Fi):
+        # a Cloudflare AI Gateway base URL, "" = none (nothing changes). Tried only when
+        # the direct call fails to connect; then kept for claude_fallback_stick_s.
+        "claude_fallback_url": "",
+        "claude_fallback_stick_s": 1800,
+        "claude_connect_timeout_s": 3.0,   # direct connect limit, used only with a URL set
         "backup_idle_s": 2.5,          # unload this long after its last use
         "backup_warm_after_s": 4.0,    # Claude silent this long: load it (owner 03:40: 4 s)
         # The light model, 20 of its 36 layers on the GPU: measured 2026-11-18 ~2.06 GB
@@ -208,7 +219,10 @@ DEFAULTS: dict = {
         # layers: 2.2 GB, ~0.1 s faster; all of it doesn't fit in 2.5 GB).
         "backup_model": "models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
         "backup_gpu_layers": 20,
-        "backup_context": 8192,
+        # 12288, not 8192 (2026-12-13): on 13 Dec the prompt reached 8,273-8,305 tokens
+        # and llama-server refused it four times, so both brains failed. ~4,096 more
+        # tokens of q8_0 cache is about 0.3 GB, ~0.18 GB of it on the GPU (20 of 36 layers).
+        "backup_context": 12288,
         "backup_kv_type": "q8_0",
         # No warm-up run (the prime does it), no automatic fitting (-0.15 s), no mmap.
         "backup_args": ["--no-warmup", "-fit", "off", "-lm", "none"],

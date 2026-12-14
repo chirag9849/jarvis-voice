@@ -10,7 +10,7 @@ What Jarvis does, and never more:
 - stop: pause until resumed, then end the desk helper (only powershell.exe processes whose
   command line holds relay\\deskhelper\\DeskHelper.ps1; nothing else is touched).
 - start: resume; start the Relay server through its Startup shortcut when it does not
-  answer; start the desk helper (wscript Start-DeskHelper.vbs) when it is not running.
+  answer; start the desk helper (hidden powershell on DeskHelper.ps1, no VBScript) when it is not running.
 - NEVER stops the Relay server itself: Open WebUI and Claude Code use it.
 
 Everything outside the module goes through a `World` (HTTP, process list, kill, launches),
@@ -41,8 +41,12 @@ BASE_URL = "http://127.0.0.1:8765"
 PAUSE_PATH = "/api/pause"
 RESUME_PATH = "/api/resume"
 HELPER_MARK = "relay\\deskhelper\\deskhelper.ps1"         # compared in lower case
-HELPER_VBS = str(Path(__file__).resolve().parent.parent.parent / "relay-public" / "relay"
-                  / "Start-DeskHelper.vbs")   # next to this folder
+HELPER_PS1 = str(Path(__file__).resolve().parent.parent.parent / "relay-public" / "relay"
+                  / "deskhelper" / "DeskHelper.ps1")   # next to this folder
+# The same start line as Relay's own Get-RelayLaunch "desk" (13 Dec 2026): no wscript, since
+# Windows can have VBScript switched off.
+HELPER_ARGS = ["powershell.exe", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass",
+               "-WindowStyle", "Hidden", "-File"]
 SERVER_SHORTCUT = "Relay Server.lnk"
 HTTP_TIMEOUT_S = 2.0
 SERVER_WAIT_S = 20.0            # after starting the server: how long to wait for it
@@ -93,9 +97,9 @@ class World:
         return True
 
     def start_helper(self) -> bool:
-        if not Path(HELPER_VBS).exists():
+        if not Path(HELPER_PS1).exists():
             return False
-        subprocess.Popen(["wscript.exe", HELPER_VBS],
+        subprocess.Popen(HELPER_ARGS + [HELPER_PS1, "-NoAuto"],
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         return True
 

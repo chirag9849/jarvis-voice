@@ -23,13 +23,15 @@ class PlanError(Exception):
 class Step:
     id: str
     kind: str                 # venv, deps, setup, task
-    part: str                 # part id, or "" for the Suite's own check task
+    part: str                 # part id, or "" for Nova's own check task
     title: str
     argv: list = field(default_factory=list)
     cwd: str = ""
     task: str = ""            # Task Scheduler name (kind task)
     xml: str = ""             # the task definition (kind task)
     requirements: str = ""    # path of the requirements file (kind deps)
+    option: str = ""          # the option's id (kind option); option_last: the step that finishes it
+    option_last: bool = False
 
     def as_dict(self) -> dict:
         out = {"id": self.id, "kind": self.kind, "part": self.part, "title": self.title, "argv": self.argv,
@@ -137,15 +139,39 @@ def suite_argv(python_exe: str, layout: Layout, *command) -> list:
     return [str(exe), "-E", "-s", "-m", "suite", "--root", str(layout.root), *command]
 
 
+def option_steps(part: Part, option: dict, layout: Layout, platform: str, way: str = "add") -> list:
+    """The commands that add (or remove) one option of a part, as steps run in the part's folder."""
+    cmds = option[way]
+    out = []
+    for i, argv in enumerate(cmds):
+        out.append(Step(f"option:{part.id}:{option['id']}:{way}{i + 1}", "option", part.id,
+                        f"{part.title}: {option['label']} ({way} {i + 1} of {len(cmds)})",
+                        resolve_argv(part, argv, layout, platform), str(part.folder), option=option["id"],
+                        option_last=i == len(cmds) - 1))
+    return out
+
+
+RUNTIME_STEP = "runtime:vc"
+VC_RUNTIME_PAGE = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
+
+
 def build_plan(parts: list, layout: Layout, platform: str, selected=None, friend: bool = False, user: str = "",
-               python_exe: str = "python", trial: bool = False, skip_setup: bool = False) -> Plan:
+               python_exe: str = "python", trial: bool = False, skip_setup: bool = False, options=None) -> Plan:
     """trial: the tasks get "Suite Trial - " names and are registered switched off (they never run by themselves).
     skip_setup: leave out the parts' Python packages and setup steps (a test run that must not download packages or
-    models; check 2026-12-04: the packages alone are several hundred MB for Jarvis)."""
+    models; check 2026-12-04: the packages alone are several hundred MB for Jarvis).
+    options: the add-ons the person ticked, as "part.option" ids (2026-12-10). None adds none: an update never adds
+    or removes an option. Only an option of a chosen part counts, and only when this PC passes its show_if."""
+    want_opts = {o for o in (options or ()) if isinstance(o, str)}
     chosen, skipped, notes = select(parts, platform, selected)
     if trial:
         notes.append("Trial install: its tasks are made switched off, no key is saved, and no app is started.")
     steps = []
+    if platform == "windows" and not skip_setup and any(p.requirements for p in chosen):
+        # Sandbox pass 2 (2026-12-10): a fresh Windows has no Microsoft Visual C++ runtime, so onnxruntime (Jarvis's wake
+        # word and voice setup, Second Brain's meaning search) could not load. Checked first, installed only if missing.
+        steps.append(Step(RUNTIME_STEP, "runtime", "", "Microsoft Visual C++ runtime (needed by the speech models)",
+                          [], str(layout.root)))
     for p in chosen:
         folder = str(p.folder)
         steps.append(Step(f"venv:{p.id}", "venv", p.id, f"{p.title}: its own Python environment",
@@ -158,11 +184,15 @@ def build_plan(parts: list, layout: Layout, platform: str, selected=None, friend
         for i, argv in enumerate(() if skip_setup else p.setup):
             steps.append(Step(setup_id(p.id, argv), "setup", p.id, f"{p.title}: setup step {i + 1}",
                               resolve_argv(p, argv, layout, platform), folder))
+        for opt in p.options:
+            if f"{p.id}.{opt['id']}" not in want_opts or skip_setup:
+                continue
+            steps += option_steps(p, opt, layout, platform, "add")
         if p.at_sign_in:
             if platform == "windows":
                 if friend:
-                    # Friend mode: the task asks the Suite to start the part, so a cancelled or lapsed invite keeps it
-                    # off at sign-in too (the Suite's start refuses then). Open mode starts the part itself.
+                    # Friend mode: the task asks Nova to start the part, so a cancelled or lapsed invite keeps it
+                    # off at sign-in too (Nova's start refuses then). Open mode starts the part itself.
                     argv, cwd = suite_argv(python_exe, layout, "start", p.id), str(layout.root)
                 else:
                     argv, cwd = resolve_argv(p, p.start, layout, platform), folder
@@ -176,7 +206,7 @@ def build_plan(parts: list, layout: Layout, platform: str, selected=None, friend
         argv = suite_argv(python_exe, layout, "check", "--quiet")
         steps.append(Step("task:check", "task", "", "Suite: the hourly access check", argv, str(layout.root),
                           task=tasks.check_task(trial),
-                          xml=tasks.hourly_xml(user, argv, str(layout.root), "Checks that this Suite is still allowed.",
+                          xml=tasks.hourly_xml(user, argv, str(layout.root), "Checks that Nova is still allowed.",
                                                enabled=not trial)))
     return Plan(steps, [p.id for p in chosen], skipped, notes)
 
@@ -195,9 +225,12 @@ def _need_python(world: World, part: Part) -> str | None:
     return None
 
 
-def apply_plan(world: World, plan: Plan, layout: Layout, parts: list, say=print, force: bool = False) -> dict:
+def apply_plan(world: World, plan: Plan, layout: Layout, parts: list, say=print, force: bool = False,
+               on_step=None) -> dict:
     """Carry out the steps. Returns {part id or "": "ok" or a plain reason it failed}. A failed part stops there; the
-    other parts go on. Steps already done are skipped unless force."""
+    other parts go on. Steps already done are skipped unless force. on_step(step, state, why): told "running", then
+    "done" or "failed" (with the reason), or "skipped" when an earlier step of its part failed (the window's rows)."""
+    tell = on_step or (lambda step, state, why="": None)
     state = State(layout)
     by_id = {p.id: p for p in parts}
     platform = world.platform()
@@ -205,7 +238,9 @@ def apply_plan(world: World, plan: Plan, layout: Layout, parts: list, say=print,
     failed: set = set()
     for step in plan.steps:
         if step.part in failed:
+            tell(step, "skipped", "An earlier step of this app did not finish.")
             continue
+        tell(step, "running", "")
         part = by_id.get(step.part)
         fail = None
         if part is not None and step.kind == "venv":
@@ -214,10 +249,14 @@ def apply_plan(world: World, plan: Plan, layout: Layout, parts: list, say=print,
             fail = _run_step(world, step, part, layout, state, say, force, platform)
         if fail:
             say(f"  NOT DONE: {fail}")
-            failed.add(step.part)
+            if step.kind != "runtime":          # the runtime is shared: its failure never skips the suite's own steps
+                failed.add(step.part)
             results[step.part] = fail
+            tell(step, "failed", fail)
         else:
-            results.setdefault(step.part, "ok")
+            if step.kind != "runtime":          # the runtime is named in the results only when it failed
+                results.setdefault(step.part, "ok")
+            tell(step, "done", "")
     return results
 
 
@@ -295,9 +334,9 @@ def _run_step(world, step, part, layout, state, say, force, platform):
         if not had and exists:
             # A task by this name that this install did not make belongs to someone else (on the owner's own PC, his
             # live "Sub-Agent 01 - ..." tasks have the agents' names): never overwrite it, and so never delete it later.
-            return (f"{step.title}: a task called '{step.task}' already exists and this Suite did not make it, so it "
+            return (f"{step.title}: a task called '{step.task}' already exists and Nova did not make it, so it "
                     "is left alone. Use a trial install (its tasks have their own names), or delete that task in Task "
-                    "Scheduler if it is an old copy of this Suite.")
+                    "Scheduler if it is an old copy of Nova.")
         say(f"  {step.title}: registering the task...")
         if not world.task_register(step.task, step.xml):
             return f"{step.title}: Windows did not accept the task. Run the installer again with 'Run as administrator'."
@@ -307,4 +346,35 @@ def _run_step(world, step, part, layout, state, say, force, platform):
             state.set_flag("check_task", digest)
             state.set_flag("check_task_name", step.task)
         return None
+    if step.kind == "runtime":
+        if world.vc_runtime_ok():
+            say(f"  {step.title}: already there.")
+            return None
+        say(f"  {step.title}: missing, so it is installed now (Windows may ask for permission)...")
+        ok, words = world.install_vc_runtime()
+        if ok and world.vc_runtime_ok():
+            return None
+        return (f"{step.title} could not be installed, so voice training and the wake word will not work. Install it "
+                f"from {VC_RUNTIME_PAGE} and then press Retry.\n{_tail(words)}")
+    if step.kind == "option":
+        say(f"  {step.title}: running...")
+        ran = world.run(step.argv, cwd=step.cwd)
+        if ran.code != 0:
+            return f"{step.title} did not finish. What is done is kept; try again.\n{_tail(ran.out)}"
+        if step.option_last:
+            set_option(state, step.part, step.option, True)
+        return None
     return f"unknown step {step.id}"
+
+
+def set_option(state: State, part_id: str, option_id: str, on: bool) -> None:
+    """Remember that one option of a part is on or off (install.json parts[<id>].options)."""
+    got = state.part(part_id).get("options")
+    got = dict(got) if isinstance(got, dict) else {}
+    got[option_id] = bool(on)
+    state.set_part(part_id, options=got)
+
+
+def option_on(state: State, part_id: str, option_id: str) -> bool:
+    got = state.part(part_id).get("options")
+    return bool(isinstance(got, dict) and got.get(option_id))

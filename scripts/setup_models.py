@@ -1,8 +1,12 @@
 """Downloads the free models and the llama.cpp server Jarvis needs.
 
-    .venv\\Scripts\\python scripts\\setup_models.py [--yes] [--ask] [--candidates]
+    .venv\\Scripts\\python scripts\\setup_models.py [--yes] [--ask] [--backup] [--remove-backup] [--candidates]
 
 Safe to re-run: finished files are skipped and half-finished downloads resume.
+A plain run (and --yes) fetches the core set only: the speech and wake word models (about 1 GB).
+--backup also fetches the backup brain (Qwen3-4B and the llama.cpp CUDA build, about 3 GB; it needs an
+NVIDIA graphics card and only answers when Claude cannot). --remove-backup deletes those files and
+nothing else (2026-12-10: the Friend Suite offers the backup brain as an option).
 A plain run (or --ask) lists what is still missing with its download size and asks before starting
 (only when run in a terminal); --yes never asks. --candidates fetches the speech
 models that were tried and not kept.
@@ -30,8 +34,6 @@ LLAMA = f"https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_TAG}"
 
 # (url, where it ends up, how to unpack)
 ITEMS = [
-    ("https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/"
-     "Qwen3-4B-Instruct-2507-Q4_K_M.gguf", MODELS, "file"),
     (f"{SHERPA}/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2", MODELS, "tar"),
     (f"{SHERPA}/asr-models/"
      "sherpa-onnx-nemotron-speech-streaming-en-0.6b-160ms-int8-2026-04-25.tar.bz2", MODELS, "tar"),
@@ -40,6 +42,13 @@ ITEMS = [
     (f"{SHERPA}/asr-models/silero_vad.onnx", MODELS, "file"),
     ("https://github.com/livekit/livekit-wakeword/releases/download/v2.1.2/hey_jarvis.onnx",
      MODELS, "file"),
+]
+
+# The backup brain (optional, 2026-12-10): the local model that answers only when Claude cannot, and the
+# llama.cpp server that runs it. About 3 GB; the CUDA build needs an NVIDIA graphics card.
+BACKUP = [
+    ("https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/"
+     "Qwen3-4B-Instruct-2507-Q4_K_M.gguf", MODELS, "file"),
     (f"{LLAMA}/llama-{LLAMA_TAG}-bin-win-cuda-13.5-x64.zip", RUNTIME / "llama", "zip"),
     (f"{LLAMA}/cudart-llama-bin-win-cuda-13.5-x64.zip", RUNTIME / "llama", "zip"),
 ]
@@ -56,6 +65,33 @@ CANDIDATES = [
     (f"https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/"
      "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2", MODELS, "tar"),
 ]
+
+
+def remove_backup(say=print) -> int:
+    """Delete the backup brain's files and nothing else: the model file, the llama.cpp folder and their cached
+    downloads. 0 when they are all gone (also when they were never there)."""
+    gone, left = 0, 0
+    targets = []
+    for url, dest, kind in BACKUP:
+        name = _name(url)
+        targets.append(dest / name if kind == "file" else dest)       # a zip's folder: runtime/llama
+        targets += [CACHE / name, CACHE / (name + ".part")]
+    for path in dict.fromkeys(targets):
+        if not (path.exists() or path.is_symlink()):
+            continue
+        try:
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+            gone += 1
+            say(f"removed {path.name}")
+        except OSError as e:
+            left += 1
+            say(f"FAIL  {path.name}: {e}")
+    say(f"backup brain: {gone} removed, {left} could not be removed" if gone or left
+        else "backup brain: nothing to remove")
+    return 1 if left else 0
 
 
 def _name(url: str) -> str:
@@ -176,7 +212,9 @@ def main(argv=None) -> int:
         return 0
     t0 = time.time()
     failed = 0
-    items = CANDIDATES if "--candidates" in argv else ITEMS
+    if "--remove-backup" in argv:
+        return remove_backup()
+    items = CANDIDATES if "--candidates" in argv else ITEMS + (BACKUP if "--backup" in argv else [])
     ask = (ASK_FIRST or "--ask" in argv) and "--yes" not in argv
     if not confirm(items, ask, sys.stdin is not None and sys.stdin.isatty()):
         print("Nothing downloaded.")

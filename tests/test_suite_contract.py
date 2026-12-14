@@ -121,11 +121,11 @@ class PlanTests(unittest.TestCase):
     def test_steps_in_order_with_the_part_venv(self):
         plan = build_plan(self.parts, self.layout, "windows", ["jarvis"], user="PC\\me")
         ids = [s.id for s in plan.steps]
-        self.assertEqual(ids, ["venv:jarvis", "deps:jarvis", setup_id("jarvis", ["python", "scripts/x.py"]),
-                               "task:jarvis"])
-        setup = plan.steps[2].argv
+        self.assertEqual(ids, ["runtime:vc", "venv:jarvis", "deps:jarvis",
+                               setup_id("jarvis", ["python", "scripts/x.py"]), "task:jarvis"])
+        setup = plan.steps[3].argv
         self.assertTrue(setup[0].endswith("python.exe") and "venvs" in setup[0])
-        task = plan.steps[3]
+        task = plan.steps[4]
         self.assertEqual(task.task, tasks.task_name("jarvis"))
         self.assertIn("<LogonTrigger>", task.xml)
         self.assertIn("pythonw.exe", task.xml)

@@ -560,15 +560,19 @@ class ProcessTableTest(unittest.TestCase):
             relayctl.World().kill(321)
         self.assertEqual(run.call_args.args[0], ["taskkill", "/PID", "321", "/F"])
 
-    def test_the_real_world_starts_the_helper_with_wscript(self):
+    def test_the_real_world_starts_the_helper_without_vbscript(self):
         with tempfile.TemporaryDirectory() as d:
-            vbs = Path(d) / "Start-DeskHelper.vbs"
-            vbs.write_text("x")
-            with mock.patch.object(relayctl, "HELPER_VBS", str(vbs)), \
+            ps1 = Path(d) / "DeskHelper.ps1"
+            ps1.write_text("x")
+            with mock.patch.object(relayctl, "HELPER_PS1", str(ps1)), \
                     mock.patch.object(relayctl.subprocess, "Popen") as popen:
                 self.assertTrue(relayctl.World().start_helper())
-            self.assertEqual(popen.call_args.args[0], ["wscript.exe", str(vbs)])
-            with mock.patch.object(relayctl, "HELPER_VBS", str(Path(d) / "missing.vbs")), \
+            cmd = popen.call_args.args[0]
+            self.assertEqual(cmd[0], "powershell.exe")
+            self.assertEqual(cmd[-2:], [str(ps1), "-NoAuto"])
+            self.assertIn("-STA", cmd)
+            self.assertNotIn("wscript", " ".join(cmd).lower())
+            with mock.patch.object(relayctl, "HELPER_PS1", str(Path(d) / "missing.ps1")), \
                     mock.patch.object(relayctl.subprocess, "Popen") as popen:
                 self.assertFalse(relayctl.World().start_helper())
             popen.assert_not_called()
@@ -587,7 +591,7 @@ class ProcessTableTest(unittest.TestCase):
 
     def test_the_real_constants(self):
         self.assertEqual(relayctl.BASE_URL, "http://127.0.0.1:8765")
-        self.assertTrue(relayctl.HELPER_VBS.endswith("Start-DeskHelper.vbs"))
+        self.assertTrue(relayctl.HELPER_PS1.endswith("DeskHelper.ps1"))
         self.assertEqual(relayctl.SERVER_SHORTCUT, "Relay Server.lnk")
 
 

@@ -1035,7 +1035,15 @@ class Jarvis:
                     entry["model_ms"] = round((time.monotonic() - t0) * 1000)
                     source = "gate"
                 else:
-                    decided = self._ask_brain(text, meta, pending, context, entry, t0)
+                    try:
+                        decided = self._ask_brain(text, meta, pending, context, entry, t0)
+                    except Exception as e:
+                        # Claude and the backup brain both failed (11-12 Dec 2026: 13
+                        # commands lost with no outcome in the command log and only
+                        # "Something went wrong" in the box). Say it plainly, keep the
+                        # reason in the log row, never let it pass silently again.
+                        self._brain_failed(text, entry, t0, e)
+                        return
                     source = "model"
                 if not pending and decided and decided[0] == "remember" and \
                         self._extras_on():
@@ -1305,6 +1313,18 @@ class Jarvis:
             log.debug("second brain feed failed", exc_info=True)
             return False
 
+    def _brain_failed(self, text: str, entry: dict, t0: float, err: Exception) -> None:
+        """The model step raised: record why in the command log row and say so in the
+        box (red), instead of the generic "Something went wrong"."""
+        entry["model_ms"] = round((time.monotonic() - t0) * 1000)
+        entry["brain"] = "failed"
+        entry["brain_error"] = f"{type(err).__name__}: {str(err)[:200]}"
+        entry["outcome"] = "error: the brain failed"
+        log.exception("the brain failed on %r", text)
+        self._flash(f'"{text}"\nI couldn\'t decide this: Claude and the backup brain '
+                    f"both failed ({type(err).__name__}). Details are in data/jarvis.log.",
+                    error=True)
+
     def _ask_brain(self, text: str, meta: dict, pending: dict | None, context: str | None,
                    entry: dict, t0: float) -> tuple:
         """Claude (or the backup brain) decides; the command log gets who and how long."""
@@ -1321,6 +1341,9 @@ class Jarvis:
         # backup_load_ms, backup_why; design note: it loads only when needed).
         facts = getattr(self.brain, "last_backup", None)
         entry.update(facts if isinstance(facts, dict) else {})
+        if getattr(self.brain, "last_route", "direct") == "fallback" \
+                and entry["brain"] == "claude":
+            entry["claude_route"] = "fallback"     # via the Cloudflare gateway route
         return decided
 
     # ---- learning from confirmed commands (design note: "do 2,4") ------------

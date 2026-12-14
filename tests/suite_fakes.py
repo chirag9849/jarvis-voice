@@ -62,6 +62,18 @@ class FakeWorld(World):
         self.on_end = None                # fn(world, venv_dir)
         self.deleted: list = []
         self.delete_ok = True
+        self.trees_deleted: list = []     # folders delete_tree was asked for (it deletes them for real: temp only)
+        self.tree_ok = True
+        self.shortcuts: dict = {}         # path -> dict(target, arguments, workdir, icon, description)
+        self.shortcut_ok = True
+        self.uninstall: dict = {}         # name -> values
+        self.uninstall_ok = True
+        self.later: list = []             # folders delete_folder_later was asked to delete
+        self.pages_opened: list = []
+        self.gpus: list = []              # graphics card names gpu_names answers with
+        self.vc_ok = True                 # the Microsoft Visual C++ runtime is there
+        self.vc_answer = (True, "")       # what install_vc_runtime answers; a True answer makes vc_ok True
+        self.vc_installs = 0
 
     def platform(self): return self._platform
     def machine_id(self): return self.machine
@@ -80,8 +92,18 @@ class FakeWorld(World):
                 return got
         return self.run_results.pop(0) if self.run_results else Ran(0, "")
 
+    def vc_runtime_ok(self): return self.vc_ok
+
+    def install_vc_runtime(self):
+        self.vc_installs += 1
+        if self.vc_answer[0]:
+            self.vc_ok = True
+        return self.vc_answer
+
     def run_live(self, argv, cwd=None):
         self.live.append(list(argv))
+        if getattr(self, "on_live", None):
+            self.on_live(self, argv, cwd)
         return self.live_code
 
     def spawn(self, argv, cwd=None):
@@ -122,6 +144,50 @@ class FakeWorld(World):
     def delete_file(self, path):
         self.deleted.append(path)
         return self.delete_ok
+
+    def delete_user_env(self, name):
+        self.env.pop(name, None)
+        return True
+
+    def delete_tree(self, path):
+        import shutil
+        self.trees_deleted.append(str(path))
+        if not self.tree_ok:
+            return False
+        # a test only ever passes folders under its own temporary root
+        assert "suite-test-" in str(path), f"a test asked to delete {path}"
+        shutil.rmtree(path, ignore_errors=True)
+        return not Path(path).exists()
+
+    def make_shortcut(self, path, target, arguments, workdir, icon, description):
+        if not self.shortcut_ok:
+            return False
+        self.shortcuts[str(path)] = {"target": target, "arguments": arguments, "workdir": workdir, "icon": icon,
+                                     "description": description}
+        return True
+
+    def uninstall_entry_set(self, name, values):
+        if self.uninstall_ok:
+            self.uninstall[name] = dict(values)
+        return self.uninstall_ok
+
+    def uninstall_entry_get(self, name):
+        got = self.uninstall.get(name)
+        return dict(got) if got is not None else None
+
+    def uninstall_entry_remove(self, name):
+        self.uninstall.pop(name, None)
+        return True
+
+    def delete_folder_later(self, folder):
+        self.later.append(str(folder))
+        return True
+
+    def gpu_names(self): return list(self.gpus)
+
+    def open_page(self, url):
+        self.pages_opened.append(url)
+        return True
 
     def now(self): return self.clock
 

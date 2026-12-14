@@ -1,16 +1,18 @@
 """The command line: `python -m suite <command>`. The PowerShell installer and window call these commands.
 
 Every command prints plain words, or JSON with --json. Exit code 0 means it worked, 1 means it did not (the words say
-why), 2 means the Suite itself is damaged. main() takes a World, stdin and stdout so tests can run it with fakes.
+why), 2 means Nova itself is damaged. main() takes a World, stdin and stdout so tests can run it with fakes.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
+import json
 import sys
 from pathlib import Path
 
-from . import addagent, friend, guard, keys, site, status, updates
+from . import addagent, friend, guard, keys, keytest, manage, site, status, updates, usage
 from .context import make_ctx
 from .contract import ContractError, no_parts_hint
 from .layout import Layout, ModeError, read_json
@@ -23,11 +25,13 @@ STOPPED_FLAG = "stopped_by_check"       # install.json: the parts the hourly che
 
 
 def _parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="python -m suite", description="The Suite: Jarvis, Second Brain and your agents.")
+    p = argparse.ArgumentParser(prog="python -m suite", description="Nova: Jarvis, Second Brain and your agents.")
     p.add_argument("--root", help="the install folder (default: the folder above suite/)")
     p.add_argument("--user", default="", help="the signed-in person, DOMAIN\\name, when the installer runs elevated "
                    "under another account (the sign-in tasks are made for this person)")
     p.add_argument("--sid", default="", help="that person's Windows SID (their keys are saved under it)")
+    p.add_argument("--answer-file", default="", help="write what the command prints to this file instead, one line "
+                   "at a time (the window reads it; used when Windows runs the command with permission)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def add(name, **kw):
@@ -36,7 +40,8 @@ def _parser() -> argparse.ArgumentParser:
             s.add_argument(flag, action="store_true")
         return s
 
-    add("parts", flags=("--json",))
+    s = add("parts", flags=("--json",))
+    s.add_argument("--icons", default="", help="also write each part's picture into this folder (for the window)")
     s = add("plan", flags=("--json",))
     s.add_argument("--select", nargs="*", help="part ids (default: the ones that are on by default)")
     s = add("apply", flags=("--force", "--trial", "--skip-setup"))
@@ -54,8 +59,12 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("part")
     s = add("stop")
     s.add_argument("part")
-    add("activate")
+    add("activate", flags=("--json",), kw={"help": "with --json: the PIN is one line on standard input, the answer "
+                                                    "is JSON (the window)"})
     add("check", flags=("--quiet",))
+    s = add("usage", flags=("--json",), kw={"help": "the daily use counts sent to the person who invited you: "
+                                                    "status (what would be sent), on or off"})
+    s.add_argument("way", nargs="?", default="status", choices=("status", "on", "off"))
     s = add("update", flags=("--json", "--status", "--again", "--offline"))
     s.add_argument("--part", help="open mode: update only this part")
     s = add("add-agent")
@@ -64,7 +73,41 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--about", default="", help="one plain line about the agent")
     s.add_argument("--when", default="", help="when it runs, in words (default: every 30 min)")
     add("site", flags=("--plan",))
-    add("remove", kw={"help": "stop the apps and delete the Suite's own sign-in tasks (files and keys stay)"})
+    s = add("remove", flags=("--plan", "--json"),
+            kw={"help": "no part: stop the apps and delete Nova's own sign-in tasks (files and keys stay). "
+                        "A part: remove that one app (its task, shortcut, environment, folder and keys only it used)"})
+    s.add_argument("part", nargs="?", default="")
+    add("remove-all", flags=("--plan", "--json"), kw={"help": "remove the whole of Nova (Windows Settings, Apps)"})
+    s = add("needs", flags=("--json",), kw={"help": "the window's page 2: the keys, details and PIN these apps need"})
+    s.add_argument("--parts", default="", help="part ids, comma separated (default: the ones on by default)")
+    s.add_argument("--into", default="", help="the install folder, when --root is the unzipped pack: its PIN state")
+    s = add("test-key", flags=("--json",), kw={"help": "test a key; its value is one line on standard input"})
+    s.add_argument("env")
+    add("save-keys", flags=("--json",), kw={"help": "save keys and details: one JSON line on standard input"})
+    s = add("install", flags=("--progress-json", "--skip-setup"),
+            kw={"help": "install these apps (adding to the ones installed), one JSON line per step"})
+    s.add_argument("--parts", default="")
+    s.add_argument("--options", default="", help="the add-ons ticked, as part.option ids, comma separated "
+                   "(none = none: an update never adds or removes one)")
+    s.add_argument("--desktop", default="", help="also make the shortcuts: the Desktop folder")
+    s.add_argument("--programs", default="", help="also make the shortcuts: the Start menu Programs folder")
+    add("dashboard", flags=("--json", "--quick"))
+    s = add("option", flags=("--plan", "--json"), kw={"help": "add or remove an app's optional add-on (the backup "
+                                                           "brain): python -m suite option jarvis backup_brain add"})
+    s.add_argument("part")
+    s.add_argument("option")
+    s.add_argument("way", choices=("add", "remove"))
+    s = add("todo", kw={"help": "run one To do item of an app (it may ask questions in its own window)"})
+    s.add_argument("part")
+    s.add_argument("item")
+    s = add("open", kw={"help": "start an app if it is not running, then open its page"})
+    s.add_argument("part")
+    s = add("icons", flags=("--json",))
+    s.add_argument("--out", default="", help="the folder (default: data/icons)")
+    s = add("shortcuts", flags=("--json",))
+    s.add_argument("--desktop", required=True)
+    s.add_argument("--programs", required=True)
+    add("register-uninstall", flags=("--json",))
     add("keys", flags=("--json",))
     s = add("set-key")
     s.add_argument("env")
@@ -114,6 +157,28 @@ def main(argv=None, world=None, stdin=None, root=None, suite_dir=None) -> int:
             return 2
     io = _Io(stdin or sys.stdin)
     base = args.root or root or str(Path(__file__).resolve().parent.parent)
+    if args.answer_file:
+        return _to_file(args.answer_file, lambda: _main_ctx(args, base, world, io, suite_dir))
+    return _main_ctx(args, base, world, io, suite_dir)
+
+
+def _to_file(path: str, run) -> int:
+    """Run with everything printed going to this file, line by line, so the window can read it while it runs."""
+    try:
+        out = open(path, "w", encoding="utf-8", errors="backslashreplace", buffering=1, newline="\n")
+    except OSError as err:
+        print(f"The answer file could not be written: {err}")
+        return 2
+    with out, contextlib.redirect_stdout(out):
+        try:
+            return run()
+        except Exception as err:            # the window must always get an end line, never a silent file
+            print(status.as_json({"event": "done", "ok": False, "results": {},
+                                  "words": f"Nova stopped: {type(err).__name__}: {err}"}))
+            return 2
+
+
+def _main_ctx(args, base, world, io, suite_dir) -> int:
     try:
         ctx = make_ctx(base, world, suite_dir)
         return _run(args, ctx, world, io)
@@ -125,6 +190,22 @@ def main(argv=None, world=None, stdin=None, root=None, suite_dir=None) -> int:
         return 1
 
 
+def _usage(args, ctx, say) -> int:
+    """python -m suite usage [status|on|off]: the switch for the daily use counts, and every number that is sent."""
+    if args.way in ("on", "off"):
+        if ctx.mode != "friend":
+            say("This copy of Nova has no invite, so it sends no use counts.")
+            return 0
+        usage.set_switch(ctx, args.way == "on")
+    lines = usage.status_lines(ctx)
+    if args.json:
+        print(status.as_json({"on": usage.why_not(ctx) is None, "lines": lines}))
+    else:
+        for line in lines:
+            say(line)
+    return 0
+
+
 def _pick(ctx, wanted):
     """The part ids to work on: the ones named, else every part that is on by default."""
     if wanted:
@@ -134,23 +215,27 @@ def _pick(ctx, wanted):
 
 # Commands a trial refuses: they reach past the trial folder (a release copied over it, a website deployed, a new
 # agent with its own task) or use up a PIN (check 2026-12-04, M2).
-TRIAL_REFUSES = ("activate", "update", "site", "add-agent")
+TRIAL_REFUSES = ("activate", "update", "site", "add-agent", "install")
 TRIAL_REFUSAL = ("This is a trial install: Activate, Update, My agent website and Add an agent are switched off in a "
-                 "trial. Install the Suite normally (not as a trial) to use them.")
+                 "trial. Install Nova normally (not as a trial) to use them.")
 
 
 def _run(args, ctx, world, io) -> int:
     cmd = args.cmd
     say = print
     if ctx.trial and cmd in TRIAL_REFUSES and not (cmd == "update" and args.status):
-        say(TRIAL_REFUSAL)
+        if cmd == "install" or getattr(args, "json", False):
+            print(status.as_json({"event": "done", "ok": False, "results": {}, "words": TRIAL_REFUSAL}
+                                 if cmd == "install" else {"ok": False, "words": TRIAL_REFUSAL}))
+        else:
+            say(TRIAL_REFUSAL)
         return 1
+    if cmd in WINDOW_COMMANDS and not (cmd == "remove" and not args.part):
+        return _window_command(args, ctx, world, io)
     if cmd == "preflight":
         return _preflight(args, ctx, say)
     if cmd == "parts":
-        rows = [{"id": p.id, "title": p.title, "about": p.about, "default_on": p.default_on, "needs": p.needs,
-                 "platforms": p.platforms, "runs_here": p.runs_on(ctx.platform),
-                 "keys": [{"env": k["env"], "need": k["need"], "why": k["why"]} for k in p.keys]} for p in ctx.parts]
+        rows = manage.part_rows(ctx, args.icons or None)
         hint = "" if rows else no_parts_hint(ctx.layout.root)
         if args.json:
             print(status.as_json({"mode": ctx.mode, "platform": ctx.platform, "parts": rows,
@@ -198,7 +283,7 @@ def _run(args, ctx, world, io) -> int:
                 return 1
         # a trial needs no PIN: it never starts anything, so it uses none up (check 2026-12-04, MINOR 9)
         if ctx.mode == "friend" and not trial and ctx.access.status() != "ok":
-            say(ctx.access.block_message() or "The Suite is not activated on this PC.")
+            say(ctx.access.block_message() or "Nova is not activated on this PC.")
             return 1
         for _, why in plan.skipped:
             say(why)
@@ -215,7 +300,7 @@ def _run(args, ctx, world, io) -> int:
         ctx.state.record_install(plat, plan.selected, world.python_exe(), world.now())
         status.drop_left_out(ctx, plan.selected, say)
         bad = {k: v for k, v in results.items() if v != "ok"}
-        say("Everything is set up." if not bad else f"{len(bad)} part(s) need attention. Open the Suite and use Fix.")
+        say("Everything is set up." if not bad else f"{len(bad)} part(s) need attention. Open Nova and use Fix.")
         return 0 if not bad else 1
 
     if cmd in ("status", "checks"):
@@ -249,6 +334,8 @@ def _run(args, ctx, world, io) -> int:
         say(words)
         return 0 if ok else 1
 
+    if cmd == "activate" and args.json:
+        return _activate_json(ctx, io)
     if cmd == "activate":
         code = friend.interactive_activate(ctx.access, io.ask, say)
         if code == 0 and ctx.mode == "friend":
@@ -258,7 +345,7 @@ def _run(args, ctx, world, io) -> int:
     if cmd == "check":
         if ctx.mode != "friend":
             if not args.quiet:
-                say("This copy of the Suite does not use PIN checks.")
+                say("This copy of Nova does not use PIN checks.")
             return 0
         before = ctx.access.status()
         ok = ctx.access.run_check()
@@ -278,9 +365,14 @@ def _run(args, ctx, world, io) -> int:
             status.start_sign_in_parts(ctx, quiet, also=stopped)
             if stopped:
                 ctx.state.set_flag(STOPPED_FLAG, [])
+        if ok and state == "ok" and not ctx.trial:     # only after a signed "active" answer came back this hour
+            usage.send(ctx)        # numbers only, separate from the check: a failure here never stops or starts a part
         if not args.quiet:
             say("Access confirmed." if state == "ok" else ctx.access.message_for(state))
         return 0 if ok or state == "ok" else 1
+
+    if cmd == "usage":
+        return _usage(args, ctx, say)
 
     if cmd == "update":
         return _update(args, ctx, world, say)
@@ -308,7 +400,10 @@ def _run(args, ctx, world, io) -> int:
             return 1
         return 0
 
-    if cmd == "remove":
+    if cmd == "remove" and not args.part:
+        if args.plan or args.json:
+            print(status.as_json({"ok": False, "words": "Name the app to remove, or use remove-all."}))
+            return 1
         return status.remove(ctx, say)
 
     if cmd == "keys":
@@ -339,6 +434,164 @@ def _run(args, ctx, world, io) -> int:
     return 1
 
 
+WINDOW_COMMANDS = ("needs", "test-key", "save-keys", "install", "dashboard", "todo", "open", "icons", "shortcuts",
+                   "register-uninstall", "remove", "remove-all", "option")
+
+
+def _ids(text: str, ctx) -> list:
+    got = [i.strip() for i in (text or "").split(",") if i.strip()]
+    return got or [p.id for p in ctx.parts if p.default_on]
+
+
+def _activate_json(ctx, io) -> int:
+    """The window's PIN: one line on standard input. Never asks twice: the window asks again itself."""
+    out = {"ok": False, "status": "off", "words": "", "retry": False}
+    if ctx.access.policy is None:
+        out.update(ok=True, words="This copy of Nova needs no activation.")
+        print(status.as_json(out))
+        return 0
+    state = ctx.access.status()
+    if state in ("ok", "lapsed"):
+        ctx.access.run_check(friend.SHORT_TIMEOUT_S)
+        state = ctx.access.status()
+    if state == "ok":
+        out.update(ok=True, status=state, words="Nova is already activated on this PC.")
+        print(status.as_json(out))
+        return 0
+    if state == "busy":
+        out.update(status=state, words=ctx.access.message_for(state), retry=True)
+        print(status.as_json(out))
+        return 1
+    line = io.stdin.readline().strip()
+    if not line:
+        out.update(status=state, words="Type your PIN first.", retry=True)
+        print(status.as_json(out))
+        return 1
+    try:
+        ctx.access.activate(line)
+    except friend.ActivationError as err:
+        out.update(status=ctx.access.status(), words=str(err), retry=err.retry)
+        print(status.as_json(out))
+        return 1
+    ctx.state.set_flag("mode", "friend")
+    state = ctx.access.status()
+    out.update(ok=True, status=state, words="Nova is now activated on this PC." if state == "ok" else
+               "Activated. This PC's date and time look wrong: set them right and Nova will confirm itself.")
+    print(status.as_json(out))
+    return 0
+
+
+def _window_command(args, ctx, world, io) -> int:
+    cmd = args.cmd
+    say = print
+    js = status.as_json
+    if cmd == "needs":
+        access = friend.Access(Layout(args.into), world, ctx.access.policy) if args.into else None
+        print(js(manage.needs(ctx, _ids(args.parts, ctx), access=access)))
+        return 0
+    if cmd == "test-key":
+        row = next((k for p in ctx.parts for k in p.keys if k["env"] == args.env), None)
+        if row is None:
+            print(js({"env": args.env, "result": "error", "usable": False, "words": "No app asks for this key."}))
+            return 1
+        kind = next((k.get("test", "") for p in ctx.parts for k in p.keys if k["env"] == args.env and k.get("test")),
+                    "")
+        got = keytest.check_key(world, kind, io.stdin.readline().rstrip("\r\n"))
+        print(js({"env": args.env, **got}))
+        return 0 if got["usable"] else 1
+    if cmd == "save-keys":
+        line = io.stdin.readline()
+        try:
+            payload = json.loads(line) if line.strip() else None
+        except ValueError:
+            payload = None
+        got = manage.save_entries(ctx, payload)
+        print(js(got))
+        return 0 if got["ok"] else 1
+    if cmd == "install":
+        emit = (lambda event: print(js(event), flush=True)) if args.progress_json else \
+            (lambda event: _say_event(event, say))
+        return manage.install(ctx, _ids(args.parts, ctx), emit, skip_setup=args.skip_setup, desktop=args.desktop,
+                              programs=args.programs,
+                              options=[o.strip() for o in args.options.split(",") if o.strip()])
+    if cmd == "dashboard":
+        data = manage.dashboard(ctx, quick=args.quick)
+        if args.json:
+            print(js(data))
+        else:
+            for c in data["cards"]:
+                print(f"{c['title']}: {c['status']}. {c['why']}")
+            for c in data["cards"]:
+                for o in c.get("options", []):
+                    print(f"  {c['title']}: {o['label']}: " + ("added" if o["installed"] else "not added"))
+            for t in data["todo"]:
+                print(f"To do ({t['part_title']}): {t['label']}" + (" (done)" if t["done"] else ""))
+        return 0
+    if cmd == "option":
+        try:
+            if args.plan:
+                got = {"ok": True, **manage.option_plan(ctx, args.part, args.option, args.way)}
+            else:
+                lines = []
+                got = manage.option_change(ctx, args.part, args.option, args.way, lines.append)
+                got["log"] = lines
+        except manage.Refused as err:
+            got = {"ok": False, "words": str(err)}
+        if args.json:
+            print(js(got))
+        else:
+            for line in got.get("log", []):
+                say(line)
+            say(got["words"])
+        return 0 if got["ok"] else 1
+    if cmd == "todo":
+        return manage.run_todo(ctx, args.part, args.item, say)
+    if cmd == "open":
+        return manage.open_part(ctx, args.part, say)
+    if cmd == "icons":
+        made = manage.icons.write_icons(ctx.parts, Path(args.out)) if args.out else manage.make_icons(ctx)
+        print(js(made) if args.json else f"{len(made)} icons made.")
+        return 0 if made else 1
+    if cmd == "shortcuts":
+        manage.make_icons(ctx)
+        got = manage.shortcuts(ctx, args.desktop, args.programs)
+        print(js(got) if args.json else (got["why"] or f"{len(got['made'])} shortcuts made."))
+        return 0 if got["ok"] else 1
+    if cmd == "register-uninstall":
+        got = manage.register_uninstall(ctx)
+        print(js(got) if args.json else (got["why"] or "Nova is in Windows Settings, Apps."))
+        return 0 if got["ok"] else 1
+    if cmd in ("remove", "remove-all"):
+        try:
+            if args.plan:
+                got = manage.remove_plan(ctx, args.part) if cmd == "remove" else manage.remove_all_plan(ctx)
+                got = {"ok": True, **got}
+            else:
+                lines = []
+                got = (manage.remove_part(ctx, args.part, lines.append) if cmd == "remove" else
+                       manage.remove_all(ctx, lines.append))
+                got["log"] = lines
+        except manage.Refused as err:
+            got = {"ok": False, "words": str(err)}
+        if args.json:
+            print(js(got))
+        else:
+            for line in got.get("log", []):
+                say(line)
+            say(got.get("words") or json.dumps(got, ensure_ascii=True))
+        return 0 if got["ok"] else 1
+    return 1
+
+
+def _say_event(event, say) -> None:
+    if event.get("event") == "plan":
+        say("Installing: " + ", ".join(p["title"] for p in event["parts"]))
+    elif event.get("event") == "step" and event["state"] in ("done", "failed"):
+        say(f"  {event['id']}: {event['state']}" + (f" ({event['why']})" if event.get("why") else ""))
+    elif event.get("event") == "done":
+        say(event["words"])
+
+
 def _preflight(args, ctx, say) -> int:
     """The installer asks this before it copies anything into the folder (check 2026-12-04, M1 and MINOR 8). 0 = go
     ahead; 1 = one plain line saying why not, and nothing was changed."""
@@ -352,7 +605,7 @@ def _preflight(args, ctx, say) -> int:
             return 1
         return 0
     if unreadable or recorded.get("trial") is True:
-        say("This folder holds a trial install. Run Install-Suite-Trial.cmd again, or use a new, empty folder for a "
+        say("This folder holds a trial install. Run Install-Nova-Trial.cmd again, or use a new, empty folder for a "
             "normal install.")
         return 1
     try:

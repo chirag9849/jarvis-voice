@@ -631,6 +631,22 @@ def backup_config(cfg: dict) -> dict:
     return out
 
 
+def backup_missing(cfg: dict) -> str:
+    """The name of the first file the backup brain needs that is not on this PC (its model, or the llama.cpp
+    server), else "". Friends who did not tick the backup brain in the Suite have neither (2026-12-10)."""
+    bc = backup_config(cfg)
+    for key, default in (("model_path", ""), ("server_exe", "")):
+        value = str(bc.get(key) or default)
+        if not value:
+            continue
+        path = Path(value)
+        if not path.is_absolute():
+            path = ROOT / path
+        if not path.is_file():
+            return path.name
+    return ""
+
+
 class LocalBackup:
     """Claude's backup: the light local model, loaded only while it's needed.
 
@@ -1523,6 +1539,16 @@ def _misheard_play(said: str) -> bool:
     return False
 
 
+def _misheard_play_rest(said: str) -> str:
+    """What follows a misheard "play" that starts a sentence ("Place Kesariya" ->
+    "kesariya"), or ""."""
+    for part in re.split(r"[.!?]+", _clean(said)):
+        w = _strip_lead(re.findall(r"[a-z0-9']+", part), _SOFT | _MODAL)
+        if len(w) >= 2 and w[0] in _MISHEARD_PLAY:
+            return " ".join(w[1:])
+    return ""
+
+
 def _names_an_app(said: str, args: dict | None) -> bool:
     """A known app or site in the words ("check my mail", "gmail pe jao"), or the app the
     model named, said by the user."""
@@ -1640,11 +1666,15 @@ def has_evidence(tool: str, said: str, context: str | None = None,
             r"\bby (?!far\b|the way\b|now\b|then\b|myself\b|yourself\b|mistake\b|chance\b)"
             r"[a-z]{3,}", said.lower()):
         return True                           # "something by arijit", not "by far"
+    # A web search's words are question words and everyday topics, said plainly: at 0.7
+    # ordinary words pass for them (bench: a show's line "Let's try another one. Could
+    # Sarah's plan B ...?" became a search through "another" ~ "weather"). Closer only.
+    bar = 0.8 if tool == "web_search" else 0.7
     for w in words:
         if w in vocab:
             return True
         if len(w) >= 5 and w not in COMMON:   # a misheard long word: "fortify" -> spotify
-            if any(len(v) >= 5 and difflib.SequenceMatcher(None, w, v).ratio() >= 0.7
+            if any(len(v) >= 5 and difflib.SequenceMatcher(None, w, v).ratio() >= bar
                    for v in vocab):
                 return True
     return False
@@ -1712,7 +1742,113 @@ def trusted_request(text: str, tool: str, args: dict | None = None,
         return False
     if must_refuse(" ".join(heard).lower()):
         return False
+    if tool == "web_search" and not _search_asked(text, args or {}):
+        return False
     return plain_request(text, playback=starts_playback(tool, args or {}))
+
+
+def _search_asked(text: str, args: dict) -> bool:
+    """For trusting a web search: a clause that holds the search's words is itself a
+    request ("look up X"). A request elsewhere in the sentence doesn't vouch for a
+    question from a show ("Let's try another one. Could Sarah's plan B ...?", bench);
+    a real question then still passes has_evidence's question words."""
+    want = set(content_words(str(args.get("query") or "")))
+    if not want:
+        return True
+    holding = [c for c in _clauses(_clean(text)) if want & set(c)]
+    return not holding or any(_request_clause(c) for c in holding)
+
+
+# ---- a question from someone else's story (bench, 2026-12) -----------------------------
+# A show's (or a person's) question is about people in the story: "he / she / they", or
+# a past that didn't happen ("could Sarah's plan B really have been this painless?",
+# "would Mike have trusted him?"). Nothing in it asks Jarvis to do or tell something,
+# unless it is said to Jarvis ("can you tell her ...", "Jarvis, would they ...").
+_STORY_PEOPLE = {"he", "she", "him", "her", "his", "hers", "they", "them", "their",
+                 "theirs", "he's", "she's", "they're", "they've", "he'd", "she'd", "they'd",
+                 "he'll", "she'll", "they'll", "himself", "herself", "themselves"}
+_STORY_PAST = re.compile(
+    r"\b(?:(?:could|would|should|might|must|may)(?:n't)?(?:\s+[a-z']+){0,5}?\s+(?:have|of)|"
+    r"(?:could|would|should|might|must)(?:n't)?'ve)\s+(?:really\s+|ever\s+|even\s+|just\s+"
+    r"|actually\s+)?(?:been|[a-z]+ed|[a-z]+en|done|gone|had|made|said|known|thought|seen|"
+    r"got|told|felt|left|lost|meant|kept|brought|bought|won|run|come|become|let|put|hit|"
+    r"sent|spent|built|found|heard|held|paid|stood|taught|understood|caught|fought)\b")
+_TO_JARVIS = {"you", "your", "yours", "you're", "you've", "u", "ya", "jarvis"}
+_FIRST_PERSON = {"i", "i'm", "im", "i've", "i'd", "i'll", "me", "my", "mine", "we", "us", "our",
+                 "we're", "we've", "we'd"}
+# A request that names nothing ("let's try another one", "come on, let's do this"):
+# beside a story's question it is the same dialogue, not a request for Jarvis's ask.
+_BARE_REQUEST = {"let's", "lets", "another", "one", "ones", "this", "that", "it", "these",
+                 "those", "something", "anything", "again", "more", "other", "some", "on",
+                 "up", "do", "does", "doing", "done", "come", "here", "there", "a", "an",
+                 "the", "with", "to", "it's", "that's", "way", "thing", "things", "stuff",
+                 "be", "out", "over", "for", "all", "right", "too", "go", "going"}
+
+
+def _sentences(said: str) -> list[tuple[str, bool]]:
+    """(sentence, is a question) for each sentence of the words."""
+    out = []
+    for m in re.finditer(r"[^.!?।]+[.!?।]*", _clean(said)):
+        part = m.group(0).strip()
+        if not re.search(r"[a-z0-9]", part):
+            continue
+        asked = part.endswith("?") or any(
+            _QUESTION.search(" ".join(_strip_lead(c, _SOFT))) for c in _clauses(part))
+        out.append((part, asked))
+    return out
+
+
+def story_question(sentence: str) -> bool:
+    """A question about someone else's story (see above), not said to Jarvis."""
+    words = set(re.findall(r"[a-z0-9']+", _clean(sentence)))
+    if words & _TO_JARVIS:
+        return False
+    if words & _STORY_PEOPLE:
+        return True
+    # A past that didn't happen, about someone else ("should I have bought ..." is his
+    # own question, and may be for Jarvis).
+    return not words & _FIRST_PERSON and bool(_STORY_PAST.search(_clean(sentence)))
+
+
+def _names_request(said: str) -> bool:
+    """A request clause that names something to act on ("let's play some lofi"), not a
+    bare one ("let's try another one")."""
+    for c in _clauses(_clean(said)):
+        if not _request_clause(c):
+            continue
+        if [w for w in c if w not in _SOFT and w not in _MODAL and w not in _REQUEST_VERBS
+                and w not in _BARE_REQUEST and w not in _HINDI_TAIL]:
+            return True
+    return False
+
+
+def asks_nothing(text: str, others=()) -> bool:
+    """For Claude's ask / answer: the words hold a question, every question in them (any
+    hearing) is about someone else's story, and no request in them names something. A
+    request elsewhere in the sentence doesn't vouch for a show's question, as for a web
+    search (_search_asked): "Let's try another one. Could Sarah's plan B really have been
+    this painless?" (bench: "Which show or film do you want?") asks Jarvis nothing.
+    Real questions to Jarvis ("which monitor is Brave on?", "what time is it") are no
+    story's, so they stay."""
+    heard = [h for h in [text, *others] if h]
+    questions = [s for h in heard for s, asked in _sentences(h) if asked]
+    if not questions or not all(story_question(q) for q in questions):
+        return False
+    return not any(_names_request(h) for h in heard)
+
+
+_REPLY_VERBS = {"reply", "respond", "forward", "fwd"}
+
+
+def mail_reply(text: str) -> bool:
+    """A clause that starts by replying to / forwarding something ("reply to my last
+    email saying yes", "forward this mail to Rohan"); not those words inside a message
+    ("email Rohan that I'll reply later")."""
+    for c in _clauses(_clean(text)):
+        w = _strip_lead(c, _SOFT | _MODAL)
+        if w and w[0] in _REPLY_VERBS:
+            return True
+    return False
 
 
 def content_words(text: str) -> list[str]:
@@ -2794,6 +2930,13 @@ def sanity_check(text: str, tool: str, args: dict, context: str | None = None,
             # got a question): nothing to answer (a design rule).
             log.info("%r asks nothing; no %s", text, tool)
             return "ignore", {}
+        if not answering and asks_nothing(text, others):
+            # A show's question beside a request that names nothing (bench: "Let's try
+            # another one. Could Sarah's plan B really have been this painless?" got
+            # "Which show or film do you want?"): talk, whatever the wake (a design rule).
+            log.info("%r: only a story's question, nothing asked of Jarvis; no %s",
+                     text, tool)
+            return "ignore", {}
         return tool, args
     said = ". ".join([text] + others)
     if tool == "email_draft" and not answering and _OPEN_MAIL.search(
@@ -2804,6 +2947,13 @@ def sanity_check(text: str, tool: str, args: dict, context: str | None = None,
         log.info("%r opens his mailbox, not a draft", text)
         named = re.search(r"\b(gmail|outlook)\b", text.lower())
         return "open_app", {"name": named.group(1).capitalize() if named else "email"}
+    if tool == "email_draft" and not answering and mail_reply(text):
+        # "Reply to my last email saying yes" (bench: a draft "Re: Reply"): replying to or
+        # forwarding a mail stays hard tier (rule 6, 2026-11-18 11:21); only new emails
+        # are drafted.
+        from .agent import HARD_MSG
+        log.info("%r replies to / forwards a mail; refused", text)
+        return "answer", {"text": HARD_MSG}
     if not answering and not multi:
         question = vague_writing(text, tool, args)
         if question:
@@ -3444,6 +3594,224 @@ def _for_my_list(said: str, tool: str, args: dict, multi: bool) -> bool:
     return tool != "ignore" or asks_jarvis(said, playback=True)
 
 
+# ---- classes of mistakes from the Claude bench (2026-12) ----------------------------
+# Each is a kind of mistake, not one phrase (a design rule); tests/test_bench_misses.py.
+# Words after a misheard "play" that keep open_place: a folder, file, drive or an
+# episode file on the drives ("Plain Modern Family season 2 episode 5").
+_PLACE_WORDS = re.compile(r"\b(?:folders?|files?|drives?|downloads?|documents?|desktop|"
+                          r"pictures|photos|directory|disk|computer|pc|seasons?|episodes?|"
+                          r"ep|s\d+\s?e\d+|mkv|mp4|avi)\b")
+_VIDEO_NOUN = re.compile(r"\b(?:videos?|vids?|clips?|vlogs?|trailers?)\b")
+# The browser tool's ops (tools.SPECS); a tab job it has no op for is app_control brave.
+_BROWSER_TAB_ACTIONS = {"next": "next_tab", "next_tab": "next_tab", "previous": "previous_tab",
+                        "prev_tab": "previous_tab", "previous_tab": "previous_tab",
+                        "last_tab": "last_tab", "reopen": "reopen_closed_tab",
+                        "reopen_tab": "reopen_closed_tab", "reopen_closed": "reopen_closed_tab",
+                        "reopen_closed_tab": "reopen_closed_tab",
+                        "undo_close": "reopen_closed_tab", "zoom_in": "zoom_in",
+                        "zoom_out": "zoom_out"}
+# Hindi seeking: "aage badhao" / "thoda aage" = forward, "peeche karo" = back, not the
+# next / previous video (bench: "Aage badhao." -> app_control next).
+_HI_SEEK_DIR = re.compile(r"\b(aage|peeche|piche|pichhe)\b")
+_NEXT_THING = re.compile(r"\b(?:next|previous|prev|agla|agli|agle|pichla|pichli|gaana|gaane|"
+                         r"songs?|videos?|episodes?|tracks?|tabs?)\b")
+# Key names that may appear in a shortcut written out ("ctrl shift t"); any other two
+# words in app_control's keys are a description, not a shortcut.
+_KEY_WORDS = {"ctrl", "control", "shift", "alt", "win", "cmd", "space", "spacebar", "enter",
+              "return", "tab", "escape", "esc", "page", "pageup", "pagedown", "up", "down",
+              "left", "right", "home", "end", "arrow", "plus", "key", "and", "then", "times",
+              "twice", "comma", "period", "slash", "minus", "equals"}
+_PLAY_PAUSE_KEYS = {"k", "space", "spacebar", "play_pause", "playpause"}
+# Opening an AI chat, nothing to ask it ("pull up ChatGPT", "go to Claude").
+_AI_APP = {"chatgpt": "ChatGPT", "gpt": "ChatGPT", "claude": "Claude",
+           "perplexity": "Perplexity", "gemini": "Gemini"}
+_AI_WORDS = set(_AI_APP) | {"chat", "openai", "ai"}
+_OPEN_ONLY = {"open", "pull", "bring", "up", "go", "to", "launch", "start", "show", "me",
+              "take", "visit", "the", "my", "please", "can", "could", "you", "jarvis", "hey",
+              "kholo", "khol", "jao", "pe", "par", "on", "a", "new", "tab", "just", "app",
+              "website", "site", "page"}
+# A setting in an app said with "laga do" / "put on" (bench: "Netflix pe Hindi audio laga
+# do" -> a video search for "hindi"): the setting words, and what such a query holds.
+_SETTING_WORDS = re.compile(r"\b(?:audio|dub|dubbed|dubbing|language|subtitles?|captions?|"
+                            r"quality|resolution)\b")
+_SETTING_VALUES = {"hindi", "english", "tamil", "telugu", "malayalam", "kannada", "bengali",
+                   "marathi", "punjabi", "urdu", "spanish", "french", "german", "japanese",
+                   "korean", "italian", "audio", "dub", "dubbed", "dubbing", "language",
+                   "subtitle", "subtitles", "caption", "captions", "quality", "resolution",
+                   "hd", "1080p", "720p", "480p", "4k", "track"}
+_SETTING_APPS = ("netflix", "youtube", "spotify", "vlc", "prime", "hotstar")
+_NEXT_ONLY = re.compile(r"\b(?:next|agla|agli|agle)\b")
+_EPISODE_ISH = re.compile(r"\b(?:episodes?|ep|part|show|series|seasons?|movie|film|file|"
+                          r"videos?)\b")
+# Jarvis's own "Which one: A, or B, or C?" and an answer that picks by place only.
+_WHICH_OPTIONS = re.compile(r"^\s*which (?:one|of (?:these|them|those))\s*[:,]?\s*(?P<o>.+?)"
+                            r"\s*\??\s*$", re.I | re.S)
+_PLACE_ANSWER_FILLER = {"the", "one", "that", "this", "a", "video", "song", "please", "play",
+                        "it", "number", "yes", "yeah", "no", "haan", "wala", "vala", "waala",
+                        "wali", "option", "jarvis", "ok", "okay", "put", "on"}
+_LAST_WORDS = {"last", "aakhri", "akhri"}
+
+
+def nth_option(said: str, question: str) -> str:
+    """The option an answer picks by its place ("the second one") from Jarvis's own
+    "Which one: A, or B, or C?", or "" (the answer names more, or no such list)."""
+    m = _WHICH_OPTIONS.match(question or "")
+    if not m:
+        return ""
+    opts = [o.strip(" ,;?") for o in re.split(r",?\s+or\s+", m.group("o")) if o.strip(" ,;?")]
+    if len(opts) < 2:
+        return ""
+    words = re.findall(r"[a-z0-9']+", (said or "").lower())
+    if not words or any(w not in NTH and w not in _LAST_WORDS and w not in
+                        _PLACE_ANSWER_FILLER for w in words):
+        return ""
+    n = next((NTH[w] for w in words if w in NTH), None)
+    if n is None and any(w in _LAST_WORDS for w in words):
+        n = len(opts)
+    if n is None or not 1 <= n <= len(opts):
+        return ""
+    return opts[n - 1]
+
+
+def _app_can(app: str, action: str) -> bool:
+    """Does app_control have this action for this app (control.ACTIONS)?"""
+    try:
+        from .control import ACTIONS
+    except Exception:
+        return False
+    return action in ACTION_NAMES and action in ACTIONS.get(app, {})
+
+
+def _made_up_keys(keys: str) -> bool:
+    """app_control "other" keys that describe a job instead of naming a shortcut
+    ("show the episodes list"): two or more words that aren't key names."""
+    words = [w for w in re.findall(r"[a-z]+", (keys or "").lower())
+             if len(w) >= 2 and w not in _KEY_WORDS and not re.fullmatch(r"f\d{1,2}", w)]
+    return len(words) >= 2
+
+
+def _class_fixes(text: str, said: str, tool: str, args: dict, question: str,
+                 answering: bool, multi: bool, monitor: dict) -> tuple[str, dict] | None:
+    """Classes of mistakes the Claude bench showed (2026-12), or None. text / said: the
+    hearing the text rules read (said = lower case); question: Jarvis's own question
+    when answering."""
+    if answering:
+        # "The second one." to "Which one: A, or B, or C?": the second option, never
+        # another (bench: it played the third).
+        if tool in ("youtube_play", "video", "spotify_play", "ask", "pick_video"):
+            choice = nth_option(said, question)
+            if choice:
+                log.info("%s %r: option by place, %r", tool, args, choice)
+                return (tool if tool in ("youtube_play", "video", "spotify_play")
+                        else "video"), dict({"query": choice}, **monitor)
+        return None
+    if tool == "browser":
+        op = str(args.get("op") or "").strip().lower()
+        target = youtube_target(said)
+        if target and op in ("switch", "new_tab", "navigate") and \
+                not re.search(r"\btabs?\b", said):
+            # "Open Think School on YouTube": the channel, not a tab whose title fits
+            # (bench: browser switch to the "Think School video" tab).
+            log.info("browser %s for %r on YouTube: youtube_open", op, target)
+            return "youtube_open", dict({"query": target}, **monitor)
+        from .tools import SPEC_BY_NAME
+        ops = SPEC_BY_NAME["browser"]["parameters"]["op"]["enum"]
+        if op not in ops:
+            # An op the tool doesn't have (bench: op "next_tab") must never reach the
+            # action: Brave's own control when it has one, else the screen agent (tiers
+            # and "allowed, allowed" as for any screen task).
+            action = _BROWSER_TAB_ACTIONS.get(op, op)
+            if re.fullmatch(r"tab_[1-8]", action) or action in _BROWSER_TAB_ACTIONS.values():
+                if _app_can("brave", action):
+                    log.info("browser op %r isn't one; app_control brave %s", op, action)
+                    return "app_control", {"app": "brave", "action": action}
+            log.info("browser op %r isn't one; on screen", op)
+            return "screen_task", {"goal": text, "app": "brave"}
+    if tool == "open_place":
+        rest = _misheard_play_rest(text)
+        if rest and not _PLACE_WORDS.search(rest) and not _on_drives(rest):
+            # "Place Kesariya" / "Place admin video" = "play ...", not a place (bench:
+            # open_place). No folder, file or drive word, nothing of that name on the
+            # drives: a video when the words say video, else a song.
+            words = content_words(rest)
+            if words:
+                if _VIDEO_NOUN.search(rest):
+                    log.info("open_place for a misheard 'play %s': a video", rest)
+                    return "video", {"query": " ".join(words),
+                                     "vague": bool(_vague_video("play " + rest))}
+                log.info("open_place for a misheard 'play %s': a song", rest)
+                return "spotify_play", dict({"query": " ".join(words)}, **monitor)
+    if tool in ("spotify_play", "youtube_play", "video", "open_place"):
+        import difflib
+        words = content_words(str(args.get("query") or ""))
+        apps = {app for w in words for name, app in (("spotify", "spotify"),
+                                                     ("netflix", "netflix"),
+                                                     ("youtube", "youtube"))
+                if len(w) >= 5 and w not in COMMON and
+                difflib.SequenceMatcher(None, w, name).ratio() >= 0.7}
+        if words and len(apps) == 1 and all(
+                any(difflib.SequenceMatcher(None, w, n).ratio() >= 0.7
+                    for n in ("spotify", "netflix", "youtube")) for w in words):
+            # "Please fortify." = "play Spotify" (bench: spotify_play "Fortify"): the
+            # query is only an app's name misheard; carry on there.
+            app = next(iter(apps))
+            log.info("%s %r: the query is the app %s misheard; carrying on", tool, args, app)
+            return ("spotify_resume", {}) if app == "spotify" else \
+                ("media", {"action": "play", "app": app})
+    if tool == "media" and not multi and args.get("action") in ("play", "play_pause"):
+        m = re.search(r"\b(repeat|loop|shuffle)\b", said)
+        app = str(args.get("app") or "spotify").lower()
+        action = ("shuffle" if m.group(1) == "shuffle" else "repeat") if m else ""
+        if action and _app_can(app, action):
+            # "Repeat this song" (bench: media play): the control the words name.
+            log.info("media %r: the words name %s", args, action)
+            return "app_control", {"app": app, "action": action}
+    if tool == "app_control":
+        action = str(args.get("action") or "")
+        app = str(args.get("app") or "")
+        m = _HI_SEEK_DIR.search(said)
+        if action in ("next", "previous") and m and not _NEXT_THING.search(said):
+            seek = "forward" if m.group(1) == "aage" else "back"
+            log.info("app_control %s for %r: a seek %s", action, text, seek)
+            return "app_control", {"app": app, "action": seek}
+        if action == "other":
+            keys = str(args.get("keys") or "").strip().lower()
+            if keys in _PLAY_PAUSE_KEYS and app in ("youtube", "netflix", "spotify",
+                                                    "video player"):
+                # Play / pause is media's (bench: "pause the video ..." -> key k, which
+                # toggles and would play a paused video).
+                if re.search(r"\b(pause|stop|ruko|rok|roko)\b", said):
+                    return "media", {"action": "pause", "app": app}
+                if re.search(r"\b(play|resume|unpause|chala\w*)\b", said):
+                    return "media", {"action": "play", "app": app}
+            if _made_up_keys(keys):
+                # A job written as "keys" (bench: "show the episodes list"): no shortcut
+                # does it, so the screen agent (its tiers and checks apply).
+                log.info("app_control keys %r aren't a shortcut; on screen", keys)
+                return "screen_task", {"goal": text, "app": app}
+    if tool == "ai_ask":
+        prompt = str(args.get("prompt") or "")
+        left = [w for w in re.findall(r"[a-z0-9']+", prompt.lower())
+                if w not in _OPEN_ONLY and w not in _AI_WORDS]
+        name = str(args.get("app") or "").strip() or next(
+            (_AI_APP[w] for w in re.findall(r"[a-z0-9']+", said) if w in _AI_APP), "")
+        if not left and name:
+            # "Pull up ChatGPT" (bench: ai_ask with those words as the prompt): open it.
+            log.info("ai_ask %r asks nothing; open_app %s", prompt, name)
+            return "open_app", dict({"name": name}, **monitor)
+    if tool in ("video", "youtube_play") and _SETTING_WORDS.search(said):
+        words = content_words(str(args.get("query") or ""))
+        if words and all(w in _SETTING_VALUES for w in words):
+            app = next((a for a in _SETTING_APPS if re.search(rf"\b{a}\b", said)), "")
+            log.info("%s %r: a setting to change, on screen", tool, args)
+            return "screen_task", {"goal": text, "app": app}
+    if tool == "next_episode" and _NEXT_ONLY.search(said) and not _EPISODE_ISH.search(said):
+        # "Next one" (bench: next_episode, the drives' next file): what's playing, next.
+        log.info("next_episode for %r: media next", text)
+        return "media", {"action": "next"}
+    return None
+
+
 def _sanity(text: str, tool: str, args: dict, context: str | None = None,
             heard_all: str | None = None, answering: bool = False,
             multi: bool = False) -> tuple[str, dict]:
@@ -3478,6 +3846,11 @@ def _sanity(text: str, tool: str, args: dict, context: str | None = None,
         # tools opens "This PC" as Explorer's list of drives (tools.THIS_PC).
         log.info("%s %r: this PC is Explorer's drives", tool, args)
         return "open_app", dict({"name": "This PC"}, **monitor)
+    if answering:
+        # Before the picks below: "the second one" answers Jarvis's own options.
+        fixed = _class_fixes(text, said, tool, args, question, answering, multi, monitor)
+        if fixed is not None:
+            return fixed
     if _LAST_PICK.search(said) and _ON_PAGE.search(said) and _PLAY_WORDS.search(said) and \
             tool in ("youtube_play", "video", "media", "app_control", "pick_video"):
         # Jarvis's pick counts from the top; it can't find "the last one" yet.
@@ -3526,6 +3899,12 @@ def _sanity(text: str, tool: str, args: dict, context: str | None = None,
         action = f"tab_{pick['n']}" if pick["n"] <= 8 else "last_tab"
         log.info("app_control %r -> %s", args.get("action"), action)
         return "app_control", {"app": "brave", "action": action}
+    if not answering:
+        # After the picks above: "play the second video" stays Jarvis's pick, whatever
+        # keys or op the model made up for it.
+        fixed = _class_fixes(text, said, tool, args, question, answering, multi, monitor)
+        if fixed is not None:
+            return fixed
     target = youtube_target(said)
     if target and (tool in ("open_app", "ask", "answer") or
                    (tool in ("youtube_search", "web_search") and

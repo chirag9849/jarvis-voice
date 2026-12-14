@@ -125,13 +125,21 @@ def _power_cmd(what: str) -> bool:
         log.warning("telegram: shutdown.exe failed", exc_info=True)
         return False
 
+# Four or more digits, as heard in a voice note too ("4821", "4 8 2 1", "482-913").
+_DIGITS = r"\d(?:[ -]?\d){3,}"
+# "code 482913", "the code is 482913", "code: 4821" (second check of the join, 2026-12-04: a
+# voice note "type the code 482913" was shown back). Never an ordinary code with a number:
+# a zip / post / area / country / error / status / exit code.
+_CODE_DIGITS = (r"(?<!zip )(?<!post )(?<!postal )(?<!area )(?<!country )(?<!error )"
+                r"(?<!status )(?<!exit )(?<!promo )(?<!coupon )code(?:\s+is)?:?\s+" + _DIGITS)
 # Words that name a password or code (review 2026-11-22: "pw" too). Join check finding
 # N3: also "pass word", "passphrase", "pin 4821" and "the code is 482913" (four digits
 # or more: "pin 3 to the taskbar" and "error code: 404" name no secret).
 _NAMES_SECRET = re.compile(r"\b(?:pass\s?words?|pass\s?phrases?|pass\s?codes?|passwd|pwd|pw|"
                            r"otp|one[- ]time (?:password|code|pin)|2fa|verification code|"
                            r"security code|login code|sign[- ]?in code|(?:my|the|your|this) pin|"
-                           r"pin (?:is|code|number)|pin:?\s+\d{4,}|code(?: is:?|:)\s+\d{4,})\b", re.I)
+                           r"pin (?:is|code|number)|pin:?\s+" + _DIGITS + "|" + _CODE_DIGITS + r")\b",
+                           re.I)
 _EDGE = "\"'“”‘’()[]{}<>.,;:!?-"
 _EMAILISH = re.compile(r"^[^@\s]+@[^@\s]+\.[a-z]{2,}$|^(?:https?://|www\.)", re.I)
 
@@ -143,6 +151,21 @@ _RUN = threading.local()
 def names_secret(text: str) -> bool:
     """Do the words name a password or a sign-in code?"""
     return bool(_NAMES_SECRET.search(text or ""))
+
+
+_CODE_WORD = re.compile(r"\b(?:pin|code|otp|passcode|password)s?\b", re.I)
+_DIGIT_RUN = re.compile(r"(?<![\w-])" + _DIGITS + r"(?![\w-])")
+
+
+def heard_code(text: str) -> list[str]:
+    """The runs of four or more digits in words that also say pin / code / OTP anywhere
+    ("type 482913, that's the code"), else []. A voice note like that is never repeated
+    in the reply and its digits are held for its run (second check of the join,
+    2026-12-04): they may be a PIN or code, even when the box turns out ordinary."""
+    t = text or ""
+    if not _CODE_WORD.search(t):
+        return []
+    return [m.group(0) for m in _DIGIT_RUN.finditer(t)]
 
 
 # Letters-only passwords (design note, "Yes"): accepted only in this exact typed
@@ -212,6 +235,24 @@ def secret_tokens(text: str) -> list[str]:
 
 
 _NAME_SHAPE = re.compile(r"[^\W\d_]+(?:[-'’][^\W\d_]+)*")
+# Words that may stand between a name and the secret word ("my YouTube account password").
+_BETWEEN = re.compile(r"(?:(?:account|accounts|login|log-?in|sign-?in|app|wi-?fi|wifi|"
+                      r"router|network|email|mail|id)\s+){0,2}", re.I)
+
+
+def names_before_secret(text: str) -> set[str]:
+    """The words said right before the word that names the secret ("YouTube" in "type my
+    YouTube password SunShine", "my YouTube account password ...", "YouTube's password"),
+    as written (the password itself comes after that word). Second check of the join,
+    2026-12-04: "YouTube" was held until a restart, so "open YouTube" was refused."""
+    out: set[str] = set()
+    words = (text or "").split()
+    for i, raw in enumerate(words):
+        rest = " ".join(words[i + 1:])
+        rest = rest[_BETWEEN.match(rest).end():]
+        if _NAMES_SECRET.match(rest):
+            out.add(raw.strip(_EDGE))
+    return out
 
 
 def hold_tokens(text: str, toks: list[str]) -> None:
@@ -220,11 +261,14 @@ def hold_tokens(text: str, toks: list[str]) -> None:
     is among them ("Hunter2!"), the ones made only of letters and hyphens ("YouTube",
     "Wi-Fi", "iCloud") are names around the password, held for this run only, so a later
     "open YouTube" is neither refused nor shown as dots. With no such token every one is
-    held for good, as before (any of them may be the password)."""
+    held for good (any of them may be the password), except a name said right before the
+    word that names the secret ("my YouTube password SunShine": names_before_secret),
+    held for this run only (second check of the join, 2026-12-04)."""
     from . import redact
     names = [t for t in toks if _NAME_SHAPE.fullmatch(t.strip(_EDGE))]
     if len(names) == len(toks):
-        names = []
+        before = names_before_secret(text)
+        names = [t for t in names if t.strip(_EDGE) in before]
     redact.hold(text, *[t for t in toks if t not in names])
     if names:
         redact.hold(*names, run_only=True)
@@ -255,6 +299,10 @@ class AppHooks:
         app = self.app
         if getattr(app, "_stopping", False) or not text:
             return
+        # Masked now, while the caller's run still holds its words: the box may be free
+        # only after that run ended (second check of the join, 2026-12-04).
+        from .redact import mask
+        text = mask(text)
         warn = bool(error or color in ("orange", "warning", "red"))
         if self._in_remote():
             # From inside his Telegram command (it holds _busy): shown now, no wait
@@ -285,6 +333,8 @@ class AppHooks:
         app = self.app
         if getattr(app, "_stopping", False) or not text:
             return
+        from .redact import mask
+        text = mask(text)                # masked when queued, not when drawn
         warn = color in ("orange", "warning", "red")
         if self._in_remote():
             app._forward_away(text)
@@ -436,6 +486,12 @@ class AppHooks:
                 hold_tokens(text, toks)
             log.info("telegram: a voice note named a password or code: refused")
             return VOICE_PW
+        if heard and heard_code(text):
+            # Digits said with "pin" / "code" somewhere (not as "code 4821"): typed if the
+            # box is ordinary, but never shown back in this run's reply (second check of
+            # the join, 2026-12-04; jarvis.telegram_link never repeats such a note).
+            from . import redact
+            redact.hold(*heard_code(text), run_only=True)
         _RUN.heard = bool(heard)
         try:
             return self._remote_heard(text, heard)

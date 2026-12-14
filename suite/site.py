@@ -1,6 +1,6 @@
 """My agent website: the person's own copy of the agents site, on their own Cloudflare account.
 
-The agents ship their own tool for this, `agents/_shared/cloud/deploy_friend.py`, and the Suite hands over to it (as
+The agents ship their own tool for this, `agents/_shared/cloud/deploy_friend.py`, and Nova hands over to it (as
 add-agent hands over to suitekit), so the steps live in one place. That tool checks Node.js, installs wrangler, has the
 person sign in to Cloudflare in their own browser, writes wrangler.toml from wrangler.toml.example with their site
 name, builds the pages, deploys, sets PUSH_TOKEN, SITE_PASSWORD and NTFY_TOPIC on standard input, and writes
@@ -28,7 +28,7 @@ def _tool(layout: Layout) -> Path:
     cloud = layout.root.joinpath(*SITE_DIR)
     if not (cloud / TOOL).is_file():
         raise SiteError("The agents site is not part of this install (agents/_shared/cloud/deploy_friend.py is "
-                        "missing). Use a Suite download that includes the agents.")
+                        "missing). Use a Nova download that includes the agents.")
     return cloud
 
 

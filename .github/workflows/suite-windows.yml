@@ -47,10 +47,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "plan failed" }
 
       - name: Installer in trial mode
-        # The switches Install-Suite-Trial.cmd adds (-Trial -NoKeys -SkipSetup). The .cmd itself refuses an elevated
+        # The switches Install-Nova-Trial.cmd adds (-Trial -NoKeys -SkipSetup). The .cmd itself refuses an elevated
         # window, and a GitHub machine is always elevated, so the .ps1 is called the same way here.
         run: |
-          $launcher = Get-Content -Raw (Join-Path $env:PACK "suite\Install-Suite-Trial.cmd")
+          $launcher = Get-Content -Raw (Join-Path $env:PACK "suite\Install-Nova-Trial.cmd")
           if ($launcher -notmatch "-Trial -NoKeys -SkipSetup") { throw "the trial launcher lost its switches" }
           $py = (Get-Command python).Source
           & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $env:PACK "suite\Install-Suite.ps1") `
@@ -112,7 +112,7 @@ jobs:
           "installer exit code: $code (not 0 is right here)"
           # every check below must find something to check: the refusal itself, in words
           if ($code -eq 0) { throw "the installer did not refuse" }
-          if ($out -notmatch "this Suite did not make it") { throw "the refusal is not the one expected" }
+          if ($out -notmatch "Nova did not make it") { throw "the refusal is not the one expected" }
           if (Test-Path $other) { throw "files were copied before the refusal" }
           $t = Get-ScheduledTask -TaskName "Suite - jarvis"
           if ($t.Actions[0].Execute -ne "cmd.exe") { throw "the existing task was changed" }

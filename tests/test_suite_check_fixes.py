@@ -56,7 +56,7 @@ class OtherInstallTests(Base):
         code, out = self.cli("apply", "--select", "jarvis")
         self.assertEqual(code, 1)
         self.assertIn("already running on this PC from another install", out)
-        self.assertIn("Install-Suite-Trial.cmd", out)
+        self.assertIn("Install-Nova-Trial.cmd", out)
         self.assertEqual(self.world.tasks, {})
         self.nothing_changed()
 
@@ -71,7 +71,7 @@ class OtherInstallTests(Base):
         self.world.tasks["Jarvis at sign-in"] = "<his task/>"
         code, out = self.cli("apply", "--select", "jarvis")
         self.assertEqual(code, 1)
-        self.assertIn("'Jarvis at sign-in' exists and this Suite did not make it", out)
+        self.assertIn("'Jarvis at sign-in' exists and Nova did not make it", out)
         self.assertEqual(self.world.tasks, {"Jarvis at sign-in": "<his task/>"})
         self.nothing_changed()
 
@@ -313,7 +313,7 @@ class TextTests(unittest.TestCase):
     """The installer, the window and the workflow only run on Windows; these read their text."""
 
     def test_the_trial_launcher_can_only_run_a_trial(self):
-        text = (SUITE / "Install-Suite-Trial.cmd").read_text()
+        text = (SUITE / "Install-Nova-Trial.cmd").read_text()
         runs = [line for line in text.splitlines() if "powershell" in line.lower() and not line.startswith("rem")]
         self.assertEqual(len(runs), 1)
         self.assertIn('Install-Suite.ps1" -Trial -NoKeys -SkipSetup %*', runs[0])
@@ -322,7 +322,7 @@ class TextTests(unittest.TestCase):
         self.assertTrue(text.isascii())
         pack = REPO / "suite-pack" / "build_pack.py"          # private: not in the public copy
         if pack.exists():
-            self.assertIn('"Install-Suite-Trial.cmd"', pack.read_text())
+            self.assertIn('"Install-Nova-Trial.cmd"', pack.read_text())
 
     def test_the_installer_checks_before_it_copies_and_a_trial_uses_no_pin(self):
         text = (SUITE / "Install-Suite.ps1").read_text()
@@ -358,7 +358,7 @@ class TextTests(unittest.TestCase):
         for u in uses:
             self.assertRegex(u, r"@[0-9a-f]{40}$")
         last = text[text.rindex("- name:"):]
-        self.assertIn('-notmatch "this Suite did not make it"', last)
+        self.assertIn('-notmatch "Nova did not make it"', last)
         self.assertIn("if (Test-Path $other)", last)
         self.assertIn("switched off in a trial", text)
 

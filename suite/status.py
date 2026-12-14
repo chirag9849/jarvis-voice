@@ -11,7 +11,7 @@ from .plan import apply_plan, build_plan, resolve_argv, setup_id, venv_looks_mad
 from .world import NetworkError
 
 
-TRIAL_NOTE = ("This is a trial install: it does not start or stop apps. Install the Suite normally (not as a trial) "
+TRIAL_NOTE = ("This is a trial install: it does not start or stop apps. Install Nova normally (not as a trial) "
               "to use them.")
 
 
@@ -42,7 +42,9 @@ def _wait(ctx: Ctx, part, want: bool, seconds: float) -> bool:
 
 
 def missing_keys(ctx: Ctx, part) -> list:
-    return [k["env"] for k in part.keys if k["need"] == "required" and not ctx.world.get_user_env(k["env"])]
+    """The required keys and details (suite.json "inputs") this part has no value for."""
+    return [k["env"] for k in list(part.keys) + list(part.inputs)
+            if k["need"] == "required" and not ctx.world.get_user_env(k["env"])]
 
 
 def start_part(ctx: Ctx, part, wait_s: float = 8) -> tuple[bool, str]:
@@ -58,7 +60,9 @@ def start_part(ctx: Ctx, part, wait_s: float = 8) -> tuple[bool, str]:
         return True, f"{part.title} is already running."
     need = missing_keys(ctx, part)
     if need:
-        return False, f"{part.title} needs {', '.join(need)} first. Use Fix in the setup list."
+        names = {k["env"]: k.get("name") or k.get("label") or k["env"] for k in list(part.keys) + list(part.inputs)}
+        return False, (f"{part.title} needs {', '.join(names[e] for e in need)} first. Use Change keys, or Fix in "
+                       "the setup list.")
     argv = resolve_argv(part, part.start, ctx.layout, ctx.platform)
     exe = Path(argv[0])
     if exe.is_absolute() and str(ctx.layout.venvs) in str(exe) and not exe.exists():
@@ -205,6 +209,13 @@ def checks(ctx: Ctx, quick: bool = False) -> list:
                 rows.append(_row(f"key:{k['env']}", p.id, label, "NOT YET", k["why"], fix=True))
             else:
                 rows.append(_row(f"key:{k['env']}", p.id, label, "OPTIONAL", k["why"], fix=True))
+        for i in p.inputs:
+            label = f"{p.title}: {i['label']}"
+            if ctx.world.get_user_env(i["env"]):
+                rows.append(_row(f"input:{i['env']}", p.id, label, "OK", "Saved"))
+            else:
+                rows.append(_row(f"input:{i['env']}", p.id, label, "NOT YET" if i["need"] == "required" else
+                                 "OPTIONAL", i["why"], fix=True))
         if p.at_sign_in and ctx.platform == "windows":
             name = entry.get("task_name") or tasks.task_name(p.id, p.task_name, ctx.trial)
             ok = bool(entry.get("task")) and (quick or ctx.world.task_exists(name))
@@ -270,6 +281,23 @@ def fix(ctx: Ctx, check_id: str, ask, ask_secret, say=print) -> bool:
             return False
         say(f"{rest} is saved.")
         return True
+    if kind == "input":
+        from . import manage
+        row = next((i for p in ctx.parts for i in p.inputs if i["env"] == rest), None)
+        if row is None:
+            say(f"Nothing to fix for {check_id}.")
+            return False
+        hint = f" (one of: {', '.join(row['choices'])})" if row["kind"] == "choice" else ""
+        got = manage.save_entries(ctx, {"inputs": {rest: ask(f"{row['label']}{hint}. Type it, then press Enter:")
+                                                   or ""}})
+        for words in got["problems"].values():
+            say(words)
+        if got["ok"] and got["saved"]:
+            say(f"{row['label']} is saved.")
+            return True
+        if got["ok"]:
+            say("Nothing was typed.")
+        return False
     sel = [p.id for p in ctx.selected()]
     plan = build_plan(ctx.parts, ctx.layout, ctx.platform, sel, friend=ctx.mode == "friend",
                       user=ctx.world.account(), python_exe=ctx.world.python_exe(), trial=ctx.trial)
@@ -367,7 +395,7 @@ def remove(ctx: Ctx, say=print) -> int:
         say("The trial's tasks and shortcuts are removed. No app was started and no key was saved by it.")
         say(f"To finish, delete the folder {ctx.layout.root}.")
         return 0
-    say("The Suite's sign-in tasks are removed" + (", and its apps are stopped." if not still else
+    say("Nova's sign-in tasks are removed" + (", and its apps are stopped." if not still else
         ". These apps did not stop: " + ", ".join(still) + ". Close them, or sign out of Windows."))
     say(f"To finish, delete the folder {ctx.layout.root}. That also deletes the apps' own data, such as Jarvis's "
         "memory and logs.")
@@ -384,7 +412,7 @@ def _check_name(ctx: Ctx) -> str:
     return name if isinstance(name, str) and name else tasks.check_task(ctx.trial)
 
 
-SHORTCUT_NAMES = ("suite.lnk", "suite trial.lnk")       # the names Install-Suite.ps1 gives them
+SHORTCUT_NAMES = ("nova.lnk", "nova trial.lnk", "suite.lnk", "suite trial.lnk")   # the names the installer gives them (the Suite ones: before 2026-12-13)
 SHORTCUT_FOLDERS = ("desktop", "programs")
 
 
@@ -401,13 +429,19 @@ def _shortcut_why(path: str) -> str | None:
         return "Give the shortcut's full path."
     win = PureWindowsPath(path) if "\\" in path else target
     if win.name.lower() not in SHORTCUT_NAMES or win.parent.name.lower() not in SHORTCUT_FOLDERS:
-        return "Only the Suite's own shortcut on the Desktop or in the Start Menu can be recorded."
+        return "Only Nova's own shortcut on the Desktop or in the Start Menu can be recorded."
     return None
+
+
+def forget_shortcut(ctx: Ctx, path: str) -> None:
+    """Take a shortcut off the recorded list (it was deleted)."""
+    target = str(Path(path))
+    ctx.state.set_flag("shortcuts", [p for p in shortcuts(ctx) if p != target])
 
 
 def note_shortcut(ctx: Ctx, path: str) -> str | None:
     """Record a shortcut the installer made, so remove deletes it (and nothing else). None when recorded, else why
-    not. Only a .lnk file given by its full path is taken, and only the Suite's own shortcut names in a Desktop or
+    not. Only a .lnk file given by its full path is taken, and only Nova's own shortcut names in a Desktop or
     Start Menu Programs folder (check 2026-12-04: remove deletes what is recorded here)."""
     why = _shortcut_why(path)
     if why:

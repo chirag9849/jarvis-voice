@@ -49,7 +49,12 @@ class HttpReply:
 
 
 class NetworkError(OSError):
-    """No answer at all (no internet, a timeout, a refused connection)."""
+    """No answer at all (no internet, a timeout, a refused connection). cert_failed: the server's certificate
+    could not be checked (on a fresh Windows, a root certificate not fetched yet)."""
+
+    def __init__(self, *args, cert_failed: bool = False):
+        super().__init__(*args)
+        self.cert_failed = cert_failed
 
 
 class World:
@@ -83,8 +88,58 @@ class World:
         raise NotImplementedError
     def http(self, method: str, url: str, body=None, headers=None, timeout=30, max_bytes=4 << 20) -> HttpReply:
         raise NotImplementedError
+    # ---- added 2026-12-10 for the friend-first window (remove, shortcuts, the Windows Settings entry)
+    def delete_user_env(self, name: str) -> bool:
+        """Delete one user environment variable (a key this Suite saved). True when it is gone."""
+        raise NotImplementedError
+    def delete_tree(self, path: str) -> bool:
+        """Delete a folder and everything in it (a part's venv or folder inside the install). True when it is gone."""
+        raise NotImplementedError
+    def make_shortcut(self, path: str, target: str, arguments: str, workdir: str, icon: str,
+                      description: str) -> bool:
+        """Make (or replace) one .lnk file. True when it was saved."""
+        raise NotImplementedError
+    def uninstall_entry_set(self, name: str, values: dict) -> bool:
+        """Write the Windows Settings > Apps entry for this user (HKCU ... Uninstall\\<name>), no administrator."""
+        raise NotImplementedError
+    def uninstall_entry_get(self, name: str):
+        """The entry's values as a dict, or None when there is none."""
+        raise NotImplementedError
+    def uninstall_entry_remove(self, name: str) -> bool:
+        raise NotImplementedError
+    def delete_folder_later(self, folder: str) -> bool:
+        """Start a short-lived helper that deletes this folder a few seconds after this process ends (the Suite's own
+        files are in it). True when the helper started."""
+        raise NotImplementedError
+
+    def gpu_names(self) -> list:
+        """The names of the graphics cards (Windows: Win32_VideoController; nvidia-smi as the second try). [] when
+        none can be read."""
+        raise NotImplementedError
+
+    def vc_runtime_ok(self) -> bool:
+        """The Microsoft Visual C++ runtime that native Python packages (onnxruntime) need is there. True where it
+        does not apply."""
+        return True
+
+    def install_vc_runtime(self) -> tuple:
+        """Download Microsoft's x64 redistributable, check Microsoft signed it, run it quietly. (ok, what it said)."""
+        return False, "This PC cannot install the Microsoft Visual C++ runtime from here."
+
+    def open_page(self, url: str) -> bool:
+        """Open a local page (http://127.0.0.1:...) in the default browser."""
+        raise NotImplementedError
     def now(self) -> float: raise NotImplementedError
     def sleep(self, seconds: float) -> None: raise NotImplementedError
+
+
+def has_nvidia(world) -> bool:
+    """True when this PC has an NVIDIA graphics card (the "nvidia" show_if of a part's option). An unreadable list
+    counts as no card: the option stays hidden rather than offered to a PC that cannot run it."""
+    try:
+        return any("nvidia" in str(n).lower() for n in world.gpu_names())
+    except (NotImplementedError, OSError, ValueError):
+        return False
 
 
 def platform_name() -> str:
@@ -190,6 +245,20 @@ class RealWorld(World):
             return Ran(124, "timed out")
         return Ran(done.returncode, (done.stdout or "") + (done.stderr or ""))
 
+    def gpu_names(self):
+        names: list = []
+        if sys.platform.startswith("win"):
+            ran = self.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                            "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+                            "Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }"], timeout=30)
+            if ran.code == 0:
+                names = [ln.strip() for ln in ran.out.splitlines() if ln.strip()]
+        if not any("nvidia" in n.lower() for n in names) and shutil.which("nvidia-smi"):
+            ran = self.run(["nvidia-smi", "-L"], timeout=20)
+            if ran.code == 0:
+                names += [ln.strip() for ln in ran.out.splitlines() if ln.strip().startswith("GPU")]
+        return names
+
     def run_live(self, argv, cwd=None):
         """Run in this console, so the person sees and answers what the tool prints (a browser sign-in)."""
         try:
@@ -282,6 +351,128 @@ class RealWorld(World):
             return False
         return True
 
+    def delete_user_env(self, name):
+        if not self.sid:
+            os.environ.pop(name, None)
+        if self.platform() != "windows":
+            return False
+        import ctypes
+        import winreg
+        try:
+            with self._env_key(winreg.KEY_SET_VALUE) as key:
+                winreg.DeleteValue(key, name)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        result = ctypes.c_ulong()
+        ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x001A, 0, "Environment", 0x0002, 2000, ctypes.byref(result))
+        return True
+
+    def delete_tree(self, path):
+        import stat
+
+        def again(func, target, _info):
+            try:
+                os.chmod(target, stat.S_IWRITE)      # a read-only file (git objects, some packages) is made writable
+                func(target)
+            except OSError:
+                pass
+        if not os.path.exists(path):
+            return True
+        shutil.rmtree(path, onerror=again)
+        return not os.path.exists(path)
+
+    def make_shortcut(self, path, target, arguments, workdir, icon, description):
+        if self.platform() != "windows":
+            return False
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        # the values travel in environment variables, never inside the command text, so no path can break the quoting
+        env = dict(os.environ, SUITE_LNK=path, SUITE_TARGET=target, SUITE_ARGS=arguments or "", SUITE_DIR=workdir or "",
+                   SUITE_ICON=icon or "", SUITE_DESC=description or "")
+        script = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:SUITE_LNK); "
+                  "$s.TargetPath = $env:SUITE_TARGET; $s.Arguments = $env:SUITE_ARGS; "
+                  "$s.WorkingDirectory = $env:SUITE_DIR; $s.Description = $env:SUITE_DESC; "
+                  "if ($env:SUITE_ICON) { $s.IconLocation = $env:SUITE_ICON + ',0' }; $s.Save(); 'ok'")
+        try:
+            done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], env=env,
+                                  capture_output=True, text=True, timeout=60, check=False,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return done.returncode == 0 and (done.stdout or "").strip().endswith("ok")
+
+    UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
+
+    def _uninstall_key(self, name, access, create=False):
+        import winreg
+        sub = self.UNINSTALL_KEY + "\\" + name
+        root = winreg.HKEY_USERS if self.sid else winreg.HKEY_CURRENT_USER
+        if self.sid:
+            sub = self.sid + "\\" + sub
+        return (winreg.CreateKeyEx if create else winreg.OpenKey)(root, sub, 0, access)
+
+    def uninstall_entry_set(self, name, values):
+        if self.platform() != "windows":
+            return False
+        import winreg
+        try:
+            with self._uninstall_key(name, winreg.KEY_SET_VALUE, create=True) as key:
+                for k, v in values.items():
+                    if isinstance(v, bool) or isinstance(v, int):
+                        winreg.SetValueEx(key, k, 0, winreg.REG_DWORD, int(v))
+                    else:
+                        winreg.SetValueEx(key, k, 0, winreg.REG_SZ, str(v))
+        except OSError:
+            return False
+        return True
+
+    def uninstall_entry_get(self, name):
+        if self.platform() != "windows":
+            return None
+        import winreg
+        try:
+            with self._uninstall_key(name, winreg.KEY_READ) as key:
+                out, i = {}, 0
+                while True:
+                    try:
+                        k, v, _ = winreg.EnumValue(key, i)
+                    except OSError:
+                        return out
+                    out[k] = v
+                    i += 1
+        except OSError:
+            return None
+
+    def uninstall_entry_remove(self, name):
+        if self.platform() != "windows":
+            return False
+        import winreg
+        root = winreg.HKEY_USERS if self.sid else winreg.HKEY_CURRENT_USER
+        sub = (self.sid + "\\" if self.sid else "") + self.UNINSTALL_KEY + "\\" + name
+        try:
+            winreg.DeleteKey(root, sub)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        return True
+
+    def open_page(self, url):
+        import webbrowser
+        try:
+            return bool(webbrowser.open(url))
+        except Exception:                 # noqa: BLE001 - no browser is a plain "no"
+            return False
+
+    def delete_folder_later(self, folder):
+        if self.platform() != "windows" or not safe_cleanup_folder(folder):
+            return False
+        # cmd waits about four seconds (ping), then deletes the folder; the window and this Python are gone by then
+        line = f'ping -n 5 127.0.0.1 >nul & rmdir /s /q "{folder}"'
+        self.spawn(["cmd.exe", "/d", "/c", line], cwd=os.environ.get("TEMP") or None)
+        return True
+
     # ---- Task Scheduler
     def task_register(self, name, xml):
         if self.platform() != "windows":
@@ -327,6 +518,17 @@ class RealWorld(World):
 
     # ---- the network
     def http(self, method, url, body=None, headers=None, timeout=30, max_bytes=4 << 20):
+        try:
+            return self._http_once(method, url, body, headers, timeout, max_bytes)
+        except NetworkError as err:
+            # A fresh Windows holds only a few root certificates and fetches the rest when Windows' own web code
+            # first needs one. Python checks against what is already there, so the first HTTPS call can fail
+            # (Sandbox test, 2026-12-10). One Windows web request makes it fetch the root; then try once more.
+            if not (err.cert_failed and self.platform() == "windows" and self._fetch_root(url)):
+                raise
+            return self._http_once(method, url, body, headers, timeout, max_bytes)
+
+    def _http_once(self, method, url, body, headers, timeout, max_bytes):
         request = urllib.request.Request(url, data=body, method=method, headers=dict(headers or {}))
         try:
             with urllib.request.urlopen(request, timeout=timeout) as reply:
@@ -337,13 +539,131 @@ class RealWorld(World):
             finally:
                 err.close()
         except (OSError, ValueError) as err:       # URLError is an OSError; a bad address is a ValueError
-            raise NetworkError(str(err)) from None
+            raise NetworkError(str(err), cert_failed=cert_failed(err)) from None
+
+    def _fetch_root(self, url) -> bool:
+        """Ask Windows to reach the site once (its own web code fetches a missing root certificate). Only the
+        site's https address is passed, as one quoted argument. True when that request went through."""
+        origin = https_origin(url)
+        if origin is None:
+            return False
+        quoted = "'" + origin.replace("'", "''") + "'"
+        ran = self.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                        "$ProgressPreference = 'SilentlyContinue'; "
+                        f"try {{ $null = Invoke-WebRequest -UseBasicParsing -Method Head -TimeoutSec 20 -Uri {quoted}; 'ok' }} "
+                        "catch { if ($_.Exception.Response) { 'ok' } else { 'no' } }"],
+                       timeout=40)
+        return ran.code == 0 and (ran.out or "").strip() == "ok"
+
+    # ---- the Microsoft Visual C++ runtime (Sandbox pass 2, 2026-12-10)
+    def vc_runtime_ok(self):
+        if self.platform() != "windows":
+            return True
+        system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+        return all((system / name).is_file() for name in VC_RUNTIME_FILES)
+
+    def install_vc_runtime(self):
+        folder = Path(tempfile.mkdtemp(prefix="suite-vc-"))
+        exe = folder / "vc_redist.x64.exe"
+        try:
+            try:
+                self._download(VC_RUNTIME_URL, exe, 80 << 20)
+            except NetworkError as err:
+                if not (err.cert_failed and self._fetch_root(VC_RUNTIME_URL)):
+                    return False, f"The download did not work: {err}"
+                self._download(VC_RUNTIME_URL, exe, 80 << 20)
+            quoted = "'" + str(exe).replace("'", "''") + "'"
+            sig = self.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                            f"$s = Get-AuthenticodeSignature -LiteralPath {quoted}; "
+                            "if ($s.Status -eq 'Valid' -and $s.SignerCertificate.Subject -match 'O=Microsoft Corporation') "
+                            "{ 'ok' } else { 'no' }"], timeout=60)
+            if sig.code != 0 or (sig.out or "").strip() != "ok":
+                return False, "The downloaded file is not signed by Microsoft, so it was not run."
+            try:
+                code = self.run([str(exe), "/install", "/quiet", "/norestart"], timeout=900).code
+            except OSError:
+                code = 740
+            if code == 740:
+                # not elevated: the installer needs administrator rights, so Windows asks the person
+                ran = self.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                                f"try {{ $p = Start-Process -FilePath {quoted} -ArgumentList '/install','/quiet','/norestart' "
+                                "-Verb RunAs -Wait -PassThru; exit $p.ExitCode } catch { exit 1602 }"], timeout=900)
+                code = ran.code
+            if vc_exit_ok(code):
+                return True, ""
+            if code == 1602:
+                return False, "Windows did not get permission to install it."
+            return False, f"The Microsoft installer stopped with code {code}."
+        except NetworkError as err:
+            return False, f"The download did not work: {err}"
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def _download(self, url, path, max_bytes):
+        """Save one file (redirects followed) to path, at most max_bytes."""
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url), timeout=60) as reply, open(path, "wb") as out:
+                got = 0
+                while True:
+                    chunk = reply.read(1 << 20)
+                    if not chunk:
+                        break
+                    got += len(chunk)
+                    if got > max_bytes:
+                        raise NetworkError("the file is larger than expected")
+                    out.write(chunk)
+        except NetworkError:
+            raise
+        except (OSError, ValueError) as err:
+            raise NetworkError(str(err), cert_failed=cert_failed(err)) from None
 
     def now(self):
         return time.time()
 
     def sleep(self, seconds):
         time.sleep(seconds)
+
+
+VC_RUNTIME_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
+VC_RUNTIME_FILES = ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")
+
+
+def vc_exit_ok(code: int) -> bool:
+    """0 done, 3010 done and a restart is due, 1638 a newer copy is already there."""
+    return code in (0, 3010, 1638)
+
+
+def cert_failed(err) -> bool:
+    """True when an HTTPS call failed because the server's certificate could not be checked."""
+    import ssl
+    reason = getattr(err, "reason", err)
+    return isinstance(reason, ssl.SSLCertVerificationError) or "CERTIFICATE_VERIFY_FAILED" in str(err)
+
+
+def https_origin(url) -> str | None:
+    """https://host[:port]/ of a URL, or None for anything else (only a plain https address is ever passed on)."""
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(str(url))
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return None
+    if parts.scheme != "https" or not host or not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", host):
+        return None
+    return f"https://{host}:{port}/" if port else f"https://{host}/"
+
+
+def safe_cleanup_folder(folder) -> bool:
+    """A folder the later delete may take: a full path, at least two folders below a drive, and no character that cmd
+    reads as a command (the path goes into one cmd line)."""
+    import ntpath
+    text = str(folder or "")
+    if not text or re.search(r'["%&|<>^!\x00-\x1f]', text):
+        return False
+    drive, rest = ntpath.splitdrive(ntpath.normpath(text))
+    if not drive or len([p for p in rest.split("\\") if p]) < 2:
+        return False
+    return True
 
 
 def pc_hash(world: World, prefix: str = "suite-setup:") -> str:

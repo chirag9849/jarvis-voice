@@ -328,7 +328,9 @@ class ListenerDuckTest(unittest.TestCase):
         lis._ring = deque(maxlen=30)
         lis._stock_recent = deque(maxlen=6)
         lis.wake = mock.Mock()
-        lis.wake.predict.return_value = {"hey_jarvis": 0.6}
+        # Strong over the video's sound (2026-12-13: under listener.PLAY_SURE_STOCK_ALONE
+        # with no trained model, a wake over media is checked first).
+        lis.wake.predict.return_value = {"hey_jarvis": 0.9}
         lis.wake_name = "hey_jarvis"
         lis.threshold = 0.3
         lis.personal = None

@@ -25,9 +25,35 @@ def load(name):
 
 class ScriptsAreAscii(unittest.TestCase):
     def test_windows_scripts_are_ascii(self):
-        for name in ("Install-Suite.cmd", "Install-Suite-Trial.cmd", "Install-Suite.ps1", "SuiteApp.ps1"):
+        for name in ("Install-Nova.cmd", "Install-Nova-Trial.cmd", "Install-Suite.cmd", "Install-Suite-Trial.cmd", "Install-Suite.ps1", "SuiteApp.ps1"):
             data = (ROOT / "suite" / name).read_bytes()
             self.assertTrue(all(b < 128 for b in data), name)
+
+    def test_the_start_files_are_named_nova_and_the_old_names_only_forward(self):
+        for new, old in (("Install-Nova.cmd", "Install-Suite.cmd"), ("Install-Nova-Trial.cmd", "Install-Suite-Trial.cmd")):
+            text = (ROOT / "suite" / new).read_text(encoding="ascii")
+            self.assertIn("Install-Suite.ps1", text)                 # the one installer script keeps its internal name
+            forward = (ROOT / "suite" / old).read_text(encoding="ascii")
+            self.assertIn(f'call "%~dp0{new}" %*', forward)
+            self.assertLessEqual(len(forward.splitlines()), 5)
+            self.assertNotIn("powershell", forward)
+            raw = (ROOT / "suite" / old).read_bytes()
+            self.assertEqual(raw.count(b"\n"), raw.count(b"\r\n"))     # Windows line ends
+
+    def test_the_window_and_installer_say_nova_to_a_person(self):
+        app = (ROOT / "suite" / "SuiteApp.ps1").read_text(encoding="ascii")
+        self.assertIn('Title="Nova"', app)
+        self.assertIn('Text="Nova" FontSize', app)
+        self.assertNotIn('Title="Suite"', app)
+
+    def test_the_download_page_names_the_nova_file(self):
+        page = ROOT / "suite-pack" / "invite" / "site.js"             # private: not in the public copy
+        if not page.exists():
+            self.skipTest("site.js is private")
+        text = page.read_text(encoding="utf-8")
+        self.assertIn("<b>Run Install-Nova.cmd</b>", text)
+        self.assertNotIn("Install-Suite.cmd", text)
+        self.assertNotIn("<b>Open Suite</b>", text)
 
     def test_no_em_dashes_in_suite_text(self):
         for f in (ROOT / "suite").rglob("*"):
@@ -43,7 +69,8 @@ def fake_jarvis(base: Path, with_suite=True) -> Path:
     if with_suite:
         suite = j / "suite"
         suite.mkdir()
-        for name in ("__init__.py", "__main__.py", "cli.py", "Install-Suite.cmd", "Install-Suite-Trial.cmd",
+        for name in ("__init__.py", "__main__.py", "cli.py", "Install-Nova.cmd", "Install-Nova-Trial.cmd",
+                     "Install-Suite.cmd", "Install-Suite-Trial.cmd",
                      "Install-Suite.ps1", "SuiteApp.ps1"):
             (suite / name).write_text("# " + name + "\n", encoding="ascii")
     return j

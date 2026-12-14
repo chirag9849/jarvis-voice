@@ -182,7 +182,7 @@ class Access:
             return None
         return body
 
-    # ---- is the Suite allowed to run?
+    # ---- is Nova allowed to run?
     def _evaluate(self, record: dict, pc: str, now: float) -> str:
         token = self.token_body(record, pc)
         if token is None:
@@ -240,16 +240,16 @@ class Access:
 
     def message_for(self, state: str) -> str:
         if state == "cancelled":
-            return ("Access for this PC has been cancelled, so the Suite is switched off. Nothing of yours was "
-                    "deleted. If you are given a new PIN, open the Suite and activate it again.")
+            return ("Access for this PC has been cancelled, so Nova is switched off. Nothing of yours was "
+                    "deleted. If you are given a new PIN, open Nova and activate it again.")
         if state == "lapsed":
-            return (f"The Suite could not confirm your access for {LEASE_DAYS} days, so it is switched off for now. "
+            return (f"Nova could not confirm your access for {LEASE_DAYS} days, so it is switched off for now. "
                     "Connect to the internet: it checks again by itself. If this stays, check this PC's date and "
                     "time.")
         if state == "busy":
-            return ("The Suite could not read its activation file just now (another program holds it). Nothing was "
+            return ("Nova could not read its activation file just now (another program holds it). Nothing was "
                     "switched off. Try again in a moment.")
-        return "The Suite is not activated on this PC. Open the Suite and type your PIN (8 characters, like ABCD-2345)."
+        return "Nova is not activated on this PC. Open Nova and type your PIN (8 characters, like ABCD-2345)."
 
     def block_message(self) -> str | None:
         """None when the parts may run, otherwise why not."""
@@ -266,7 +266,7 @@ class Access:
         """Send the PIN once, check the signed answer and save it in place of any older record (a cancelled one
         included). Nothing is written unless the answer checks out."""
         if self.policy is None:
-            raise ActivationError("This copy of the Suite needs no activation.")
+            raise ActivationError("This copy of Nova needs no activation.")
         typed = pin
         pin = normalize_pin(typed)
         if pin is None:
@@ -274,7 +274,7 @@ class Access:
         try:
             pc = self._pc()
         except (OSError, ImportError):
-            raise ActivationError("This PC gave no ID, so the Suite cannot be activated.") from None
+            raise ActivationError("This PC gave no ID, so Nova cannot be activated.") from None
         try:
             body = {"pin": pin, "pc": pc}
             platform = self.world.platform()
@@ -380,17 +380,19 @@ class Access:
 
 
 NOTICE = (
-    "Once activated, the Suite checks with the invite server about once an hour.",
+    "Once activated, Nova checks with the invite server about once an hour.",
     "It sends only your invite id, a scrambled ID of this PC and a random number.",
     "The person who invited you can switch your access off.",
-    f"If the Suite cannot check for {LEASE_DAYS} days (for example with no internet), it switches off until it can.",
+    f"If Nova cannot check for {LEASE_DAYS} days (for example with no internet), it switches off until it can.",
+    "With the check it sends daily use counts for the apps you installed: numbers only, such as commands per day.",
+    "Never what you said or typed, no titles, no file names. See or stop them: python -m suite usage (or usage off).",
 )
 
 
 def interactive_activate(access: Access, ask, say) -> int:
     """The PIN dialogue for a console. ask(prompt) returns the typed line or None. 0 when the PC is activated."""
     if access.policy is None:
-        say("This copy of the Suite needs no activation.")
+        say("This copy of Nova needs no activation.")
         return 0
     for line in NOTICE:
         say(line)
@@ -402,13 +404,13 @@ def interactive_activate(access: Access, ask, say) -> int:
         say(access.message_for(state))
         return 1
     if state == "ok":
-        say("The Suite is already activated on this PC. No PIN needed.")
+        say("Nova is already activated on this PC. No PIN needed.")
         return 0
     if state == "cancelled":
         say("Access for this PC was cancelled. If you were given a new PIN, type it now.")
     elif state == "lapsed":
-        say("The Suite could not confirm your access. Check your internet connection and this PC's date and time.")
-    say("Use your PIN, 8 characters like ABCD-2345 (a new install: the same PIN you downloaded the Suite with).")
+        say("Nova could not confirm your access. Check your internet connection and this PC's date and time.")
+    say("Use your PIN, 8 characters like ABCD-2345 (a new install: the same PIN you downloaded Nova with).")
     for left in range(TRIES - 1, -1, -1):
         pin = ask("Type your PIN (small letters and the hyphen are fine), then press Enter:")
         if pin is None:
@@ -421,8 +423,8 @@ def interactive_activate(access: Access, ask, say) -> int:
             if not err.retry or not left:
                 return 1
             continue
-        say("The Suite is now activated on this PC.")
+        say("Nova is now activated on this PC.")
         if access.status() != "ok":
-            say("But this PC's date and time look wrong. Set them right and the Suite will confirm itself.")
+            say("But this PC's date and time look wrong. Set them right and Nova will confirm itself.")
         return 0
     return 1

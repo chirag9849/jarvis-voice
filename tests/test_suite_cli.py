@@ -106,7 +106,7 @@ class OpenModeTests(unittest.TestCase):
         self.serve({"repo-abc/suite.json": (part.folder / "suite.json").read_text(), "repo-abc/lib/x.py": "new"})
         code, out = run_cli(["update"], self.world, self.root)
         self.assertEqual(code, 1)
-        self.assertIn("Stop Jarvis in the Suite window and press Update again", out)
+        self.assertIn("Stop Jarvis in the Nova window and press Update again", out)
 
     def test_a_source_may_be_the_repository_address(self):
         write_part(self.root, "jarvis", source={"github": "https://github.com/someone/jarvis-voice"}, version="v1.0")
@@ -223,7 +223,7 @@ class OpenStatusForTheWindowTests(unittest.TestCase):
         self.assertIn("SuitePack", data["how"])
         code, out = run_cli(["update"], self.world, self.root)
         self.assertEqual(code, 1)
-        self.assertIn("Install-Suite.cmd again", out)
+        self.assertIn("Install-Nova.cmd again", out)
         self.assertNotIn("No part names", out)
 
 

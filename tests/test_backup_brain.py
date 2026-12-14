@@ -358,7 +358,7 @@ class OnDemandTest(Base):
         args = brain.Brain(cfg).server_args()
         self.assertIn("Qwen3-4B-Instruct-2507-Q4_K_M.gguf", args[2])
         joined = " ".join(args)
-        for part in ("-ngl 20", "-c 8192", "-ctk q8_0", "-ctv q8_0", "--no-warmup",
+        for part in ("-ngl 20", "-c 12288", "-ctk q8_0", "-ctv q8_0", "--no-warmup",
                      "-fit off", "-lm none", "--parallel 1"):
             self.assertIn(part, joined)
         self.assertEqual(DEFAULTS["llm"]["backup_idle_s"], 2.5)

@@ -2,6 +2,7 @@
   "id": "jarvis",
   "title": "Jarvis",
   "about": "A voice assistant for your PC. Say \"Hey Jarvis\" to play music, open pages, move windows and set timers.",
+  "icon": "assets/jarvis.ico",
   "python": "3.12",
   "requirements": "requirements.txt",
   "setup": [["python", "-c", "import os,shutil; os.path.exists('config.toml') or shutil.copy('config.example.toml','config.toml')"],
@@ -10,10 +11,35 @@
   "stop": {"kind": "event", "value": "Local\\JarvisStop"},
   "running": {"kind": "mutex", "value": "Local\\JarvisVoiceAssistant"},
   "keys": [
-    {"env": "ANTHROPIC_API_KEY", "need": "required", "why": "Jarvis thinks with Claude. Get a key at console.anthropic.com."},
-    {"env": "ELEVENLABS_API_KEY", "need": "optional", "why": "Better speech recognition (ElevenLabs Scribe). Without it Jarvis hears with local models only."},
-    {"env": "JARVIS_TELEGRAM_TOKEN", "need": "optional", "why": "Lets you send Jarvis commands from Telegram on your phone."},
-    {"env": "JARVIS_SINRIC_API_KEY", "need": "optional", "why": "Lets Jarvis switch a projector or speaker through Sinric Pro."}
+    {"env": "ANTHROPIC_API_KEY", "need": "required", "name": "Claude API key", "test": "anthropic",
+     "get_url": "https://console.anthropic.com/settings/keys",
+     "why": "Jarvis thinks with Claude. Make a key on the Anthropic console."},
+    {"env": "ELEVENLABS_API_KEY", "need": "optional", "name": "ElevenLabs API key", "test": "elevenlabs",
+     "get_url": "https://elevenlabs.io/app/settings/api-keys",
+     "why": "Better speech recognition (ElevenLabs Scribe). Without it Jarvis hears with local models only."},
+    {"env": "JARVIS_TELEGRAM_TOKEN", "need": "optional", "name": "Telegram bot token", "test": "telegram",
+     "get_url": "https://t.me/BotFather",
+     "why": "Lets you send Jarvis commands from Telegram on your phone. Make a bot with BotFather and paste its token."},
+    {"env": "JARVIS_SINRIC_API_KEY", "need": "optional", "name": "Sinric Pro API key",
+     "get_url": "https://portal.sinric.pro/",
+     "why": "Lets Jarvis switch a projector or speaker through Sinric Pro."}
+  ],
+  "after_install": [
+    {"id": "voice", "label": "Set up your voice", "run": ["python", "-m", "jarvis.enroll"],
+     "done": "data/voiceprint.npz", "stop_first": true,
+     "why": "Jarvis learns your voice. You read a few lines aloud. It takes about five minutes."},
+    {"id": "wake", "label": "Train your Hey Jarvis", "run": ["python", "-m", "jarvis.wake_train"],
+     "done": "data/wake_train/report.json", "stop_first": true,
+     "why": "Do this right after the voice step. You say Hey Jarvis 50 times and 12 ordinary sentences, then Jarvis trains its own detector on your PC (about 10 minutes, no account, no graphics card). It wakes for you more reliably and less by accident."}
+  ],
+  "options": [
+    {"id": "backup_brain", "label": "Backup brain",
+     "about": "Answers when Claude can't. Needs an NVIDIA graphics card. About 3 GB.",
+     "size_mb": 3000, "default": false, "show_if": "nvidia",
+     "add": [["python", "scripts/setup_models.py", "--backup"],
+             ["python", "scripts/set_config.py", "llm", "backup", "on_demand"]],
+     "remove": [["python", "scripts/set_config.py", "llm", "backup", "off"],
+                ["python", "scripts/setup_models.py", "--remove-backup"]]}
   ],
   "at_sign_in": true,
   "default_on": true,

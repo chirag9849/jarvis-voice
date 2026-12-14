@@ -6,7 +6,7 @@ is asked again, and a cancelled invite is refused. Nothing from the network is r
 
 Open mode: each part names its public repository in suite.json ("source": {"github": "owner/repo"}). The newest
 release is downloaded over HTTPS from GitHub and copied over the part's folder. Data, models, settings and virtual
-environments are never touched. (The Suite itself is updated by downloading the installer again.)
+environments are never touched. (Nova itself is updated by downloading the installer again.)
 """
 from __future__ import annotations
 
@@ -41,8 +41,8 @@ KEEP_TOP = {"data", "models", "runtime", "vault", ".venv", "venv", "node_modules
 
 
 # What an open-mode install without a part that names its repository does to update (the window shows it too)
-BY_HAND = ("To update, download the newest SuitePack zip from the Releases page where you got the Suite, unzip it and "
-           "run Install-Suite.cmd again. Your keys, settings and data are kept.")
+BY_HAND = ("To update, download the newest SuitePack zip from the Releases page where you got Nova, unzip it and "
+           "run Install-Nova.cmd again. Your keys, settings and data are kept.")
 
 
 class UpdateError(Exception):
@@ -209,9 +209,9 @@ def friend_status(layout: Layout, access: Access, ask: bool = True) -> dict:
 
 def run_friend_update(layout: Layout, world: World, access: Access, *, again: bool = False, say=print,
                       fetcher=fetch, installer=run_installer) -> int:
-    """0 when the Suite is now (or already was) on the newest version, 1 when nothing changed or it did not finish."""
+    """0 when Nova is now (or already was) on the newest version, 1 when nothing changed or it did not finish."""
     if access.policy is None:
-        say("This copy of the Suite does not use the invite service, so there is nothing to update from here.")
+        say("This copy of Nova does not use the invite service, so there is nothing to update from here.")
         return 1
     access.refresh_if_lapsed()
     state = access.status()
@@ -221,16 +221,16 @@ def run_friend_update(layout: Layout, world: World, access: Access, *, again: bo
     try:
         token = access.token()
         if token is None:
-            raise UpdateError("The Suite is not activated on this PC, so it cannot update.")
+            raise UpdateError("Nova is not activated on this PC, so it cannot update.")
         info = installed_pack(layout)
         have = info.get("version") if valid_version(info.get("version")) else ""
         mine = shown(have, info.get("label"))
-        say("Asking for the newest Suite" + (f" (you have version {mine})" if have else "") + "...")
+        say("Asking for the newest Nova" + (f" (you have version {mine})" if have else "") + "...")
         platform = world.platform()
         body, packed = verify_reply(access.policy, fetcher(access, token, platform), platform)
         version = body["version"]
         if not again and have and not is_newer(version, have):
-            say(f"You already have the newest Suite (version {mine}). Nothing to do.")
+            say(f"You already have the newest Nova (version {mine}). Nothing to do.")
             return 0
         name = shown(version, body.get("label"))
         say(f"Checked: version {name} is signed by the person who invited you and arrived intact.")
@@ -243,10 +243,10 @@ def run_friend_update(layout: Layout, world: World, access: Access, *, again: bo
         say(str(err))
         return 1
     if code != 0:
-        say("The installer did not finish, so the Suite may be half updated. Open the Suite and press Update again. "
+        say("The installer did not finish, so Nova may be half updated. Open Nova and press Update again. "
             "If it keeps failing, tell the person who invited you.")
         return 1
-    say(f"The Suite is now on version {name}.")
+    say(f"Nova is now on version {name}.")
     for line in (ln.strip() for ln in body["notes"].split("\n")):
         if line:
             say("  " + line)
@@ -358,7 +358,7 @@ def _copy_over(src: Path, dest: Path) -> int:
 def part_in_release(top: Path, part_id: str) -> Path | None:
     """The folder of one part inside an unpacked release: the top itself, or (a repository with several parts, like
     the agents', whose folders are named "Equity Intelligence skill" and so on) the folder one or two levels down
-    whose suite.json has this id. Found the same way the Suite finds parts in an install. None when it is not there."""
+    whose suite.json has this id. Found the same way Nova finds parts in an install. None when it is not there."""
     for folder in [top, *_candidates(top)]:
         data = read_json(folder / "suite.json", MAX_FILE)
         if isinstance(data, dict) and data.get("id") == part_id:
@@ -404,7 +404,7 @@ def update_part_open(world: World, part, say=print, again: bool = False, have: s
             # a file the running part holds open (Windows), a full disk, a file where the release has a folder
             where = plain(str(getattr(err, "filename", "") or ""), 120)
             raise UpdateError(f"{part.title}: the update stopped part way ({err.strerror or err}"
-                              + (f": {where}" if where else "") + f"). Stop {part.title} in the Suite window and "
+                              + (f": {where}" if where else "") + f"). Stop {part.title} in the Nova window and "
                               "press Update again.") from None
     say(f"{part.title}: updated to {latest['tag']} ({made} files). Your data and settings were kept.")
     return latest["tag"]

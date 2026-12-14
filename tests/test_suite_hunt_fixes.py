@@ -207,16 +207,16 @@ class BuildPackNamesAMissingPart(unittest.TestCase):
 
     def test_batch_files_reach_the_pack_with_windows_line_ends(self):
         write_part(self.base, "sb", id="second-brain", title="Second Brain")
-        (self.jarvis / "suite" / "Install-Suite.cmd").write_bytes(b"@echo off\nsetlocal\nif x==y (\n  echo a\n)\n")
+        (self.jarvis / "suite" / "Install-Nova.cmd").write_bytes(b"@echo off\nsetlocal\nif x==y (\n  echo a\n)\n")
         stage = self.bp.build(self.out, jarvis=self.jarvis, open_mode=True, zip_it=False, log=lambda *_: None)
-        data = (stage / "suite" / "Install-Suite.cmd").read_bytes()
+        data = (stage / "suite" / "Install-Nova.cmd").read_bytes()
         self.assertEqual(data.count(b"\n"), data.count(b"\r\n"))
         self.assertEqual(data.count(b"\r\n"), 5)
         self.assertNotIn(b"\r\r", data)
 
     def test_folders_with_parts_still_build(self):
         write_part(self.base, "sb", id="second-brain", title="Second Brain")
-        (self.jarvis / "suite" / "Install-Suite.cmd").write_bytes(b"@echo off\nsetlocal\nif x==y (\n  echo a\n)\n")
+        (self.jarvis / "suite" / "Install-Nova.cmd").write_bytes(b"@echo off\nsetlocal\nif x==y (\n  echo a\n)\n")
         stage = self.bp.build(self.out, jarvis=self.jarvis, second_brain=self.sb, agents=self.agents,
                               open_mode=True, zip_it=False, log=lambda *_: None)
         self.assertTrue((stage / "second-brain" / "suite.json").is_file())
@@ -490,7 +490,7 @@ class WindowsScriptsByReading(unittest.TestCase):
             self.assertIn("/W:1", line)
 
     def test_the_cmd_says_plainly_when_it_runs_from_inside_the_zip(self):
-        text = (self.SUITE / "Install-Suite.cmd").read_text(encoding="utf-8")
+        text = (self.SUITE / "Install-Nova.cmd").read_text(encoding="utf-8")
         self.assertIn('if not exist "%HERE%Install-Suite.ps1"', text)
         self.assertLess(text.index("if not exist"), text.index("powershell.exe"))
 

@@ -35,7 +35,10 @@ class FakeApi:
 
 class Base(unittest.TestCase):
     def setUp(self):
-        phoneir.enable({})
+        # speaker_check is on by default since 2026-12-04 and reads Windows' real output
+        # list; these tests are about the old path, so it stays off here. The check has
+        # its own fake-only tests in tests/test_phoneir_sure.py.
+        phoneir.enable({"speaker_check": False})
         self.var = mock.patch.object(phoneir, "_read_var", return_value=KEY)
         self.var.start()
         self.api = FakeApi()
@@ -135,7 +138,7 @@ class SinricTests(Base):
         self.assertFalse([c for c in self.api.calls if c[0] == "POST"])
 
     def test_popcorn_turns_cinema_on(self):
-        phoneir.enable({"popcorn_split": False})          # the old way, still possible
+        phoneir.enable({"popcorn_split": False, "speaker_check": False})          # the old way, still possible
         p = phoneir.plan("phone_scene", {"scene": "popcorn", "state": "On"})
         self.assertIn("projector and speaker on", p.label)
         self.assertIn("turn the projector and speaker on", p.run())
@@ -161,7 +164,7 @@ class SinricTests(Base):
         self.assertEqual(len(gets), 1)
 
     def test_ids_from_config_skip_the_list(self):
-        phoneir.enable({"devices": {"popcorn": "abcdef123456"}})
+        phoneir.enable({"devices": {"popcorn": "abcdef123456"}, "speaker_check": False})
         phoneir.run_scene("popcorn")
         self.assertEqual([c[1] for c in self.api.calls],
                          ["/devices/abcdef123456", "/devices/abcdef123456/action"])

@@ -2,7 +2,7 @@
 
 This is the same check Relay's PC side makes (the same public key shape and the same padding comparison), so the
 two can use one signing tool. Every signed payload must carry a "kind" that starts with "suite-": a proof made for
-Relay can never pass as a proof for the Suite.
+Relay can never pass as a proof for Nova.
 """
 from __future__ import annotations
 
@@ -69,7 +69,7 @@ def verify(policy: dict, payload, sig) -> bool:
 
 
 def signed_body(policy: dict, message) -> dict | None:
-    """The payload of a {"payload", "sig"} message, only if the service signed it and it is a Suite payload."""
+    """The payload of a {"payload", "sig"} message, only if the service signed it and it is a Nova payload."""
     if not isinstance(message, dict) or not verify(policy, message.get("payload"), message.get("sig")):
         return None
     try:

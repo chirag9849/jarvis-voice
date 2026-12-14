@@ -5,17 +5,17 @@ folder per agent. Two ways to make an agent, in this order:
 
 1. **The agents' own tool** (the normal way). When the install has `agents/_shared/suitekit`, this runs
    `python -m suitekit add <id> "<title>" --root agents` with an agents-part venv's Python (the Orchestrator's, else
-   any part under `agents/` that has one, else the Python that runs the Suite), and `agents/_shared` as the working
-   folder, which is what puts `suitekit` on the import path (the Suite's World passes no environment, and `python -m`
+   any part under `agents/` that has one, else the Python that runs Nova), and `agents/_shared` as the working
+   folder, which is what puts `suitekit` on the import path (Nova's World passes no environment, and `python -m`
    needs none). suitekit numbers the agent (5 to 9), fills `{{id}} {{title}} {{about}} {{num}} {{num2}} {{port}}`,
    writes its line into `_shared/ledger/extra_agents.json` (that is the whole registration: the Orchestrator, the
-   publisher and the site read it) and checks the new suite.json. The Suite then checks that file against its own
+   publisher and the site read it) and checks the new suite.json. Nova then checks that file against its own
    contract too, and undoes everything if it does not fit.
 2. **A copy only** (an install without suitekit, an older pack). Copies `agents/_template` to `agents/<id>`, fills the
    same `{{...}}` placeholders (a number and port that no part uses) and checks the contract. The agent is NOT
    registered with the Orchestrator then; the words say so.
 
-Either way `python -m suite add-agent` then adds the agent to install.json's selected parts, so the Suite window
+Either way `python -m suite add-agent` then adds the agent to install.json's selected parts, so Nova window
 lists it and stop, start, remove and the kill switch cover it.
 """
 from __future__ import annotations
@@ -74,7 +74,7 @@ def has_suitekit(layout: Layout) -> bool:
 
 
 def agents_python(layout: Layout, world, parts=None) -> str:
-    """The Python to run suitekit with: an agents-part venv's, else the one that runs the Suite."""
+    """The Python to run suitekit with: an agents-part venv's, else the one that runs Nova."""
     platform = world.platform() if world is not None else "windows"
     if parts is None:
         parts, _ = load_parts(layout.root)
@@ -196,7 +196,7 @@ def _copy_only(layout: Layout, agent_id: str, title: str, about: str, say) -> Pa
     template = agents_dir(layout) / "_template"
     if not template.is_dir() or not (template / "suite.json").is_file():
         raise AddAgentError("The agents are not part of this install (agents/_template is missing), so an agent "
-                            "cannot be added here. Use a Suite download that includes the agents.")
+                            "cannot be added here. Use a Nova download that includes the agents.")
     dest = agents_dir(layout) / agent_id
     if dest.exists():
         raise AddAgentError(f"The folder agents/{agent_id} already exists. Pick another id.")
@@ -234,7 +234,7 @@ def _copy_only(layout: Layout, agent_id: str, title: str, about: str, say) -> Pa
         raise
     say(f"Made agents/{agent_id} from the template (number {num}, port {BASE_PORT + num}).")
     say("This install has no agents tool (agents/_shared/suitekit), so the agent is not registered with the "
-        "Orchestrator or the site. Update the Suite to get that.")
+        "Orchestrator or the site. Update Nova to get that.")
     return dest
 
 
@@ -251,7 +251,7 @@ def add_agent(layout: Layout, agent_id: str, title: str, say=print, world=None, 
         dest = _via_suitekit(layout, world, agent_id, title, (about or "").strip(), (when or "").strip(), say)
     else:
         dest = _copy_only(layout, agent_id, title, (about or "").strip(), say)
-    say("It shows in the Suite window now. Use Fix in its setup list to make its Python environment, then Start "
+    say("It shows in the Nova window now. Use Fix in its setup list to make its Python environment, then Start "
         "it there (or edit agent.py first).")
     return dest
 

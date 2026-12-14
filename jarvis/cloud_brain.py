@@ -29,7 +29,7 @@ import time
 
 from . import credit, livestate, spend
 from . import speed as speedmod
-from .brain import (REAL_CLOCK, Brain, GameRunning, LocalBackup, gaming, missing_parts,
+from .brain import (REAL_CLOCK, Brain, GameRunning, LocalBackup, backup_missing, gaming, missing_parts,
                     sanity_check, system_prompt, wrong_site)
 from .tools import SPECS
 
@@ -147,6 +147,14 @@ class ClaudeBrain(Brain):
         # thrown away. By 8 s the backup, loaded and asked from 4 s on, has its answer.
         self.timeout = float(cfg.get("claude_timeout", 8.0))
         self.client = client
+        # Second route to the same Claude API (2026-12-13: the college Wi-Fi blocks
+        # api.anthropic.com): a Cloudflare AI Gateway URL. Dormant while the URL is "".
+        self.fallback_url = str(cfg.get("claude_fallback_url", "") or "").strip()
+        self.fallback_stick_s = float(cfg.get("claude_fallback_stick_s", 1800))
+        self.connect_timeout = float(cfg.get("claude_connect_timeout_s", 3.0))
+        self.fallback_client = None        # built in _start_claude (tests inject one)
+        self._fallback_until = 0.0         # time.monotonic() deadline of the chosen route
+        self.last_route = "direct"         # which route answered the last call
         self.clock = clock or REAL_CLOCK
         # The local model as the backup: a LocalBackup (loaded only when needed), or any
         # object with decide() (tests).
@@ -199,6 +207,13 @@ class ClaudeBrain(Brain):
         (Claude unreachable, out of credit, or backup = "always"); otherwise nothing local
         runs until a command needs it (design note). Doesn't raise: a command that
         can't get a brain says so."""
+        if self.backup_mode != "off" and self.backup is None and self._make_local is None:
+            gone = backup_missing(self.cfg)
+            if gone:
+                # Not installed (a friend who left the backup brain out): the same as backup = "off", said once.
+                log.info("backup brain: %s isn't on this PC, so the backup is off (see the Suite, Add the backup "
+                         "brain)", gone)
+                self.backup_mode = "off"
         if self.backup_mode != "off" and self.backup is None:
             idle = None if self.backup_mode == "always" else float(
                 self.cfg.get("backup_idle_s", 2.5))
@@ -262,8 +277,17 @@ class ClaudeBrain(Brain):
                 hc = speedmod.http_client(self.speed["keepalive_s"])   # [speed], off = None
                 if hc is not None:
                     more["http_client"] = hc
-                self.client = anthropic.Anthropic(api_key=key, timeout=self.timeout,
+                self.client = anthropic.Anthropic(api_key=key,
+                                                  timeout=self._timeout(self.timeout),
                                                   max_retries=0, **more)
+                if self.fallback_url and self.fallback_client is None:
+                    more2 = {}
+                    hc2 = speedmod.http_client(self.speed["keepalive_s"])
+                    if hc2 is not None:
+                        more2["http_client"] = hc2
+                    self.fallback_client = anthropic.Anthropic(
+                        api_key=key, base_url=self.fallback_url,
+                        timeout=self._timeout(self.timeout), max_retries=0, **more2)
             # Checks the key and fills the prompt cache. Slow the first time after the
             # action list changes (Anthropic prepares the strict schemas): a long limit,
             # so one slow start doesn't leave Claude off all session (2026-11-17).
@@ -514,17 +538,55 @@ class ClaudeBrain(Brain):
         ttl = getattr(self, "cache_ttl", "1h")
         return {"type": "ephemeral"} if ttl == "5m" else {"type": "ephemeral", "ttl": "1h"}
 
+    def _timeout(self, total: float):
+        """The call's time limit. With a fallback route set, a short connect limit too,
+        so a firewall that drops packets fails in ~3 s, not the whole limit."""
+        if not self.fallback_url:
+            return total
+        import anthropic
+        return anthropic.Timeout(total, connect=min(self.connect_timeout, total))
+
     def _create(self, **req):
-        """One messages.create. With [speed] keepalive_s on, a kept connection the
-        server had already closed fails at once: then one fresh try (never after a
+        """One messages.create. Direct to Claude; when a fallback route is set and the
+        direct one fails to connect (never an HTTP status error, never once the command
+        was stopped), once through the fallback, which is then kept for
+        claude_fallback_stick_s. Both fail: the fallback's error is raised."""
+        if self.fallback_client is None:
+            return self._create_on(self.client, req)
+        if isinstance(req.get("timeout"), (int, float)):
+            req["timeout"] = self._timeout(float(req["timeout"]))
+        if time.monotonic() < self._fallback_until:
+            resp = self._create_on(self.fallback_client, req)
+            self.last_route = "fallback"
+            return resp
+        try:
+            resp = self._create_on(self.client, req)
+            self.last_route = "direct"
+            return resp
+        except Exception as e:
+            import anthropic
+            conn = getattr(anthropic, "APIConnectionError", ())
+            stop = getattr(self, "cancel", None)
+            if not isinstance(e, conn) or (stop is not None and stop.is_set()):
+                raise
+            log.warning("claude: direct route failed (%s); trying the fallback route",
+                        type(e).__name__)
+        resp = self._create_on(self.fallback_client, req)
+        self._fallback_until = time.monotonic() + self.fallback_stick_s
+        self.last_route = "fallback"
+        return resp
+
+    def _create_on(self, client, req):
+        """messages.create on one client. With [speed] keepalive_s on, a kept connection
+        the server had already closed fails at once: then one fresh try (never after a
         timeout, never twice, never once the command was stopped)."""
         sp = getattr(self, "speed", None) or {}
         if not sp.get("keepalive_s"):
-            return self.client.messages.create(**req)
+            return client.messages.create(**req)
         import anthropic
         t = time.monotonic()
         try:
-            return self.client.messages.create(**req)
+            return client.messages.create(**req)
         except Exception as e:
             timeout = getattr(anthropic, "APITimeoutError", ())
             closed = getattr(anthropic, "APIConnectionError", ())
@@ -533,7 +595,7 @@ class ClaudeBrain(Brain):
                     or time.monotonic() - t > 1.0 or (stop is not None and stop.is_set()):
                 raise
             log.info("claude: the kept connection was closed; one fresh try")
-            return self.client.messages.create(**req)
+            return client.messages.create(**req)
 
     def _ask_model(self, prompt: str, text: str, context: str | None = None,
                    alt: str | None = None, answering: bool = False,

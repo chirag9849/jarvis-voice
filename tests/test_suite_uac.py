@@ -175,7 +175,7 @@ class ScriptPlumbing(unittest.TestCase):
 
     def setUp(self):
         self.ps1 = (ROOT / "suite" / "Install-Suite.ps1").read_text(encoding="ascii")
-        self.cmd = (ROOT / "suite" / "Install-Suite.cmd").read_text(encoding="ascii")
+        self.cmd = (ROOT / "suite" / "Install-Nova.cmd").read_text(encoding="ascii")
 
     def test_the_cmd_does_not_start_an_elevated_cmd_with_lost_identity(self):
         self.assertIn("-Elevate", self.cmd)
