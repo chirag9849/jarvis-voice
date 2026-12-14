@@ -635,7 +635,7 @@ def option_change(ctx, part_id: str, option_id: str, way: str, say=print) -> dic
     """Add or remove one option of an installed app: stop the app if it runs, run the option's commands in order,
     start the app again. Returns {"ok", "words"}. The choice is saved with the install state only when every
     command worked."""
-    got = option_plan(ctx, part_id, option_id, way)
+    option_plan(ctx, part_id, option_id, way)   # refuses an unknown app, option or way before anything runs
     blocked = ctx.access.block_message()
     if blocked:
         raise Refused(blocked)

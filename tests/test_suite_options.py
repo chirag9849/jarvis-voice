@@ -11,7 +11,7 @@ from suite.plan import build_plan
 from suite.state import State
 from suite.world import Ran, has_nvidia
 
-from tests.suite_fakes import FakeWorld, temp_root, write_part
+from tests.suite_fakes import FakeWorld, write_part
 from tests.test_suite_window import Base, run_cli
 
 ROOT = Path(__file__).resolve().parent.parent
