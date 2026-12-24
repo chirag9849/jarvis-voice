@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.1.7 (2026-12-24): control mode, and a new setup for Nova
+
+- Control mode (`[control_mode]`, off until you switch it on): say "Hey Jarvis, open control mode" and keep talking. Jarvis opens, clicks, types, reads pages and moves files, order after order, and you can add to an order or correct it while it runs. "Terminate" stops everything at once, "exit control mode" ends it.
+- The first time a card says what it does, what goes to Claude and what it costs. The same words again switch it on. "Turn control mode off for good" switches it off. Without a Claude key it says so and where to add one.
+- Cost: about $0.10 for 100 orders with your own Claude key (measured; long pages cost more). It tells you at every 50 rupees and stops using Claude at `limit_rs` (500 rupees) a month. "Set the control mode limit to 300" changes that, "no limit for control mode" removes it.
+- It waits for "allowed" before it sends, posts, books, installs, deletes or pays (`asks = "careful"`). Paying and deleting for good also need your own saved voice; without one they are refused, with the way to save it. In a call every order needs "Hey Jarvis" (`calls = "wake"`).
+- Passwords, codes and card numbers are blanked before anything goes to Claude, also in window and tab titles. Bank pages and other private pages are never sent as pictures.
+- It hears for free with the English model on your PC. With an ElevenLabs key it hears names, accents and Hindi better, up to a set amount a session and a day.
+- Any browser built on Chromium: Jarvis finds your Chrome, Edge, Brave, Vivaldi or Opera by itself (`[general] browser = ""`). When a browser shows a notice over the page, Jarvis reads the page and says that the notice is there; a page that comes late is asked for again for a short time.
+- Nova: control mode is a switch on Jarvis's card (Turn on, Turn off). It shows the real state, also when you switched it by voice (`config_key` in `suite.json`). The To do step "Your voice for payments" shows only while control mode is on (`option` in an `after_install` step).
+- Nova setup: the Claude key is asked once for all apps. What is needed stands on top, the rest is folded under "Optional, can be set up later". The browser is asked for only when the PC has none.
+- Nova setup: every way an install can end now says what happened and what to do, with a code (NOVA-10 to NOVA-36), "Copy the details" and "Open the log". The log holds no key, PIN, account name or PC name. A long step shows its minutes.
+- Nova setup: a closed or stopped install goes on where it stopped ("Go on with the install").
+- Nova setup, fixed: "The install stopped" at the very end of an install that was in fact finished. The install's last line held an empty name, and Windows PowerShell 5.1 cannot read such a line, so the window never heard that all was done. An install with no extra ticked could also stop before it began, because Windows PowerShell 5.1 drops an empty argument. Both are mended, and a test now reads every line of the install as strictly as Windows does.
+- Nova setup: plainer words on every page, and a line that explains what a key is.
+- The backup brain is off on a new install (`[llm] backup = "off"`) and is an extra you may add.
+- `[llm] claude_fallback_url`: an optional second route when a network blocks api.anthropic.com.
+- `[timing]` (on): when each part of a command happened, numbers only, in `data/timing.jsonl`. `[realtime]`: faster ways through a command, all off.
+- Fixes: reminders at the edges of a day, a week or a month get the right day; a player command misheard in a known way does the right thing; a screen task that did not get there is logged as failed; a cut-off answer of Claude never runs half.
+- Known: an Excel formula that asks whether a cell is empty waits for "allowed" in control mode. It still works.
+
 ## v0.1.6 (2026-12-04): answers to Jarvis's own questions
 
 - Follow-up answers (`[followup] enabled`, on): a short answer to a question Jarvis asked ("Which app should be your default for email?" / "Outlook.") is read together with the request it answers and decided like a fresh request, with every safety check. `enabled = false` turns it off.

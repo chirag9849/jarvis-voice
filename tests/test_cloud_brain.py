@@ -136,6 +136,37 @@ class ClaudeBrainTest(unittest.TestCase):
         self.assertEqual(self.brain(c).decide("what time is it", None),
                          ("answer", {"text": "It's 7 PM."}))
 
+    def _stops(self, *turns):
+        """A client whose answers end with these (stop_reason, blocks)."""
+        class Turns(FakeClient):
+            def create(self, **req):
+                resp = FakeClient.create(self, **req)
+                resp.stop_reason, resp.content = turns[min(len(self.calls), len(turns)) - 1]
+                return resp
+        return Turns([])
+
+    def test_a_cut_off_answer_is_asked_again_with_room(self):
+        # A long email didn't fit in 400 tokens and the half-written draft was opened.
+        half = tool_use("email_draft", {"to": "professor", "body": "I need two mo"})
+        full = tool_use("email_draft", {"to": "professor", "body": "I need two more days"})
+        c = self._stops(("max_tokens", [half]), ("tool_use", [full]))
+        b = self.brain(c)
+        tool, args = b.decide("email my professor that I need two more days", None)
+        self.assertEqual((tool, args["body"]), ("email_draft", "I need two more days"))
+        self.assertGreater(c.calls[1]["max_tokens"], c.calls[0]["max_tokens"])
+        self.assertEqual(b.usage["calls"], 2)               # both are paid for
+
+    def test_a_half_written_call_never_runs(self):
+        half = tool_use("email_draft", {"to": "professor", "body": "I need two mo"})
+        for stop in ("max_tokens", "schema_enforcement_failed"):
+            with self.subTest(stop), self.assertRaises(RuntimeError):
+                self.brain(self._stops((stop, [half]))).decide(
+                    "email my professor that I need two more days", None)
+
+    def test_a_refusal_says_so(self):
+        self.assertEqual(self.brain(self._stops(("refusal", []))).decide("do that", None),
+                         ("answer", {"text": cloud_brain.DECLINED}))
+
     def test_claude_failing_uses_the_local_answer(self):
         class Down(FakeClient):
             def create(self, **req):

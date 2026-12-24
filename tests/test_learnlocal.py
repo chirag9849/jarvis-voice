@@ -369,5 +369,27 @@ class SituationTest(unittest.TestCase):
                                             "Play the video I was watching"))
 
 
+class Swap(unittest.TestCase):
+    def test_a_file_that_is_being_read_is_tried_again(self):
+        import os, tempfile
+        from pathlib import Path
+        from unittest import mock
+        from jarvis import learnlocal
+        real, calls = os.replace, []
+
+        def busy(a, b):
+            calls.append(1)
+            if len(calls) < 3:
+                raise PermissionError(5, "Access is denied")
+            real(a, b)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(learnlocal.time, "sleep"), \
+                mock.patch.object(learnlocal.os, "replace", busy):
+            learnlocal._atomic_write(Path(d) / "x.jsonl", "new")
+            self.assertEqual((Path(d) / "x.jsonl").read_text(encoding="utf-8"), "new")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(learnlocal.time, "sleep"), \
+                mock.patch.object(learnlocal.os, "replace", side_effect=PermissionError):
+            self.assertRaises(PermissionError, learnlocal._atomic_write, Path(d) / "x.jsonl", "new")
+
+
 if __name__ == "__main__":
     unittest.main()

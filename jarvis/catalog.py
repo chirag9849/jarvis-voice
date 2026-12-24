@@ -25,6 +25,8 @@ import importlib
 import logging
 import re
 
+from . import whichbrowser
+
 log = logging.getLogger("jarvis.catalog")
 
 # ---- buckets ---------------------------------------------------------------------------
@@ -67,6 +69,7 @@ FEATURE_MODULES: dict[str, frozenset] = {
     "jarvis.fastlane": frozenset({"fast_media"}),
     "jarvis.labels": frozenset({"labels"}),
     "jarvis.typer": frozenset({"type_text"}),
+    "jarvis.passwords": frozenset({"password"}),
     "jarvis.meeting": frozenset({"join_meeting"}),
     "jarvis.mediaextra": frozenset({"song_id", "later", "like", "continue_watching"}),
     "jarvis.history": frozenset({"recall", "memory_about"}),
@@ -537,7 +540,7 @@ _DASHES = re.compile("[\\u2014\\u2013]")    # em and en dash: never on the page
 
 
 def _clean_text(s) -> str:
-    s = _DASHES.sub(", ", str(s or ""))
+    s = whichbrowser.text(_DASHES.sub(", ", str(s or "")))      # "the browser" for a friend
     return " ".join(s.split()).replace(" ,", ",")
 
 
@@ -620,7 +623,7 @@ def entries(bucket: str | None = None, modules: dict | None = None) -> list[dict
 
 def buckets() -> list[tuple[str, str, str]]:
     """[(id, title, blurb)] in page order."""
-    return list(BUCKETS)
+    return [(b, whichbrowser.text(t), whichbrowser.text(d)) for b, t, d in BUCKETS]
 
 
 def title_of(bucket: str) -> str:

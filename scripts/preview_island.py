@@ -93,13 +93,22 @@ LONG_CASES = [
 ]
 
 
+def first_card() -> str:
+    """Control mode's first card as a friend sees it, with the settings of config.example.toml."""
+    import tomllib
+
+    from jarvis import control_start
+    return control_start.card(tomllib.loads((ROOT / "config.example.toml").read_text(encoding="utf-8")), False, False)
+
+
 def long_cases() -> None:
     """Long text on a made-up 1920 x 1080 screen (1040 usable), at this scale and theme."""
     W, H = 1920, 1040
     sc = Island(s, max_w=W - 2 * round(28 * 0.6 * s), theme=cli.theme, screen_w=W,
                 screen_h=H)
     tiles = []
-    for i, (name, st) in enumerate(LONG_CASES):
+    cases = [*LONG_CASES, ("control mode's first card", State("message", "Jarvis", first_card(), full=True))]
+    for i, (name, st) in enumerate(cases):
         lay = sc.layout(st)
         bg = backdrop(W, min(H, max(160, lay.h + round(60 * s))), i % 3)
         im, _ = place(bg, sc, st, t=1.5, shimmer=-1)

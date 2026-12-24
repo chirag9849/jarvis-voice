@@ -25,6 +25,8 @@ Pure text, no Windows calls: browser.py reads the tabs, this says what they are.
 from __future__ import annotations
 
 import re
+
+from . import whichbrowser
 from dataclasses import dataclass
 
 # The players among the sites (the fast lane, control's keys, the media list).
@@ -65,6 +67,9 @@ SITES: tuple[Site, ...] = (
     Site("whatsapp", r"WhatsApp(?: Web)?", r"web\.whatsapp\.com" + _HOST_END),
     Site("gmail", r"Gmail", r"mail\.google\.com" + _HOST_END),
     Site("chatgpt", r"ChatGPT", r"(?:chatgpt\.com|chat\.openai\.com)" + _HOST_END),
+    Site("claude", r"Claude", r"(?:www\.)?claude\.ai" + _HOST_END),
+    Site("perplexity", r"Perplexity", r"(?:www\.)?perplexity\.ai" + _HOST_END),
+    Site("gemini", r"(?:Google )?Gemini", r"gemini\.google\.com" + _HOST_END),
     Site("behance", r"Behance", r"(?:www\.)?behance\.net" + _HOST_END),
     Site("amazon", r"Amazon(?:\." + _TLD + r")?", r"(?:www\.)?amazon\." + _TLD + _HOST_END),
     Site("flipkart", r"Flipkart(?:\.com)?", r"(?:www\.)?flipkart\.com" + _HOST_END),
@@ -115,7 +120,7 @@ _AUDIBLE = re.compile(r"\s-\s(?:Audio playing|Playing audio)\b", re.I)
 def clean(title: str | None) -> str:
     """A tab's or window's own title, without what Brave adds ("- Audio playing",
     "- Memory usage - 90 MB", "- Part of group Yt", "- Brave") or an unread count."""
-    t = (title or "").strip()
+    t = whichbrowser.bare(title).strip()       # another browser's own ending; Brave's below
     for _ in range(8):
         t2 = _GROUP.sub("", _BRAVE_TAIL.sub("", t)).strip()
         if t2 == t:

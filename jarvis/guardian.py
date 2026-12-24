@@ -584,8 +584,10 @@ def resolve_when(words: str, now: datetime) -> tuple[str | None, str, bool]:
         now = now.astimezone()
     today = now.date()
     day: date | None = None
+    wd, target = None, -1
     at: tuple[int, int] | None = None
     exact: datetime | None = None
+    missing = False                      # a date was said, but there is no such day
 
     # "in 2 hours", "in half an hour", "in 3 days", "after 20 minutes"
     m = re.search(r"\b(?:in|after) (\d+(?:\.\d+)?|half an|half a|a couple of|a few|couple of|"
@@ -609,7 +611,7 @@ def resolve_when(words: str, now: datetime) -> tuple[str | None, str, bool]:
         num = re.search(r"\b(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?\b", low)
         wd = re.search(r"\b(next |this |coming )?(" + "|".join(_WEEKDAYS) +
                        r"|mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)\b", low)
-        th = re.search(r"\b(?:on|by|before|the) (?:the )?(\d{1,2})(?:st|nd|rd|th)\b", low)
+        th = re.search(r"(?:^|\b(?:on|by|before|the)) (?:the )?(\d{1,2})(?:st|nd|rd|th)\b", low)
         if day is not None:
             pass
         elif re.search(r"\bday after tomorrow\b|\bparso\b", low):
@@ -632,7 +634,7 @@ def resolve_when(words: str, now: datetime) -> tuple[str | None, str, bool]:
                 if day < today:
                     day = date(today.year + 1, month, int(dd))
             except ValueError:
-                day = None
+                day, missing = None, True
         elif num:
             try:
                 y = int(num[3]) if num[3] else today.year
@@ -641,7 +643,7 @@ def resolve_when(words: str, now: datetime) -> tuple[str | None, str, bool]:
                 if not num[3] and day < today:
                     day = date(y + 1, int(num[2]), int(num[1]))
             except ValueError:
-                day = None
+                day, missing = None, True
         elif wd:
             target = _WEEKDAYS.index(wd.group(2)) if wd.group(2) in _WEEKDAYS else \
                 _WD_SHORT[wd.group(2)]
@@ -656,13 +658,21 @@ def resolve_when(words: str, now: datetime) -> tuple[str | None, str, bool]:
         elif re.search(r"\bweekend\b", low):
             day = today + timedelta(days=(5 - today.weekday()) % 7)
         elif th:
-            try:
-                day = today.replace(day=int(th[1]))
-                if day < today:
-                    nxt = (today.replace(day=1) + timedelta(days=32)).replace(day=1)
-                    day = nxt.replace(day=int(th[1]))
-            except ValueError:
+            # The next month that has it: "the 30th" said in February is 30 March (it used
+            # to fall back to today, 2026-12-22).
+            first = today.replace(day=1)
+            for _ in range(3):
+                try:
+                    day = first.replace(day=int(th[1]))
+                except ValueError:
+                    day = None
+                if day is not None and day >= today:
+                    break
                 day = None
+                first = (first + timedelta(days=32)).replace(day=1)
+            missing = day is None
+        if missing:
+            return None, "", False       # never today instead of a day that isn't there
         # the time
         tm = None
         for pat in (r"\b(?P<h>\d{1,2})(?:[:.](?P<m>\d{2}))? ?(?P<ap>a\.?m\.?|p\.?m\.?)(?![a-z])",
@@ -685,6 +695,13 @@ def resolve_when(words: str, now: datetime) -> tuple[str | None, str, bool]:
                 morning = re.search(r"\b(?:morning|subah)\b", low)
                 if evening or (not morning and 1 <= h <= 7):
                     h += 12
+            if not ap and h in (12, 13, 14, 15, 16) and int(tm["h"]) <= 12 and \
+                    re.search(r"\b(?:night|tonight|raat)\b", low):
+                # "Tonight at 12" is midnight, "tonight at 1" an hour later: not the
+                # afternoon that is over (2026-12-22). It belongs to the next date.
+                h -= 12
+                if day is not None and not (day == today and now.hour < 5):
+                    day += timedelta(days=1)
             if 0 <= h <= 23 and 0 <= mi <= 59:
                 at = (h, mi)
         else:
@@ -700,6 +717,9 @@ def resolve_when(words: str, now: datetime) -> tuple[str | None, str, bool]:
         when = datetime(d.year, d.month, d.day, at[0], at[1], tzinfo=now.tzinfo)
         if day is None and when <= now:
             when += timedelta(days=1)                      # "at 9" said at 10 pm: tomorrow
+        elif when <= now and wd and d == today and today.weekday() == target and \
+                not re.search(r"\b(?:today|tonight|aaj)\b", low):
+            when += timedelta(days=7)    # "Friday at 5" said on Friday at 8 pm: the next one
     elif day is not None:
         return day.isoformat(), _day_label(day, today), True
     else:

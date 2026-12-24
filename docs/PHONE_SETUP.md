@@ -32,7 +32,12 @@ How much the phone may do is set by `[telegram_link] full_access` in `config.tom
   you type "allowed, allowed" within 2 minutes. A shutdown or restart of the PC is asked
   first the same way.
 
-Never from the phone, either way: money (payments, cards, UPI, bank details), changing or
+`[telegram_link] unrestricted = true` (off by default, needs `full_access = true`) takes the
+limits off for what you **type** in the chat: no refusal and no "allowed, allowed" for anything
+your words ask for, passwords, payments, posts, calls, deletes and a PC shutdown too. Voice
+notes and tap buttons keep the rules here.
+
+Never from the phone, either way (unless `unrestricted` is on): money (payments, cards, UPI, bank details), changing or
 showing a password, security settings, public posts, chat admin and calls, system
 changes, account deletion and uninstalling. Anyone signed in to your Telegram account can
 use the phone link, so keep that account locked down.

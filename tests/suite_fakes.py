@@ -74,8 +74,11 @@ class FakeWorld(World):
         self.vc_ok = True                 # the Microsoft Visual C++ runtime is there
         self.vc_answer = (True, "")       # what install_vc_runtime answers; a True answer makes vc_ok True
         self.vc_installs = 0
+        self.free = None                  # free disk space in MB (None: nobody can say)
+        self.browser_exe = ""             # the browser World.browser finds
 
     def platform(self): return self._platform
+    def browser(self): return self.browser_exe
     def machine_id(self): return self.machine
     def python_exe(self): return "C:/Python312/python.exe"
     def python_version(self): return self.pyver
@@ -129,6 +132,8 @@ class FakeWorld(World):
 
     def task_remove(self, name): return self.tasks.pop(name, None) is not None
     def task_exists(self, name): return None if name in self.task_unknown else name in self.tasks
+    def task_xml(self, name): return self.tasks.get(name, "")
+    def free_mb(self, folder): return self.free
 
     def http(self, method, url, body=None, headers=None, timeout=30, max_bytes=4 << 20):
         self.requests.append({"method": method, "url": url, "body": body, "headers": headers})

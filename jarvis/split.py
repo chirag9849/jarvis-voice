@@ -241,6 +241,12 @@ _NOT_PLACE = re.compile(r"^(?:a|an|new|another|fresh|other)\b|\b(?:timer|alarm|s
                         r"countdown|reminder|routine|recording|dictation)s?$", re.I)
 
 
+def _two_apps(a: Part, b: Part) -> bool:
+    """"Open Calculator and open Paint": two apps, not Paint on Calculator (22 Dec 2026)."""
+    from . import quicklane
+    return all((quicklane._decide_one(p.words) or ("",))[0] == "open_app" for p in (a, b))
+
+
 def _carry_place(parts: list[Part]) -> list[Part]:
     out: list[Part] = []
     for p in parts:
@@ -252,7 +258,7 @@ def _carry_place(parts: list[Part]) -> list[Part]:
         # first, then the typing goes to the window in front, which it now is).
         if prev is not None and m and not prev.said and t and t[0] in _NEEDS_PLACE and \
                 t[0] not in ABSORB and len(t) >= 2 and \
-                not _OWN_PLACE.search(p.words.strip(" .,!?")):
+                not _OWN_PLACE.search(p.words.strip(" .,!?")) and not _two_apps(prev, p):
             place = m.group("place").strip(" .,!?")
             if place and len(place.split()) <= 4 and not _NOT_PLACE.search(place):
                 prev.said = f"{p.words.strip(' .,!?')} on {place}"
@@ -630,7 +636,7 @@ class _Mixed:
         tools = getattr(app, "tools", None)
         if tools is not None:
             tools.heard = None
-            tools.screen_allowed = True
+            tools.screen_allowed = getattr(app, "road", None) is None
             tools.agent_report = None
         log.info("split: %r -> local %s, Claude %s", self.text,
                  [g["part"].words for g in self.groups if g["local"]],
@@ -771,6 +777,9 @@ class _Mixed:
         """Run one action of the chain. _STOP when the chain ends here."""
         from .tools import Confirm, Failed, Question
         app, entry = self.app, self.entry
+        if app._give_way(name):                  # control mode: he used the PC
+            app._stopped(self.text, entry)
+            return _STOP
         self.ran.append({"tool": name, "args": args})
         if plan.ask:
             app._ask_back(words, self._dropped(plan.ask, rest), None, entry, plan.before_ask)
@@ -796,6 +805,11 @@ class _Mixed:
         if isinstance(result, Failed):
             name, args, plan, result = app._second_try(words, name, args, plan, result,
                                                        entry, self.meta, hide=False)
+            if app._cancel.is_set():
+                app._stopped(self.text, entry)
+                return _STOP
+        if isinstance(result, Confirm):          # control mode may give the OK itself
+            result = app._run_given(words, result, entry, self.meta)
             if app._cancel.is_set():
                 app._stopped(self.text, entry)
                 return _STOP

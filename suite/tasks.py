@@ -1,8 +1,10 @@
 """Task Scheduler tasks as data. Only the World registers them, and only on Windows."""
 from __future__ import annotations
 
+import ntpath
+import re
 import subprocess
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, unescape
 
 TASK_PREFIX = "Suite - "
 CHECK_TASK = "Suite check"
@@ -21,6 +23,19 @@ def task_name(part_id: str, custom: str = "", trial: bool = False) -> str:
 
 def check_task(trial: bool = False) -> str:
     return TRIAL_CHECK_TASK if trial else CHECK_TASK
+
+
+def made_for(xml: str, root) -> bool:
+    """True when this task's own definition works in this install folder: this install made it, also when install.json
+    does not say so (a PC shut down between the two, or a folder deleted by hand and installed again)."""
+    found = re.search(r"<WorkingDirectory>(.*?)</WorkingDirectory>", xml or "", re.S)
+    if not found:
+        return False
+
+    def norm(path):
+        return ntpath.normcase(ntpath.normpath(str(path).strip().strip('"'))).rstrip("\\")
+    there, here = norm(unescape(found.group(1))), norm(root)
+    return bool(here) and (there == here or there.startswith(here + "\\"))
 
 
 def command_line(argv) -> tuple[str, str]:

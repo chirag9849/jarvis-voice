@@ -18,7 +18,7 @@ from pathlib import Path
 
 import requests
 
-from . import vocab
+from . import timing, vocab, whichbrowser
 from .config import ROOT
 from .control import ACTION_NAMES
 from .memory import Memory
@@ -301,7 +301,7 @@ def _tool_list() -> str:
             f"{k}{'' if k in s['required'] else '?'}: "
             f"{'|'.join(v['enum']) if 'enum' in v else v['type']}"
             for k, v in s["parameters"].items())
-        lines.append(f"- {s['name']}({params}): {s['description']}")
+        lines.append(f"- {s['name']}({params}): {whichbrowser.named(s['description'])}")
     return "\n".join(lines)
 
 
@@ -311,7 +311,7 @@ def system_prompt(cfg: dict) -> str:
     nxt = (' Netflix playing or in front: app_control netflix next_episode.'
            if "next_episode" in ACTION_NAMES else
            ' Netflix playing or in front: not next_episode (that is the drives).')
-    return SYSTEM.replace("{music_tool}", music).replace("{netflix_next}", nxt)
+    return whichbrowser.named(SYSTEM).replace("{music_tool}", music).replace("{netflix_next}", nxt)
 
 
 # Names the user has said before (2026-11-18 hearing probe: misheard names came back
@@ -368,7 +368,7 @@ class Brain:
         self.proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                      creationflags=subprocess.CREATE_NO_WINDOW)
         _kill_with_parent(self.proc)
-        deadline = time.time() + 90
+        deadline = time.time() + self.cfg.get("start_s", 90)
         while time.time() < deadline:
             if cancel is not None and cancel.is_set():
                 raise RuntimeError("llama-server: stopped while loading")
@@ -493,7 +493,8 @@ class Brain:
             # click it yourself". Owner: these should never be a problem. One more try,
             # reminding the model what it can do; only if it still can't, show the answer.
             log.info("model refused something an action can do; asking again")
-            tool, args = self._ask_model(prompt + RETRY_NOTE, text, **extra)
+            timing.retry("refusal")
+            tool, args = self._ask_model(prompt + whichbrowser.named(RETRY_NOTE), text, **extra)
             if refuses_doable(text, tool, args) and screen_doable(text, alt):
                 # Still "I can't" for something a screen can do: the screen agent gets his
                 # words (design note: "rather start solving for it"). Hard-tier
@@ -1024,6 +1025,7 @@ GENERIC = {
     "play", "playing", "open", "start", "put", "search", "find", "show", "watch", "listen",
     "resume", "continue", "chalao", "bajao", "lagao", "laga", "do", "karo",
 }
+whichbrowser.track(GENERIC)
 # The argument of each search-type action that must name something.
 SEARCH_FIELDS = {"spotify_play": "query", "youtube_play": "query", "youtube_search": "query",
                  "web_search": "query", "netflix_open": "title"}
@@ -1225,8 +1227,9 @@ EVIDENCE = {
     "window": "maximize maximise minimize minimise restore bring switch window front show "
               "hide move shift put send screen screens monitor monitors projector display "
               "displays which identify transfer",
-    "theme": "theme themes look looks style design skin glass sui switch change black "
-             "blue light liquid",
+    # Not "switch" / "change" alone: "Switch hearing tool" turned the box to glass.
+    "theme": "theme themes look looks style design skin glass sui black blue light dark "
+             "liquid colour color",
     "dictate": "wispr whisper flow dictate dictation dictating type typing write note "
                "record recording transcribe",
     # Second Brain (2026-11-19): jarvis.secondbrain.route decides these first; the words
@@ -1253,7 +1256,7 @@ EVIDENCE = {
     "relay_control": "relay pause resume unpause stop start status shut down turn off on "
                      "model suggestion suggestions chip helper desk hold continue "
                      "enable disable close open launch hour minutes half",
-    "media": "play pause stop resume continue unpause next skip previous back mute "
+    "media": "play pause stop resume continue unpause next skip previous back mute unmute "
              "music song video netflix spotify youtube chalao bajao put " + _HI_MEDIA,
     # Anything on screen (design note): words that ask for something done in an app.
     "screen_task": "click tap press select choose pick turn switch change set enable play "
@@ -1288,9 +1291,10 @@ _TITLE_STOP = {"what", "with", "your", "first", "every", "this", "that", "from",
 def _tab_title_words(context: str | None) -> set:
     """Distinctive words of the open YouTube tabs' titles (not Jarvis's own label text)."""
     context = right_now(context)
-    if not context or "open in Brave" not in context:
+    opened = f"open in {whichbrowser.name()}"         # browser.open_videos_summary's words
+    if not context or opened not in context:
         return set()
-    rest = context.split("open in Brave", 1)[1]
+    rest = context.split(opened, 1)[1]
     rest = rest.split("):", 1)[1] if "):" in rest[:40] else rest
     rest = rest.split("\n", 1)[0]
     return {w for w in re.findall(r"[a-z0-9']+", rest.lower())
@@ -1606,6 +1610,30 @@ def taught_says(said: str, rules: list[str] | None = None) -> bool:
     return False
 
 
+def taught_first(said: str, alt: str | None = None) -> bool:
+    """Did he teach a rule about these very words? Then no local lane decides them: only
+    Claude reads his rules, and a habit learnt before the rule kept winning, so the rule
+    was saved and never followed (2026-12-22). A phrase a rule defines ("when I say play
+    Netflix, ..."), or a standing rule that holds every word of a request of two words or
+    more ("always play Netflix on the second screen")."""
+    from . import memory as _memory
+    rules = _memory.TAUGHT
+    if not rules:
+        return False
+    standing = [set(re.findall(r"[a-z0-9']+", str(r).lower())) for r in rules
+                if not taught_phrases([r])]
+    for heard in (said, alt):
+        if not heard:
+            continue
+        if taught_says(heard, rules):
+            return True
+        words = {w for w in re.findall(r"[a-z0-9']+", heard.lower())
+                 if w not in _TAUGHT_FILLER}
+        if len(words) > 1 and any(words <= r for r in standing):
+            return True
+    return False
+
+
 def learned_says(said: str) -> bool:
     """Are these words (whole, or one hearing / sentence of them) a phrase the learned-
     fixes store (jarvis.selflearn) maps to an action? Guarded: False when it is missing,
@@ -1690,7 +1718,7 @@ def has_evidence(tool: str, said: str, context: str | None = None,
 # reminder / PC shutdown words must_refuse knows), and for the screen agent.
 AGREE_MIN = 0.55            # the two hearings at least this alike (difflib, plain words)
 PLAIN_MAX_WORDS = 8         # a request with no verb ("pc vol to 45") at most this long
-UNTRUSTED = {"screen_task", "jarvis_shutdown"}
+UNTRUSTED = {"screen_task", "jarvis_shutdown", "theme"}
 
 
 def _plain_words(said: str) -> str:
@@ -1930,6 +1958,10 @@ def netflix_title_in(text: str) -> str | None:
     return t
 
 
+_EP_NUMBERS = {w: i for i, w in enumerate(
+    "one two three four five six seven eight nine ten eleven twelve".split(), 1)}
+
+
 def _on_drives(title: str) -> bool:
     """Is this show / episode on his drives (the app's file index)?"""
     try:
@@ -1944,6 +1976,50 @@ def _on_drives(title: str) -> bool:
         return False
 
 
+_NUM = r"(?P<{0}>\d{{1,2}}|" + "|".join(_EP_NUMBERS) + r")"
+_SEASON_EP = [re.compile(p) for p in (
+    rf"\bseason {_NUM.format('s')}\W+(?:and )?(?:episode|ep) {_NUM.format('e')}\b",
+    rf"\b(?:episode|ep) {_NUM.format('e')}\W+(?:of |from )?season {_NUM.format('s')}\b",
+    r"\bs(?P<s>\d{1,2})\s?e(?P<e>\d{1,2})\b")]
+_PLAY_EP = re.compile(r"^(?:please )?(?:play|watch|start|put on|open)\s+(?P<t>.*?[a-z0-9])[\s,]*$",
+                      re.I)
+
+
+def season_episode(said: str | None) -> tuple[int, int, int] | None:
+    """(season, episode, where in the text) he named, in either order."""
+    for rx in _SEASON_EP:
+        m = rx.search((said or "").lower())
+        if m:
+            return (*(int(_EP_NUMBERS.get(m[g], m[g])) for g in "se"), m.start())
+    return None
+
+
+def unswap_episode(text: str, second: str | None, tool: str, args: dict) -> dict:
+    """"Play X Episode 1 Season 3" -> the model wrote "Season 1 Episode 3" and the wrong
+    episode played (his log): his own numbers win when the model's are exactly swapped."""
+    key = {"netflix_open": "title", "open_place": "query", "video": "query",
+           "youtube_play": "query"}.get(tool)
+    said, got = season_episode(text), season_episode(str(args.get(key) or "")) if key else None
+    if not said or not got or said[0] == said[1] or got[:2] != (said[1], said[0]):
+        return args
+    other = season_episode(second)
+    if other and other[:2] != said[:2]:
+        return args                                   # the hearings differ: leave it
+    title = str(args[key])[:got[2]].strip(" ,-")
+    log.info("%r: season and episode were swapped in %r", text, args[key])
+    return dict(args, **{key: f"{title} season {said[0]} episode {said[1]}".strip()})
+
+
+def episode_title_in(text: str) -> str | None:
+    """"Play Hannibal season 1 episode 3." -> "Hannibal season 1 episode 3"."""
+    got = season_episode(text)
+    m = _PLAY_EP.match(text[:got[2]]) if got else None
+    if not m or not content_words(m["t"]) or re.search(
+            r"\b(?:video|the next|next|this|that)\b", m["t"].lower()):
+        return None
+    return f"{m['t'].strip(' ,')} season {got[0]} episode {got[1]}"
+
+
 # "Continue / resume / play the <something> video": a video he describes.
 _NAMED_VIDEO = re.compile(r"^(?:please )?(?:continue|resume|play|unpause|carry on with)\s+"
                           r"(?:the|my|that)\s+(?P<what>[a-z0-9' ]+?)\s+(?:video|vid|clip)"
@@ -1952,6 +2028,7 @@ _VIDEO_FILLER = {"youtube", "brave", "paused", "last", "same", "one", "old", "ne
                  "previous", "current", "this", "that", "first", "second", "it", "a", "the",
                  "my", "i", "was", "watching", "playing", "open", "opened", "earlier",
                  "before", "youtube's"}
+whichbrowser.track(_VIDEO_FILLER)
 
 
 # "Put / add X on / to my to-do list": X is the task.
@@ -2310,7 +2387,8 @@ _VIDEO_SITES = {"netflix": "netflix", "youtube": "youtube", "prime": "prime",
 
 def _shown_app(tool: str, args: dict) -> str:
     """The app this action shows, for a window move ("" = the window in front)."""
-    a = str(args.get("app") or args.get("name") or args.get("site") or "").strip().lower()
+    a = whichbrowser.key(
+        str(args.get("app") or args.get("name") or args.get("site") or "").strip().lower())
     if tool in ("netflix_open", "netflix_play") or a == "netflix":
         return "netflix"
     if tool.startswith("spotify"):
@@ -2414,7 +2492,8 @@ def _pieces(low: str) -> list[str]:
 
 def _step_words(tool: str, args: dict) -> set[str]:
     """Words in his sentence that point at this action: its app, title or query."""
-    out = set(_APP_WORDS.get(_shown_app(tool, args), set()))
+    app = _shown_app(tool, args)
+    out = set(_APP_WORDS.get(app, set())) | whichbrowser.grounds(app)
     app = str(args.get("app") or args.get("name") or args.get("site") or "").lower()
     out |= set(re.findall(r"[a-z0-9]+", app))
     for k in ("title", "query", "name", "url"):
@@ -2735,9 +2814,19 @@ def sanity_check(text: str, tool: str, args: dict, context: str | None = None,
         heard_all += " " + right_now(context)
     if tool == "spotify_play":
         args = liked_songs(args)
+    args = unswap_episode(text, second, tool, args)
     routed = _second_brain(text, tool, args, multi=multi, answering=answering)
     if routed is not None:
         return routed
+    if tool == "ignore" and second and not multi and not answering:
+        # "Stop secondary." / "Stop Second Brain" (his log: ignored): the second hearing
+        # names it in full and the first sounds the same.
+        routed = _second_brain(second, tool, args)
+        if routed and routed[0] in ("start_second_brain", "stop_second_brain") and \
+                hearings_agree(text, second) and not talks_to_others(text) and \
+                text.split()[:1] == second.split()[:1]:
+            log.info("reading the second hearing %r (Second Brain)", second)
+            return routed
     routed = _relay(text, tool, args, multi=multi, answering=answering)
     if routed is not None:
         return routed
@@ -2847,6 +2936,18 @@ def sanity_check(text: str, tool: str, args: dict, context: str | None = None,
         # "Check my inbox" (2026-11-18 sweep: WhatsApp): his mail, the default app.
         log.info("whatsapp_open: the words are about mail; open_app email")
         return "open_app", {"name": "email"}
+    if tool == "media" and args.get("action") == "mute" and re.search(
+            r"\bun-?mute\b", text.lower()):
+        args = dict(args, action="unmute")        # Claude's "mute" only flips it
+    if tool == "media" and args.get("action") == "play" and not answering:
+        title = episode_title_in(text)
+        if title:
+            # "Play Hannibal season 1 episode 3." became a plain "play" and the title was
+            # lost (his log): the file on his drives, else Netflix if it was chosen.
+            if not re.search(r"\bnet ?flix\b", text.lower()) and _on_drives(title):
+                return "open_place", {"query": title, "kind": "file"}
+            if args.get("app") == "netflix":
+                return "netflix_open", {"title": title}
     if tool == "media" and args.get("action") == "play" and args.get("app") == "netflix" \
             and not answering:
         title = netflix_title_in(text)
@@ -2865,7 +2966,8 @@ def sanity_check(text: str, tool: str, args: dict, context: str | None = None,
             log.info("%r: %r is on his drives; the file, not Netflix", text, title)
             return "open_place", {"query": title, "kind": "file"}
     if tool == "media" and args.get("action") == "play" and not answering:
-        m = _NAMED_VIDEO.match(" ".join(re.sub(r"[\"!?.,;:]+", " ", text.lower()).split()))
+        m = _NAMED_VIDEO.match(whichbrowser.spoken(
+            " ".join(re.sub(r"[\"!?.,;:]+", " ", text.lower()).split())))
         what = m.group("what").strip() if m else ""
         words = [w for w in re.findall(r"[a-z0-9]+", what) if w not in _VIDEO_FILLER]
         # What "play" would resume: the playing / paused sessions' titles only (an open
@@ -3112,7 +3214,7 @@ def _fixed_for_screen(goal: str, app: str, message: str = "") -> dict | None:
     Never for a message, a menu / track / language choice or leaving full screen."""
     from .control import ACTIONS
     low = goal.lower()
-    target = _SCREEN_APPS.get(app.strip().lower())
+    target = _SCREEN_APPS.get(whichbrowser.key(app.strip().lower()))
     if message or not target or re.search(r"\b(exit|leave|unlike|track|language|menu|"
                                           r"settings?|playlist|quality)\b", low):
         return None
@@ -3184,6 +3286,7 @@ _CARRY_FILLER = GENERIC | {
     "browser", "screen", "tab", "currently", "already", "opened", "back", "where", "i",
     "left", "off", "watching", "listening", "you", "can", "could", "hey", "jarvis", "go",
     "ahead", "with", "again", "chala", "chalu", "unpause", "kar", "karo", "de", "na"}
+whichbrowser.track(_CARRY_FILLER)
 
 
 def carry_on_app(said: str) -> str | None:
@@ -3238,6 +3341,7 @@ _TAB_WITH = re.compile(r"\btab\s+(?:with|of|for|called|named|showing)\s+(?:the\s
 _NOT_A_TAB_NAME = set(NTH) | {"a", "an", "the", "new", "same", "other", "another", "next",
                              "previous", "last", "current", "this", "that", "it", "which",
                              "one", "open", "browser", "brave", "my", "that's", "thats"}
+whichbrowser.track(_NOT_A_TAB_NAME)
 _PLAY_WORDS = re.compile(r"\b(play|watch|open|start|put on|switch to|go to|click|"
                          r"chala\w*|lagao)\b")
 # Something named to open on YouTube (design note: "Open ThinkSchool on
@@ -3269,6 +3373,7 @@ _NOT_A_NAME = GENERIC | CONTROL_WORDS | (set(NTH) - {"top"}) | {
     "click", "show", "find", "look", "put", "go", "is", "are", "was", "with", "can", "could",
     "would", "will", "then", "also", "already", "currently", "right", "which", "what",
     "where", "thumbnail", "thumbnails", "home", "homepage", "trending", "feed"}
+whichbrowser.track(_NOT_A_NAME)
 _MEDIA_NOUNS = {"video", "videos", "song", "songs", "music", "clip", "clips", "trailer",
                 "episode", "movie", "film", "track", "album", "playlist", "podcast"}
 
@@ -3498,7 +3603,7 @@ def _picks_video(tool: str, args: dict, pick: dict, said: str = "") -> bool:
                 "screen_task"):
         return True                  # (screen_task: bench 2026-11-18, a pick by place)
     if tool == "open_app":           # "open YouTube and play the third video"
-        return str(args.get("name", "")).lower() in ("youtube", "brave", "browser")
+        return whichbrowser.key(str(args.get("name", "")).lower()) in ("youtube", "brave", "browser")
     if tool == "media":
         return args.get("action") in ("play", "play_pause", "next", None)
     if tool == "app_control":
@@ -3561,6 +3666,7 @@ _NOT_TITLE = GENERIC | CONTROL_WORDS | set(NTH) | _HI_FILLER | _STATEMENT | _SOF
     "volume", "lower", "higher", "louder", "quieter", "softer", "and", "then", "also",
     "screen", "monitor", "projector", "display", "tv", "again", "back", "too", "very",
     "bit", "little", "lot", "please", "times", "time", "normal", "double", "half"}
+whichbrowser.track(_NOT_TITLE)
 _PLAY_IN_CLAUSE = re.compile(r"\b(?:play|put on|watch|chala\w*|lagao|laga do|bajao)\b")
 
 
@@ -4076,7 +4182,7 @@ def _sanity(text: str, tool: str, args: dict, context: str | None = None,
                 return "open_app", out
             return "media", {"action": "play", "app": "netflix"}
         return "ask", {"question": "What should I search for?"}
-    if tool == "open_app" and str(args.get("name", "")).lower() in MEDIA_APP_NAMES and \
+    if tool == "open_app" and whichbrowser.key(str(args.get("name", "")).lower()) in MEDIA_APP_NAMES and \
             re.search(r"\b(play|start|chalao|bajao|lagao|music|song|songs|gaana|gaane)\b", said):
         # "open Spotify and play" -> carry on; a named song would have gone to spotify_play
         if str(args.get("name", "")).lower() == "spotify":
@@ -4105,7 +4211,7 @@ def _sanity(text: str, tool: str, args: dict, context: str | None = None,
         log.info("next_episode for a video request; treating it as a video")
         return "video", {"query": topic, "vague": not topic}
     if tool == "open_app" and str(args.get("name", "")).lower() in (
-            "brave", "browser", "youtube", "chrome", "edge") and \
+            "brave", "browser", "youtube", "chrome", "edge", whichbrowser.name().lower()) and \
             re.search(r"\b(play|watch|video|videos)\b", said):
         log.info("open_app %r for a video request; treating it as a video", args.get("name"))
         return "video", {"query": topic, "vague": not topic, "newest": bool(latest)}

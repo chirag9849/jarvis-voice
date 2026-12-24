@@ -22,11 +22,15 @@ import time
 from collections import deque
 from pathlib import Path
 
+from . import titlemask
 from .config import DATA_DIR
 
 log = logging.getLogger("jarvis")
 # Words in "forget the rule about X" that aren't X.
 _FORGET_FILLER = {"forget", "the", "that", "this", "rule", "rules", "about", "a", "an", "my", "last", "one", "new", "newest", "latest", "please", "jarvis", "hey", "remove", "drop", "undo", "it", "you", "taught", "i", "told", "learned"}
+# Words nearly every rule has: they never say which one he means.
+_FORGET_SMALL = set("for when where which what if in on at to of is are be was and or say "
+                    "said open play use with from always never not do don't".split())
 # His taught rules as last loaded / changed (Memory._publish_rules).
 TAUGHT: list[str] = []
 EMPTY = {"facts": [], "rules": [], "contacts": {}, "places": {}, "shows": {}, "devices": {}, "recent": [],
@@ -50,6 +54,49 @@ def _fuzzy(name: str, table: dict) -> str | None:
             return table[original]
     hit = difflib.get_close_matches(key, list(norm), n=1, cutoff=0.75)
     return table[norm[hit[0]]] if hit else None
+
+
+def _person(name: str) -> list[str]:
+    """The words of a person's name as said: "my mom's" -> ["mom"]."""
+    words = re.findall(r"[^\W_]+", re.sub(r"['’]s\b", "", str(name or "").lower()))
+    while words and words[0] in ("to", "my", "the"):
+        words = words[1:]
+    return words
+
+
+def _saved_person(name: str, table: dict) -> str | None:
+    """The one saved name that is surely this person, or None. Messages are typed and sent
+    into this chat, so letters in common never count (2026-12-22: with only "Riya" saved,
+    "Priya" opened Riya's chat). The whole name, or words that only one saved name has."""
+    said = _person(name)
+    if not said:
+        return None
+    same = [k for k in table if _person(k) == said]
+    if not same:
+        same = [k for k in table if set(said) <= set(_person(k))]
+    return same[0] if len(same) == 1 else None
+
+
+# Words that don't change what a taught rule is about: small words, and the value it sets
+# ("volume 30" -> "volume 40", "second screen" -> "first screen" is the same rule, new value).
+_RULE_SMALL = set("a an the to of and please always just jarvis i me my you your it is be "
+                  "should want that this do does don t not never first second third other "
+                  "main left right percent".split())
+
+
+def _rule_about(rule: str) -> set[str]:
+    return {w for w in re.findall(r"[^\W_]+", rule.lower())
+            if w not in _RULE_SMALL and not w.isdigit()}
+
+
+NOT_KEPT = "I don't keep codes, passwords or card numbers, so I didn't save that"
+
+
+def keeps_out(text: str, name: str = "") -> bool:
+    """A code or a password, while control mode is on. Without it he asks for exactly that to be
+    kept, and it is, as ever."""
+    from . import passwords
+    return passwords.CONTROL_ON and titlemask.secret(text, name)
 
 
 class Memory:
@@ -176,7 +223,11 @@ class Memory:
     # ---- long-term -----------------------------------------------------
 
     def remember(self, kind: str, text: str, name: str | None = None) -> str:
-        """Store something. Returns a short confirmation for the overlay."""
+        """Store something. Returns a short confirmation for the overlay. In control mode a code,
+        a password or a card number is not stored, and the box says so (a folder's path is no secret)."""
+        at = kind == "places" and re.search(r"[\\/]", text)
+        if not at and keeps_out(text, name or ""):
+            return NOT_KEPT
         if kind in ("contacts", "places", "shows", "devices") and name:
             self.data[kind][name.strip()] = text.strip()
             self.save()
@@ -192,14 +243,16 @@ class Memory:
     def learn_rule(self, text: str) -> str:
         """A rule he taught by voice (design note: "if I explain it directly to
         Jarvis, then it learns from that automatically"). A near copy of an older rule
-        replaces it (newest wording wins); the oldest go past MAX_RULES. Returns it."""
-        import difflib
+        replaces it (newest wording wins); the oldest go past MAX_RULES. Returns it.
+        Near copy = about the same things: spelling alone made "open Netflix on the second
+        screen" erase the YouTube rule without a word (2026-12-22)."""
         rule = " ".join(str(text).split()).rstrip(".")
-        if not rule:
+        if not rule or keeps_out(rule):
             return ""
         with self._lock:
-            rules = [r for r in self.data["rules"]
-                     if difflib.SequenceMatcher(None, r.lower(), rule.lower()).ratio() < 0.8]
+            about = _rule_about(rule)
+            rules = [r for r in self.data["rules"] if r.lower() != rule.lower()
+                     and not (about and _rule_about(r) == about)]
             rules.append(rule)
             self.data["rules"] = rules[-self.MAX_RULES:]
             self.save()
@@ -208,18 +261,20 @@ class Memory:
 
     def forget_rule(self, about: str = "") -> str | None:
         """Forget the taught rule that best matches `about` (its words), or the newest one
-        when `about` names nothing ("forget that rule"). Returns it, or None."""
+        when `about` names nothing ("forget that rule"). Returns it, or None: also when most
+        of what he named isn't in any rule (one shared "when" or "say" used to be enough,
+        and a rule he still wanted went; 2026-12-22)."""
         rules = self.data["rules"]
         if not rules:
             return None
         words = {w for w in re.findall(r"[a-z0-9']+", (about or "").lower())
-                 if w not in _FORGET_FILLER}
+                 if w not in _FORGET_FILLER and w not in _FORGET_SMALL}
         if words:
             def score(r):
                 have = set(re.findall(r"[a-z0-9']+", r.lower()))
                 return len(words & have)
             best = max(range(len(rules)), key=lambda i: (score(rules[i]), i))
-            if score(rules[best]) == 0:
+            if score(rules[best]) * 2 < len(words):
                 return None
         else:
             best = len(rules) - 1
@@ -230,7 +285,14 @@ class Memory:
         return gone
 
     def contact(self, name: str) -> str | None:
-        return _fuzzy(name, self.data["contacts"])
+        """The saved number of exactly this person (_saved_person), or None: WhatsApp's own
+        search and the screen agent's name check then find them."""
+        key = _saved_person(name, self.data["contacts"])
+        return self.data["contacts"][key] if key is not None else None
+
+    def contact_name(self, name: str) -> str | None:
+        """The name that number is saved under ("Riya" -> "Riya Kapoor")."""
+        return _saved_person(name, self.data["contacts"])
 
     def place(self, name: str) -> str | None:
         return _fuzzy(name, self.data["places"])
@@ -246,7 +308,7 @@ class Memory:
             with self._lock:
                 self.recent.append({"t": time.strftime("%a %d %b %H:%M"),
                                     "at": round(time.time(), 1),
-                                    "heard": str(heard), "did": str(did)})
+                                    **titlemask.said({"heard": str(heard), "did": str(did)})})
                 self.data["recent"] = list(self.recent)
                 self.save()
         except Exception:
@@ -336,5 +398,5 @@ class Memory:
                 ago = now - float(r.get("at") or 0)
                 when = (f"{r['t']}, {int(ago)} s ago" if ago < 120 else
                         f"{r['t']}, {int(ago // 60)} min ago" if ago < 3600 else r["t"])
-                lines.append(f"- [{when}] heard \"{r['heard']}\" -> {r['did']}")
+                lines.append(f"- [{when}] heard \"{r['heard']}\" -> {titlemask.line(r['did'])}")
         return "\n".join(lines) if lines else "(nothing saved yet)"

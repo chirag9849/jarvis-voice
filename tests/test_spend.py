@@ -128,9 +128,16 @@ class PricesTest(unittest.TestCase):
     def test_unknown_and_dated_model_ids(self):
         self.assertEqual(spend.claude_price("claude-haiku-5-5-20261101")[0], "claude-haiku-5-5")
         with self.assertLogs("jarvis", "WARNING"):
-            self.assertEqual(spend.claude_price("claude-sonnet-9")[0], "claude-sonnet-5-5")
-        self.assertEqual(spend.claude_price("claude-opus-7")[0], "claude-opus-5-5")
+            self.assertEqual(spend.claude_price("claude-sonnet-9")[0], "claude-sonnet-5-6")
+        self.assertEqual(spend.claude_price("claude-opus-7")[0], "claude-opus-5-6")
         self.assertEqual(spend.claude_price(None)[0], "claude-haiku-5-5")
+
+    def test_each_release_has_its_own_row_at_the_same_price(self):
+        for fam in ("claude-sonnet-5-", "claude-opus-5-"):
+            for v in ("5", "6"):
+                self.assertEqual(spend.claude_price(fam + v)[0], fam + v)
+                self.assertEqual(spend.claude_price(fam + v + "-20261220")[0], fam + v)
+            self.assertEqual(spend.CLAUDE_PRICES[fam + "5"], spend.CLAUDE_PRICES[fam + "6"])
 
     def test_scribe_per_hour_plus_keyterms(self):
         self.assertAlmostEqual(spend.scribe_cost(3600, "scribe_v3"), 0.20)
@@ -147,7 +154,7 @@ class PricesTest(unittest.TestCase):
         self.assertFalse(hasattr(credit, "PRICE"))
         self.assertFalse(hasattr(agent, "PRICES"))
         u = usage()
-        for model in ("claude-haiku-5-5", "claude-sonnet-5-5"):
+        for model in ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-sonnet-5-6"):
             self.assertAlmostEqual(credit.cost(u, model),
                                    spend.claude_cost(spend.claude_units(u), model))
 

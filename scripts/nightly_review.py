@@ -45,10 +45,11 @@ from jarvis.config import DATA_DIR  # noqa: E402
 
 log = logging.getLogger("jarvis.nightly")
 
-MODEL = "claude-sonnet-5-5"
+MODEL = "claude-sonnet-5-6"
+EFFORT = "medium"              # one pass over the log; check_fix / check_rule judge every line
 MAX_INPUT_TOKENS = 60_000
 CHARS_PER_TOKEN = 3.2          # a safe (low) guess for this mix of JSON and English
-MAX_OUTPUT_TOKENS = 4000
+MAX_OUTPUT_TOKENS = 8000       # thinking counts in it (Sonnet 5.6 always thinks)
 MAX_FIXES = 20
 MAX_RULES = 5
 WINDOW_S = 90.0
@@ -255,14 +256,20 @@ def make_client():
     key = _key()
     if not key:
         raise RuntimeError("no ANTHROPIC_API_KEY set")
-    return anthropic.Anthropic(api_key=key, timeout=120.0, max_retries=1)
+    return anthropic.Anthropic(api_key=key, timeout=240.0, max_retries=1)
 
 
 def ask_claude(client, text: str, model: str = MODEL) -> str:
     from jarvis import credit
     resp = client.messages.create(model=model, max_tokens=MAX_OUTPUT_TOKENS, system=SYSTEM,
+                                  thinking={"type": "adaptive"},
+                                  output_config={"effort": EFFORT},
                                   messages=[{"role": "user", "content": text}])
     credit.charge(getattr(resp, "usage", None), model=model, purpose="nightly review")
+    stop = getattr(resp, "stop_reason", None) or "end_turn"
+    if stop != "end_turn":
+        # Refused or cut off: said in the report, not read as "nothing to fix".
+        raise RuntimeError(f"Claude's answer ended early ({stop})")
     return "\n".join(getattr(b, "text", "") for b in getattr(resp, "content", []) or []
                      if getattr(b, "type", "text") == "text")
 

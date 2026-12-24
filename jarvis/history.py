@@ -38,6 +38,8 @@ from pathlib import Path
 
 from jarvis.config import DATA_DIR
 
+from . import timing, titlemask, whichbrowser
+
 log = logging.getLogger("jarvis")
 
 FILE = DATA_DIR / "history.jsonl"
@@ -131,6 +133,7 @@ def private(app: str = "", title: str = "", url: str = "") -> bool:
 # ---- reading the PC (each a stand-in in tests) -------------------------------------------
 
 BROWSER_EXES = {"brave.exe", "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe"}
+whichbrowser.programs(BROWSER_EXES)
 FILE_APPS = {"vlc.exe", "acrord32.exe", "acrobat.exe", "sumatrapdf.exe", "foxitpdfreader.exe",
              "foxitreader.exe", "potplayermini64.exe", "potplayer.exe", "mpc-hc64.exe",
              "mpc-be64.exe", "winword.exe", "excel.exe", "powerpnt.exe", "notepad.exe",
@@ -203,7 +206,7 @@ def _src(name: str):
 def clean_title(title: str, app: str = "") -> str:
     """'(2) SIDEMEN MAFIA IS BACK - YouTube - Brave' -> 'SIDEMEN MAFIA IS BACK - YouTube';
     'Movie.mkv - VLC media player' -> 'Movie.mkv'."""
-    t = re.sub(r"\s+-\s+Memory usage\s+-\s+[\d.,]+\s*[KMG]B\b.*$", "", title or "")
+    t = re.sub(r"\s+-\s+Memory usage\s+-\s+[\d.,]+\s*[KMG]B\b.*$", "", whichbrowser.bare(title))
     t = re.sub(r"\s+-\s+(?:Part of group [^-]+\s+-\s+)?"
                r"(?:Brave|Google Chrome|Microsoft​? Edge|Mozilla Firefox|Opera)$", "", t)
     t = re.sub(r"\s+-\s+(?:VLC media player|Adobe Acrobat.*|SumatraPDF|Foxit.*|"
@@ -255,7 +258,7 @@ class Recorder:
         if private(exe, title, url):
             return
         path = _src("path")(f.get("pid"), title) if exe in FILE_APPS else ""
-        row = {"kind": "window", "app": exe, "title": clean_title(title, exe)}
+        row = {"kind": "window", "app": exe, "title": titlemask.shown(clean_title(title, exe), exe, url)}
         if url:
             row["url"] = url
         if path:
@@ -284,7 +287,8 @@ class Recorder:
                 continue
             # A pause right after the same title played is still worth a line (it ends
             # the time it played); a title change always is.
-            _write({"kind": "media", "app": app, "title": title, "artist": artist,
+            _write({"kind": "media", "app": app, "title": titlemask.line(title),
+                    "artist": titlemask.line(artist),
                     "status": status}, now)
             self.writes += 1
         self.last_media = seen
@@ -808,6 +812,8 @@ def _where(c: dict) -> str:
     if "spotify" in app:
         return "Spotify"
     if app.endswith(".exe"):
+        if app == whichbrowser.exe():
+            return whichbrowser.name()
         return {"brave.exe": "Brave", "vlc.exe": "VLC"}.get(app, app[:-4])
     return app or "the PC"
 
@@ -828,6 +834,13 @@ def _picker_client():
                                    max_retries=0)
     except Exception:
         return None
+
+
+def _shown(c: dict) -> str:
+    """A thing he had open, by name, without codes and passwords (lines of before may have one)."""
+    if c.get("artist") or c.get("src") == "media":
+        return titlemask.line(c["title"])
+    return titlemask.shown(c["title"], c.get("app") or "", c.get("url") or "")
 
 
 def _paused() -> bool:
@@ -861,13 +874,17 @@ def pick(text: str, cands: list[dict], now: float) -> int:
     client = _picker_client()
     if client is None:
         return 0
-    lines = [f"{i}. {c['title']}" + (f" by {c['artist']}" if c.get("artist") else "") +
+    lines = [f"{i}. {_shown(c)}" + (f" by {c['artist']}" if c.get("artist") else "") +
              f" ({_where(c)}, {_when_label(c['first'], now)})" for i, c in enumerate(top, 1)]
     prompt = (f'He asked his assistant: "{text}"\nThese are things he had open or playing:\n'
               + "\n".join(lines) + "\nWhich one did he mean? Answer with its number only.")
     model = _cfg.get("pick_model", DEFAULTS["pick_model"])
+    # Thinking counts in max_tokens and Haiku 5.5 thinks by default: off for the 8-token
+    # answer. Sonnet and Opus 5.6 can't turn it off, so they get room instead.
+    think = ({"max_tokens": 8, "thinking": {"type": "disabled"}} if "haiku" in str(model)
+             else {"max_tokens": 1000})
     try:
-        resp = client.messages.create(model=model, max_tokens=8,
+        resp = client.messages.create(model=model, output_config={"effort": "low"}, **think,
                                       messages=[{"role": "user", "content": prompt}],
                                       timeout=float(_cfg.get("pick_timeout_s", 8.0)))
     except Exception as e:
@@ -897,7 +914,7 @@ def _open_url(url: str, title: str = "") -> object:
         return _tools._browse_how(full, title or None)
     from .browser import open_page
     from .config import DEFAULTS as CFG
-    return open_page(CFG["general"]["browser"], full, title or None)
+    return open_page(whichbrowser.path() or CFG["general"]["browser"], full, title or None)
 
 
 def _open_file(path: str) -> object:
@@ -908,6 +925,7 @@ def _open_file(path: str) -> object:
         return "That file isn't there any more."
     if _tools is not None:
         return _tools._open_file_plan(path).run()
+    timing.effect()
     os.startfile(path)
     return None
 

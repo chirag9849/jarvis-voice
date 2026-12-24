@@ -29,6 +29,8 @@ from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 
+from . import titlemask, whichbrowser
+
 log = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -79,6 +81,8 @@ _SCENES = {"popcorn": "projector + speaker", "projector": "projector", "speaker"
 
 def _app(name: str) -> str:
     n = str(name or "").strip()
+    if whichbrowser.key(n) == "brave":
+        return whichbrowser.name()
     return _APP_NAMES.get(n.lower(), n[:1].upper() + n[1:] if n else "")
 
 
@@ -170,7 +174,7 @@ def _rows(path: Path = LOG) -> list[dict]:
                     r = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(r, dict):
+                if isinstance(r, dict) and not titlemask.hid(r):
                     out.append(r)
     except FileNotFoundError:
         pass

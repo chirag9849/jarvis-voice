@@ -24,7 +24,7 @@ from pathlib import Path
 
 from . import signing
 from .contract import DEVICE_NAMES, MAX_FILE, ContractError, _candidates, github_repo, validate
-from .friend import Access
+from .friend import INSPECTED, Access
 from .layout import LABEL_RE, PACK_ROOT, VERSION_FILE, VERSION_RE, Layout, plain, read_json
 from .world import NetworkError, World
 
@@ -122,8 +122,9 @@ def fetch(access: Access, token: dict, platform: str, timeout: float = TIMEOUT_S
         reply = access.world.http("POST", signing.route(access.policy, "update"), body,
                                   {"Content-Type": "application/json", "User-Agent": "Suite-Update/1"},
                                   timeout=timeout, max_bytes=MAX_REPLY)
-    except NetworkError:
-        raise UpdateError("Could not reach the update service. Check your internet connection and try again.") from None
+    except NetworkError as err:
+        raise UpdateError(INSPECTED if err.cert_failed else
+                          "Could not reach the update service. Check your internet connection and try again.") from None
     if reply.status != 200:
         try:
             words = plain(json.loads(reply.body).get("error"))
@@ -292,8 +293,9 @@ def github_latest(world: World, repo: str) -> dict:
     try:
         reply = world.http("GET", url, None, {"Accept": "application/vnd.github+json", "User-Agent": "Suite-Update/1"},
                            timeout=20, max_bytes=2 << 20)
-    except NetworkError:
-        raise UpdateError("Could not reach GitHub. Check your internet connection and try again.") from None
+    except NetworkError as err:
+        raise UpdateError(INSPECTED if err.cert_failed else
+                          "Could not reach GitHub. Check your internet connection and try again.") from None
     if reply.status == 404:
         raise UpdateError(f"{repo} has no published release yet.")
     if reply.status != 200:

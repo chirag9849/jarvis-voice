@@ -304,12 +304,149 @@ class ChangeLaterTests(OptionBase):
         self.assertIn("Backup brain: not added", out)
 
 
+SWITCH = {"id": "control_mode", "label": "Control mode", "about": "Keep talking to it.", "default": False,
+          "add": [["python", "scripts/set_config.py", "control_mode", "enabled", "true"]],
+          "remove": [["python", "scripts/set_config.py", "control_mode", "enabled", "false"]]}
+
+
+class SwitchTests(OptionBase):
+    """Control mode: an optional part that is only a setting. Off until the person turns it on, and never on by itself."""
+
+    def setUp(self):
+        super().setUp()
+        write_part(self.root, "jarvis", title="Jarvis", at_sign_in=False, options=[OPTION, SWITCH],
+                   running={"kind": "mutex", "value": "Local\\J"}, stop={"kind": "event", "value": "Local\\JStop"})
+
+    def option(self, way, *extra):
+        code, out = run_cli(["option", "jarvis", "control_mode", way, "--json", *extra], self.world, self.root)
+        return code, json.loads(out)
+
+    def test_jarvis_own_control_mode_is_off_until_ticked(self):
+        part = contract.validate(json.loads((ROOT / "suite.json").read_text(encoding="utf-8")), ROOT)
+        o = next(o for o in part.options if o["id"] == "control_mode")
+        self.assertEqual((o["default"], o["show_if"], o["size_mb"]), (False, "", 0))
+        # Off brings the first card back too: without it "open control mode" would do nothing and say nothing.
+        self.assertEqual([[c[1:] for c in o[way]] for way in ("add", "remove")],
+                         [[["scripts/set_config.py", "control_mode", "enabled", "true"]],
+                          [["scripts/set_config.py", "control_mode", "enabled", "false"],
+                           ["scripts/set_config.py", "control_mode", "offer", "true"]]])
+        self.assertEqual(o["config_key"], "control_mode.enabled")
+        self.assertNotIn("can be set up later", o["about"])           # the window puts these words before it
+        self.assertNotIn("Brave", o["about"])
+        self.assertIn("Claude key", o["about"])                       # it says that it costs more
+        import tomllib
+        example = tomllib.loads((ROOT / "config.example.toml").read_text(encoding="utf-8"))
+        self.assertIs(example["control_mode"]["enabled"], False)
+
+    def test_the_command_really_sets_the_setting_and_only_that(self):
+        import tomllib
+        from scripts import set_config
+        text = (ROOT / "config.example.toml").read_text(encoding="utf-8")
+        on = set_config.edit(text, "control_mode", "enabled", "true")
+        want = tomllib.loads(text)
+        want["control_mode"]["enabled"] = True
+        self.assertEqual(tomllib.loads(on), want)
+        self.assertEqual(tomllib.loads(set_config.edit(on, "control_mode", "enabled", "false")), tomllib.loads(text))
+
+    def test_no_tick_no_control_mode(self):
+        self.assertEqual(self.install_opt(options=None)[0], 0)
+        self.assertEqual(self.option_runs(), [])
+        got = next(o for o in self.card()[0]["options"] if o["id"] == "control_mode")
+        self.assertEqual((got["switch"], got["installed"], got["can_add"]), (True, False, True))
+
+    def test_a_tick_turns_it_on_and_nothing_else(self):
+        self.install_opt(options="jarvis.control_mode")
+        self.assertEqual(self.option_runs(), [["scripts/set_config.py", "control_mode", "enabled", "true"]])
+
+    def test_on_and_off_later_in_words_of_a_switch(self):
+        self.install_opt(options=None)
+        code, plan = self.option("add", "--plan")
+        self.assertEqual((code, plan["switch"], plan["words"]), (0, True, "This turns Control mode on in Jarvis."))
+        self.assertEqual(self.option("add")[1]["words"], "Control mode is on in Jarvis.")
+        self.assertEqual(self.option("add"), (1, {"ok": False, "words": "Control mode is already on in Jarvis."}))
+        self.assertIn("Control mode: on", run_cli(["dashboard"], self.world, self.root)[1])
+        self.assertEqual(self.option("remove")[1]["words"], "Control mode is off in Jarvis.")
+        self.assertIn("Control mode: off", run_cli(["dashboard"], self.world, self.root)[1])
+
+    def test_a_switch_made_in_the_app_itself_shows(self):
+        write_part(self.root, "jarvis", title="Jarvis", at_sign_in=False,
+                   options=[OPTION, {**SWITCH, "config_key": "control_mode.enabled"}],
+                   running={"kind": "mutex", "value": "Local\\J"}, stop={"kind": "event", "value": "Local\\JStop"})
+        self.install_opt(options=None)
+        folder = next(self.root.rglob("jarvis/suite.json")).parent
+
+        def says():
+            got = next(o for o in self.card()[0]["options"] if o["id"] == "control_mode")
+            return got["installed"], got["can_add"], got["can_remove"]
+        off, on = (False, True, False), (True, False, True)
+        for text, want in (("[control_mode]\nenabled = true\n", on), ("[control_mode]\nenabled = false\n", off),
+                           ("[control_mode]\nenabled = ", off), ("[llm]\nbackup = 1\n", off), ('control_mode = "x"\n', off)):
+            (folder / "config.toml").write_text(text, encoding="utf-8")
+            self.assertEqual(says(), want, text)
+        self.option("add")                                            # Nova's own note says on now
+        self.assertEqual(says(), on)                                  # nothing readable in the file: the note counts
+        (folder / "config.toml").write_text("[control_mode]\nenabled = false\n", encoding="utf-8")
+        self.assertEqual(says(), off)                                 # "turn control mode off for good", by voice
+        self.assertEqual(self.option("add")[0], 0)
+        self.assertEqual(next(o for o in self.card()[0]["options"] if o["id"] == "backup_brain")["installed"], False)
+
+    def test_a_step_of_an_option_shows_only_while_the_option_is_on(self):
+        steps = [{"id": "voice", "label": "Set up your voice", "run": ["python", "-m", "enroll"]},
+                 {"id": "pay", "label": "Your voice for payments", "run": ["python", "-m", "pay"], "option": "control_mode"}]
+        write_part(self.root, "jarvis", title="Jarvis", at_sign_in=False, after_install=steps,
+                   options=[{**SWITCH, "config_key": "control_mode.enabled"}])
+        shown = lambda: [t["id"] for t in self.card()[1]["todo"]]  # noqa: E731
+        self.install_opt(options=None)
+        folder = next(self.root.rglob("jarvis/suite.json")).parent
+        self.assertEqual(shown(), ["voice"])
+        self.option("add")                                            # Nova's own switch, nothing in the file
+        self.assertEqual(shown(), ["voice", "pay"])
+        for text, want in (("false", ["voice"]), ("true", ["voice", "pay"])):      # by voice: the app wrote its own file
+            (folder / "config.toml").write_text(f"[control_mode]\nenabled = {text}\n", encoding="utf-8")
+            self.assertEqual(shown(), want, text)
+        (folder / "config.toml").unlink()
+        self.option("remove")
+        self.assertEqual(shown(), ["voice"])
+
+    def test_a_step_names_an_option_of_its_own_app(self):
+        step = {"id": "pay", "label": "x", "run": ["python"]}
+        self.assertEqual(contract._after_install([{**step, "option": "a"}], {"a"})[0]["option"], "a")
+        self.assertNotIn("option", contract._after_install([step], {"a"})[0])
+        for bad in ("b", "", None, ["a"]):
+            with self.assertRaises(contract.ContractError):
+                contract._after_install([{**step, "option": bad}], {"a"})
+        part = contract.validate(json.loads((ROOT / "suite.json").read_text(encoding="utf-8")), ROOT)
+        self.assertEqual({i["id"]: i.get("option") for i in part.after_install},
+                         {"voice": None, "wake": None, "control-voice": "control_mode"})
+
+    def test_a_config_key_is_a_section_and_a_key(self):
+        for bad in ("enabled", "a.b.c", "", 3, "../x.y"):
+            with self.assertRaises(contract.ContractError):
+                contract._options([{**SWITCH, "config_key": bad}])
+        self.assertEqual(contract._options([SWITCH])[0]["config_key"], "")
+
+    def test_the_words_control_mode_sends_him_to_are_in_the_window(self):
+        from jarvis import control_start
+        s = (ROOT / "suite" / "SuiteApp.ps1").read_text(encoding="ascii")
+        steps = [t["label"] for t in json.loads((ROOT / "suite.json").read_text(encoding="utf-8"))["after_install"]]
+        for words, text in (("Change keys", control_start.KEY), ("To do", control_start.VOICE), ("Do it", control_start.VOICE)):
+            self.assertIn(words, text)
+            self.assertIn(f'"{words}"', s)
+        self.assertIn("Set up your voice", control_start.VOICE)
+        self.assertIn("Set up your voice", steps)
+
+    def test_the_window_says_optional_and_on_or_off(self):
+        s = (ROOT / "suite" / "SuiteApp.ps1").read_text(encoding="ascii")
+        for needle in ("Optional, can be set up later. ", '"Turn off"', '"Turn on"', "$o.switch", "-not $plan.switch"):
+            self.assertIn(needle, s)
+
+
 class WindowScriptTests(unittest.TestCase):
     def test_the_window_has_the_option_tick_and_buttons_in_plain_ascii(self):
         text = (ROOT / "suite" / "SuiteApp.ps1").read_bytes()
         text.decode("ascii")
         s = text.decode("ascii")
-        for needle in ('"--options"', "Option-Action", '"option"', "$p.options", "$c.options", "can_remove"):
+        for needle in ('"--options="', "Option-Action", '"option"', "$p.options", "$c.options", "can_remove"):
             self.assertIn(needle, s)
         self.assertLess(s.index('x:Name="TodoPanel"'), s.index('x:Name="DashCards"'))   # the To do list comes first
 

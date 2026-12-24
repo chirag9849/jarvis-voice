@@ -15,6 +15,11 @@ from .state import State
 from .world import World
 
 
+# The newest Python the apps' packages have ready-made files for (checked on PyPI 21 Dec 2026 for 64-bit Windows: 3.12,
+# 3.13 and 3.14 have all of them; 3.15 has no onnxruntime). Install-Suite.ps1 Find-Python says the same.
+NEWEST_PYTHON = (3, 14)
+
+
 class PlanError(Exception):
     """A request that cannot be planned, in plain words."""
 
@@ -225,6 +230,51 @@ def _need_python(world: World, part: Part) -> str | None:
     return None
 
 
+def _too_new_python(world: World, part: Part) -> str | None:
+    """Only asked when a part's own environment has to be made: one that works already is left as it is."""
+    have = tuple(world.python_version()[:2])
+    if have <= NEWEST_PYTHON or not part.requirements:
+        return None
+    return (f"{part.title} cannot be set up with Python {have[0]}.{have[1]}: it is too new, and the parts "
+            f"{part.title} needs are not out for it yet. Run Install-Nova.cmd again: it finds Python 3.12, 3.13 or 3.14, "
+            "or offers to install 3.12 next to yours.")
+
+
+def why_it_failed(text: str) -> str:
+    """One plain line for the common reasons a download step stops on someone's own PC, or "". The tool's own last lines
+    are still shown below it."""
+    t = text or ""
+    if "CERTIFICATE_VERIFY_FAILED" in t or "SSLEOFError" in t or "UNEXPECTED_EOF_WHILE_READING" in t:
+        return ("This network gets in the way of secure downloads (some college, office and public Wi-Fi does). Use "
+                "another network, such as a phone hotspot, and press Retry.")
+    if "No space left on device" in t or "[WinError 112]" in t or "[Errno 28]" in t:
+        return "The disk is full. Free some space and press Retry."
+    if "ProxyError" in t or "407 Proxy" in t or "Tunnel connection failed" in t:
+        return ("This network blocks the download (it goes through a proxy, as in many schools and offices). Use "
+                "another network, such as a phone hotspot, and press Retry.")
+    if any(f"[WinError {n}]" in t for n in (225, 226, 1260, 4551)):
+        return ("An antivirus or a rule of this PC stopped one of the files. Look in the antivirus history, allow Nova, "
+                "and press Retry.")
+    if "[WinError 5]" in t or "[WinError 32]" in t or "[Errno 13]" in t:
+        return ("Windows did not let one of the files be written. A running app or an antivirus may be holding it: close "
+                "the app, wait a minute, and press Retry.")
+    if "[WinError 206]" in t or "Long Path support" in t:
+        return ("A file's name is too long for this PC. Ask someone who knows Windows to switch on long paths "
+                "(LongPathsEnabled), restart the PC, and press Retry.")
+    if any(w in t for w in ("ReadTimeoutError", "NewConnectionError", "ConnectTimeoutError", "ConnectionResetError",
+                            "getaddrinfo failed", "IncompleteRead", "NameResolutionError", "RemoteDisconnected")):
+        return "The internet connection was lost or too slow. What is downloaded is kept: press Retry."
+    if "No matching distribution found" in t:
+        return ("One of the downloads was not found. A network that blocks downloads gives the same words: try another "
+                "network, such as a phone hotspot, and press Retry.")
+    return ""
+
+
+def _stopped(words: str, out: str) -> str:
+    why = why_it_failed(out)
+    return words + (" " + why if why else "") + "\n" + _tail(out)
+
+
 def apply_plan(world: World, plan: Plan, layout: Layout, parts: list, say=print, force: bool = False,
                on_step=None) -> dict:
     """Carry out the steps. Returns {part id or "": "ok" or a plain reason it failed}. A failed part stops there; the
@@ -246,7 +296,10 @@ def apply_plan(world: World, plan: Plan, layout: Layout, parts: list, say=print,
         if part is not None and step.kind == "venv":
             fail = _need_python(world, part)
         if fail is None:
-            fail = _run_step(world, step, part, layout, state, say, force, platform)
+            try:
+                fail = _run_step(world, step, part, layout, state, say, force, platform)
+            except OSError as err:          # a full disk or a held file: this app stops with a reason, the others go on
+                fail = _stopped(f"{step.title} did not finish.", f"{type(err).__name__}: {err}")
         if fail:
             say(f"  NOT DONE: {fail}")
             if step.kind != "runtime":          # the runtime is shared: its failure never skips the suite's own steps
@@ -279,6 +332,9 @@ def _run_step(world, step, part, layout, state, say, force, platform):
         if there and not force and venv_works(world, layout, step.part, platform):
             say(f"  {step.title}: already there.")
             return None
+        too_new = _too_new_python(world, part) if part is not None else None
+        if too_new:
+            return too_new
         argv = list(step.argv)
         if there or layout.venv(step.part).exists():
             # a venv cut short (no pyvenv.cfg, or no working pip) is made again from scratch, and its packages with it
@@ -288,7 +344,7 @@ def _run_step(world, step, part, layout, state, say, force, platform):
             say(f"  {step.title}: creating it...")
         ran = world.run(argv, cwd=step.cwd)
         if ran.code != 0:
-            return f"{step.title} could not be made.\n{_tail(ran.out)}"
+            return _stopped(f"{step.title} could not be made.", ran.out)
         state.set_part(step.part, venv=True, deps=None)
         return None
     if step.kind == "deps":
@@ -302,7 +358,7 @@ def _run_step(world, step, part, layout, state, say, force, platform):
         say(f"  {step.title}: installing (a few minutes the first time)...")
         ran = world.run(step.argv, cwd=step.cwd)
         if ran.code != 0:
-            return f"{step.title} could not be installed.\n{_tail(ran.out)}"
+            return _stopped(f"{step.title} could not be installed.", ran.out)
         state.set_part(step.part, deps=digest)
         return None
     if step.kind == "setup":
@@ -313,7 +369,7 @@ def _run_step(world, step, part, layout, state, say, force, platform):
         say(f"  {step.title}: running...")
         ran = world.run(step.argv, cwd=step.cwd)
         if ran.code != 0:
-            return f"{step.title} did not finish. What is done is kept; run the setup again.\n{_tail(ran.out)}"
+            return _stopped(f"{step.title} did not finish. What is done is kept; run the setup again.", ran.out)
         state.set_part(step.part, setup_done=done + [step.id])
         return None
     if step.kind == "task":
@@ -331,7 +387,11 @@ def _run_step(world, step, part, layout, state, say, force, platform):
             return (f"{step.title}: Windows could not say whether a task called '{step.task}' already exists, so "
                     "nothing was registered. Run the installer again from a normal (not elevated) window, or check "
                     "Task Scheduler.")
-        if not had and exists:
+        try:
+            ours = bool(exists) and not had and tasks.made_for(world.task_xml(step.task), layout.root)
+        except NotImplementedError:
+            ours = False
+        if not had and exists and not ours:
             # A task by this name that this install did not make belongs to someone else (on the owner's own PC, his
             # live "Sub-Agent 01 - ..." tasks have the agents' names): never overwrite it, and so never delete it later.
             return (f"{step.title}: a task called '{step.task}' already exists and Nova did not make it, so it "
@@ -350,6 +410,8 @@ def _run_step(world, step, part, layout, state, say, force, platform):
         if world.vc_runtime_ok():
             say(f"  {step.title}: already there.")
             return None
+        if state.read().get("trial") is True:
+            return f"{step.title} is missing. A trial changes nothing outside its own folder, so it was not installed."
         say(f"  {step.title}: missing, so it is installed now (Windows may ask for permission)...")
         ok, words = world.install_vc_runtime()
         if ok and world.vc_runtime_ok():
@@ -360,7 +422,7 @@ def _run_step(world, step, part, layout, state, say, force, platform):
         say(f"  {step.title}: running...")
         ran = world.run(step.argv, cwd=step.cwd)
         if ran.code != 0:
-            return f"{step.title} did not finish. What is done is kept; try again.\n{_tail(ran.out)}"
+            return _stopped(f"{step.title} did not finish. What is done is kept; try again.", ran.out)
         if step.option_last:
             set_option(state, step.part, step.option, True)
         return None

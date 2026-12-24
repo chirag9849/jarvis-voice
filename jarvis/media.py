@@ -24,6 +24,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import timing, whichbrowser
+
 log = logging.getLogger("jarvis")
 SCRIPT = Path(__file__).with_name("media_sessions.ps1")
 # Apps whose sessions Jarvis may play or pause. Everything else (like the headphone
@@ -54,7 +56,7 @@ class Session:
 
     @property
     def browser(self) -> bool:
-        return any(b in self.app.lower() for b in BROWSERS)
+        return any(b in self.app.lower() for b in BROWSERS + (whichbrowser.media_id(),))
 
     @property
     def site(self) -> str | None:
@@ -74,6 +76,8 @@ class Session:
         app = re.sub(r"\.exe$", "", self.app.split("!")[-1]).split(".")[-1] or self.app
         app = {"brave": "Brave", "spotify": "Spotify", "vlc": "VLC", "msedge": "Edge",
                "chrome": "Chrome", "firefox": "Firefox"}.get(app.lower(), app)
+        if not whichbrowser.is_brave() and whichbrowser.media_id() in self.app.lower():
+            app = whichbrowser.name()         # "Vivaldi.5TZY...", "Chrome.UserData.Profile1"
         if "appletv" in self.app.lower():
             app = "Apple TV"                  # its id ends "!App" (jarvis.appletv)
         if self.browser:
@@ -180,7 +184,7 @@ class MediaSessions:
         for d in items:
             s = Session(str(d.get("app", "")), str(d.get("status", "")),
                         str(d.get("title", "") or ""), str(d.get("artist", "") or ""))
-            if any(m in s.app.lower() for m in MEDIA_IDS):
+            if any(m in s.app.lower() for m in MEDIA_IDS + (whichbrowser.media_id(),)):
                 out.append(s)
         return out
 
@@ -200,6 +204,7 @@ class MediaSessions:
     # ---- acting -----------------------------------------------------------------------------
 
     def act(self, cmd: str, s: Session) -> bool:
+        timing.effect()
         res = self._ask({"cmd": cmd, "app": s.app, "title": s.title})
         if not res.get("ok"):
             log.info("media: %s %s didn't work (%s)", cmd, s.label(), res.get("error", "no"))

@@ -30,6 +30,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import titlemask
 from .config import DATA_DIR
 
 log = logging.getLogger("jarvis")
@@ -113,10 +114,14 @@ class VoiceLog:
                 _write_wav(day / f"{cid}_raw.wav", raw)
             if wake is not None and len(wake):
                 _write_wav(day / f"{cid}_wake.wav", wake)
+            # A code or a password he said: the sound stays, its words are not written (nor half of
+            # them, to learn from).
+            secret = titlemask.said(row) != row
             with self._lock:
                 rotate_if_big(self.folder / "index.jsonl")
-                with open(self.folder / "index.jsonl", "a", encoding="utf-8") as f:
-                    f.write(json.dumps(row, ensure_ascii=False) + "\n")
+                if not secret:
+                    with open(self.folder / "index.jsonl", "a", encoding="utf-8") as f:
+                        f.write(json.dumps(row, ensure_ascii=False) + "\n")
                 self._saves += 1
                 if (self._saves - 1) % TRIM_EVERY == 0:
                     self._trim()

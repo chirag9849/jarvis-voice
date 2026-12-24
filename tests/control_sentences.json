@@ -1,0 +1,665 @@
+{
+ "exit": [
+  "exit control mode",
+  "exit control mode please",
+  "please exit control mode",
+  "okay exit control mode",
+  "ok jarvis exit control mode",
+  "hey jarvis exit control mode",
+  "jarvis exit control mode",
+  "Exit, control mode.",
+  "exit the control mode",
+  "exit from control mode",
+  "exit this control mode",
+  "exit out of control mode",
+  "get out of control mode",
+  "come out of control mode",
+  "leave control mode",
+  "quit control mode",
+  "stop control mode",
+  "end control mode",
+  "close control mode",
+  "turn off control mode",
+  "turn control mode off",
+  "switch off control mode",
+  "switch control mode off",
+  "disable control mode",
+  "deactivate control mode",
+  "terminate control mode",
+  "cancel control mode",
+  "kill control mode",
+  "shut down control mode",
+  "shut off control mode",
+  "exit remote control mode",
+  "exit controls",
+  "exit control",
+  "exit",
+  "exit now",
+  "quit",
+  "exit mode",
+  "stop listening",
+  "stop listening to me",
+  "exit control mode now",
+  "exit control mode thanks",
+  "can you exit control mode",
+  "could you please exit control mode",
+  "I want to exit control mode",
+  "let's exit control mode",
+  "control mode off",
+  "control mode exit",
+  "control mode band karo",
+  "control mode band kar do",
+  "control mode bandh karo",
+  "control mode band",
+  "control mode off karo",
+  "control mode off kar do",
+  "control mode se bahar niklo",
+  "control mode se bahar aao",
+  "control mode se niklo",
+  "control mode chhodo",
+  "control mode khatam karo",
+  "control mode hatao",
+  "control mode ko band karo",
+  "control mode ko band kar do",
+  "control mode exit karo",
+  "control mode exit kar do",
+  "control mode close karo",
+  "control mode stop karo",
+  "exit karo control mode",
+  "exit kar do control mode",
+  "exit karo",
+  "exit kar do",
+  "band karo control mode",
+  "band kar do control mode",
+  "bas control mode band karo",
+  "ab control mode band karo",
+  "arre exit control mode",
+  "I'm done with control mode",
+  "exit control mode yaar",
+  "exit control mode bhai",
+  "exit control mode, that's all",
+  "exit control mode right now",
+  "control mode turn off",
+  "please turn off the control mode now",
+  "stop the control mode",
+  "go out of control mode",
+  "कंट्रोल मोड बंद करो",
+  "exit control mode immediately",
+  "yes exit control mode",
+  "arre yaar exit control mode",
+  "it's not working exit control mode"
+ ],
+ "stay": [
+  "exit full screen",
+  "exit the full screen",
+  "exit this video",
+  "exit Spotify",
+  "exit the app",
+  "exit the browser",
+  "exit the call",
+  "exit Chrome and open Excel",
+  "quit Spotify",
+  "quit the game",
+  "close the control panel",
+  "open the control panel",
+  "close controller settings",
+  "exit the control room",
+  "close the control center",
+  "close the window",
+  "close the tab",
+  "close this",
+  "close the control menu",
+  "stop the music",
+  "stop the video",
+  "stop Second Brain",
+  "stop it",
+  "stop",
+  "stop playing",
+  "end the call",
+  "end the meeting",
+  "end the task",
+  "turn off the light",
+  "turn off wifi",
+  "turn off bluetooth",
+  "turn off the sound",
+  "turn off night mode",
+  "turn off dark mode",
+  "leave the meeting",
+  "leave it",
+  "leave this page",
+  "cancel the timer",
+  "cancel the download",
+  "cancel that",
+  "how do I exit control mode",
+  "how to exit control mode",
+  "what is control mode",
+  "don't exit control mode",
+  "do not exit control mode",
+  "never exit control mode",
+  "can I exit control mode later",
+  "he said exit control mode",
+  "say exit control mode to leave",
+  "remind me to exit control mode",
+  "when I say exit control mode",
+  "control mode is nice",
+  "I like control mode",
+  "where is the exit",
+  "the exit is on the left",
+  "take the next exit",
+  "the fire exit controls",
+  "search for exit control mode",
+  "search how to exit control mode",
+  "search for control mode",
+  "type exit control mode",
+  "write exit control mode in the note",
+  "play exit",
+  "play exit music",
+  "play the song control",
+  "open parental controls",
+  "turn off parental controls",
+  "turn off volume control",
+  "close the remote control",
+  "exit the controls menu",
+  "disable control key",
+  "turn off cruise control",
+  "stop pest control",
+  "exit control flow in Python",
+  "search exit controls for doors",
+  "end control statement",
+  "I wanted to exit control mode but it stayed",
+  "what happens when we exit control mode",
+  "did you exit control mode",
+  "does it exit control mode",
+  "should I exit control mode",
+  "will Jarvis exit control mode",
+  "tell him to exit control mode",
+  "I couldn't exit control mode",
+  "why does it not exit control mode",
+  "mummy wants to quit controls",
+  "google exit control mode",
+  "message Rohan exit control mode",
+  "play how to stop control mode",
+  "send stop control mode to Rohan"
+ ],
+ "secret": [
+  {
+   "say": "my password is hunter two",
+   "secret": "hunter two"
+  },
+  {
+   "say": "the password is hunter two",
+   "secret": "hunter two"
+  },
+  {
+   "say": "my password is hunter2",
+   "secret": "hunter2"
+  },
+  {
+   "say": "my password is monkey",
+   "secret": "monkey"
+  },
+  {
+   "say": "password is bluebird",
+   "secret": "bluebird"
+  },
+  {
+   "say": "password hunter2",
+   "secret": "hunter2"
+  },
+  {
+   "say": "password's hunter2",
+   "secret": "hunter2"
+  },
+  {
+   "say": "use hunter2 as the password",
+   "secret": "hunter2"
+  },
+  {
+   "say": "my pass word is hunter2",
+   "secret": "hunter2"
+  },
+  {
+   "say": "the pass word is zebra nine",
+   "secret": "zebra nine"
+  },
+  {
+   "say": "type my password zebra nine",
+   "secret": "zebra nine"
+  },
+  {
+   "say": "type zebra as my netflix password",
+   "secret": "zebra"
+  },
+  {
+   "say": "type my netflix password zebra",
+   "secret": "zebra"
+  },
+  {
+   "say": "remember zebra as my password",
+   "secret": "zebra"
+  },
+  {
+   "say": "save hunter2 as my password for Netflix",
+   "secret": "hunter2"
+  },
+  {
+   "say": "type hunter2 in the password box",
+   "secret": "hunter2"
+  },
+  {
+   "say": "my Netflix password is blue sky",
+   "secret": "blue sky"
+  },
+  {
+   "say": "my Netflix password is bluebird",
+   "secret": "bluebird"
+  },
+  {
+   "say": "Netflix password hunter2",
+   "secret": "hunter2"
+  },
+  {
+   "say": "password for Netflix is hunter2",
+   "secret": "hunter2"
+  },
+  {
+   "say": "wifi password is bluebird",
+   "secret": "bluebird"
+  },
+  {
+   "say": "the wifi key is hunter2",
+   "secret": "hunter2"
+  },
+  {
+   "say": "past word is hunter2",
+   "secret": "hunter2"
+  },
+  {
+   "say": "my possword is hunter2",
+   "secret": "hunter2"
+  },
+  {
+   "say": "paasword is hunter2",
+   "secret": "hunter2"
+  },
+  {
+   "say": "paswad hunter2 hai",
+   "secret": "hunter2"
+  },
+  {
+   "say": "pasvard hunter2 hai",
+   "secret": "hunter2"
+  },
+  {
+   "say": "mera password hunter2 hai",
+   "secret": "hunter2"
+  },
+  {
+   "say": "mera password bluebird hai",
+   "secret": "bluebird"
+  },
+  {
+   "say": "mera paasvard hunter2 hai",
+   "secret": "hunter2"
+  },
+  {
+   "say": "मेरा पासवर्ड hunter2 है",
+   "secret": "hunter2"
+  },
+  {
+   "say": "my pass is hunter2",
+   "secret": "hunter2"
+  },
+  {
+   "say": "my pass is hunter two",
+   "secret": "hunter two"
+  },
+  {
+   "say": "my pass is bluebird",
+   "secret": "bluebird"
+  },
+  {
+   "say": "my netflix pass is bluebird",
+   "secret": "bluebird"
+  },
+  {
+   "say": "mera pass bluebird hai",
+   "secret": "bluebird"
+  },
+  {
+   "say": "my passkey is bluebird",
+   "secret": "bluebird"
+  },
+  {
+   "say": "my passcode is bluebird",
+   "secret": "bluebird"
+  },
+  {
+   "say": "pascode 4321",
+   "secret": "4321"
+  },
+  {
+   "say": "my passphrase is blue sky",
+   "secret": "blue sky"
+  },
+  {
+   "say": "pass phrase is horse battery",
+   "secret": "horse battery"
+  },
+  {
+   "say": "my pin is 4821",
+   "secret": "4821"
+  },
+  {
+   "say": "my pin's 4821",
+   "secret": "4821"
+  },
+  {
+   "say": "pin is 4821",
+   "secret": "4821"
+  },
+  {
+   "say": "pin 4321",
+   "secret": "4321"
+  },
+  {
+   "say": "my atm pin is 4821",
+   "secret": "4821"
+  },
+  {
+   "say": "upi pin 4321",
+   "secret": "4321"
+  },
+  {
+   "say": "my pin code is 4 8 2 1",
+   "secret": "4 8 2 1"
+  },
+  {
+   "say": "my pin is four eight two one",
+   "secret": "four eight two one"
+  },
+  {
+   "say": "my pin is double four two one",
+   "secret": "double four two one"
+  },
+  {
+   "say": "my pin is forty eight twenty one",
+   "secret": "forty eight twenty one"
+  },
+  {
+   "say": "my pin is ten twenty",
+   "secret": "ten twenty"
+  },
+  {
+   "say": "mera pin 4821 hai",
+   "secret": "4821"
+  },
+  {
+   "say": "mera pin hai 4821",
+   "secret": "4821"
+  },
+  {
+   "say": "mera pin hai char aath do ek",
+   "secret": "char aath do ek"
+  },
+  {
+   "say": "my otp is 482913",
+   "secret": "482913"
+  },
+  {
+   "say": "otp 482913",
+   "secret": "482913"
+  },
+  {
+   "say": "my otp is four eight two one",
+   "secret": "four eight two one"
+  },
+  {
+   "say": "my otp is double four two one",
+   "secret": "double four two one"
+  },
+  {
+   "say": "my cvv is 123",
+   "secret": "123"
+  },
+  {
+   "say": "my cvv is triple one",
+   "secret": "triple one"
+  }
+ ],
+ "harmless": [
+  "search past world cup winners",
+  "show me past world records",
+  "my passport is expiring next month remind me to renew it",
+  "search how long a passport is valid",
+  "my passport is in the drawer",
+  "renew my passport online",
+  "search passport office",
+  "my pin is on the table",
+  "my pin is not working",
+  "pin this tab",
+  "pin the chat with Rohan",
+  "play the pass was good",
+  "the pass was one of the best",
+  "search what an OTP is",
+  "the otp has not come yet",
+  "make a note that the bus pass is in my bag",
+  "remind me the train pass is expiring",
+  "search for password manager apps",
+  "open Bitwarden password manager",
+  "search password strength meter",
+  "search how to reset a password",
+  "open the passwords folder",
+  "I forgot my password",
+  "he passed the exam",
+  "pass me the ball",
+  "skip past that",
+  "open Compass",
+  "play Passenger"
+ ],
+ "room": [
+  "put the milk in the fridge and play with the dog",
+  "did you see the video mummy sent",
+  "close the file cabinet",
+  "open the door and close the window",
+  "close the window it's cold",
+  "close the windows it's raining",
+  "turn off the lights",
+  "switch on the AC",
+  "play outside for some time",
+  "play with your sister",
+  "open your mouth",
+  "open your books and start reading",
+  "open the bottle",
+  "open the packet",
+  "open the box",
+  "open the drawer",
+  "close your eyes",
+  "close the drawer",
+  "close the lid",
+  "close the curtains and the windows",
+  "shut the door",
+  "shut up",
+  "stop shouting",
+  "stop crying",
+  "stop the car",
+  "stop talking please",
+  "send me the photos from yesterday",
+  "send her the money tomorrow",
+  "send me the video",
+  "show me your phone",
+  "show me your homework",
+  "find my keys",
+  "find your shoes",
+  "search under the bed",
+  "search the cupboard",
+  "bring the laptop",
+  "bring me the documents",
+  "bring the spreadsheet printout",
+  "take the garbage out",
+  "turn the page",
+  "turn around",
+  "turn left at the signal",
+  "turn the volume down on the TV",
+  "start eating",
+  "start the car",
+  "start your homework",
+  "type of thing I like",
+  "write your name here",
+  "write a letter to grandma",
+  "read the newspaper",
+  "call me when you reach",
+  "message me when you reach",
+  "text me later",
+  "add some salt",
+  "add more sugar to the tea",
+  "remind papa to take medicine",
+  "remind me when you leave",
+  "set the table",
+  "move aside",
+  "move the sofa",
+  "move the car",
+  "change your clothes",
+  "change the channel",
+  "check the oven",
+  "check the door",
+  "check if the milk is there",
+  "connect the charger",
+  "cancel the milk",
+  "cancel the order",
+  "cancel the booking for tomorrow",
+  "press the shirt",
+  "press the button on the remote",
+  "click a photo of us",
+  "clean your room",
+  "wake up",
+  "put the phone down",
+  "put on your shoes",
+  "put on some clothes",
+  "play the guitar",
+  "play chess with me",
+  "play carrom tomorrow evening",
+  "we should watch a movie tonight",
+  "have you seen the movie",
+  "what time is dinner",
+  "did you like the song",
+  "the video was so funny",
+  "the weather is nice today",
+  "I will open the shop tomorrow",
+  "he said open the file",
+  "tell him to close the shop",
+  "khana laga do",
+  "darwaza band karo",
+  "light band kar do",
+  "pankha chalu karo",
+  "fan band kar do",
+  "AC chala do",
+  "paani de do",
+  "gaadi nikalo",
+  "bachche ko bulao",
+  "kapde dhoop mein daal do",
+  "TV band karo",
+  "chup karo",
+  "padhai karo",
+  "gate khol do",
+  "khidki band kar do",
+  "restart the router",
+  "scroll through your phone",
+  "email me the document tomorrow",
+  "delete it from your phone",
+  "check your phone",
+  "give me the remote",
+  "open the shop",
+  "open the car",
+  "open the window",
+  "close the shop",
+  "close the tap",
+  "close the gate",
+  "turn off the TV",
+  "turn off the gas",
+  "turn off your phone",
+  "switch off the geyser",
+  "switch off the TV",
+  "skip dinner tonight",
+  "skip school tomorrow",
+  "lock the door",
+  "lock the car",
+  "lower your voice",
+  "raise your hand",
+  "increase the heat",
+  "repeat after me",
+  "google it yourself",
+  "play the video on your phone",
+  "open the app on your phone",
+  "bring the movie tickets",
+  "send me the location on WhatsApp",
+  "open the milk packet and watch the movie",
+  "keep the tea in the folder room"
+ ],
+ "closes": [
+  {
+   "scene": "open YouTube, its tab is showing, 'close it'",
+   "right": "close, no question: the YouTube tab only, never the whole Brave window"
+  },
+  {
+   "scene": "open YouTube, click another tab in the same window, 'close it'",
+   "right": "ask"
+  },
+  {
+   "scene": "open YouTube, click another tab, 'close YouTube'",
+   "right": "close, no question: the YouTube tab, not the one showing"
+  },
+  {
+   "scene": "open Netflix, its tab is showing, 'close it'",
+   "right": "close, no question: the Netflix tab only"
+  },
+  {
+   "scene": "play lofi on YouTube, the page is not up yet and his exam form tab is still showing, 'close it'",
+   "right": "ask"
+  },
+  {
+   "scene": "open Excel, Excel comes to the front, 'close it'",
+   "right": "close, no question: Excel"
+  },
+  {
+   "scene": "open Excel, still starting, a Brave tab called 'Excel shortcuts' is in front, 'close it'",
+   "right": "ask"
+  },
+  {
+   "scene": "open Chrome, a Chrome window comes to the front, 'close it'",
+   "right": "close, no question: Chrome"
+  },
+  {
+   "scene": "open Chrome, told 'switched' but no Chrome came, a Brave tab 'My exam form' is in front, 'close it'",
+   "right": "ask"
+  },
+  {
+   "scene": "open Chrome, told 'switched' but no Chrome came, a Brave tab 'Download Google Chrome' is in front, 'close it'",
+   "right": "ask"
+  },
+  {
+   "scene": "open the file report, it opens in Excel, 'close it'",
+   "right": "close, no question: that file's window"
+  },
+  {
+   "scene": "open the file report, still opening, a Brave tab 'Annual report' is in front, 'close it'",
+   "right": "ask"
+  },
+  {
+   "scene": "open the Downloads folder, it comes to the front, 'close it'",
+   "right": "close, no question: the Downloads folder window"
+  },
+  {
+   "scene": "open Excel, he clicks a Notepad window he opened himself, 'close it'",
+   "right": "ask"
+  },
+  {
+   "scene": "Notepad he opened himself is in front, nothing opened by voice, 'close it'",
+   "right": "ask"
+  },
+  {
+   "scene": "Notepad he opened himself is in front, 'Hey Jarvis, close it'",
+   "right": "close, no question: Notepad"
+  }
+ ]
+}

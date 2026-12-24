@@ -107,7 +107,7 @@ class ToolsTest(unittest.TestCase):
 
     def test_an_easier_goal_asks_first(self):
         for goal, kind in (("set the YouTube quality to 1080p", "settings"),
-                           ("close this tab", "close"), ("like this video", "account"),
+                           ("close this tab", "close"), ("like this video", "like"),
                            ("sign in with my Google account", "signin")):
             FakeTask.made = []
             ask = self.t.plan("screen_task", {"goal": goal, "app": "youtube"}).run()
@@ -115,7 +115,8 @@ class ToolsTest(unittest.TestCase):
             self.assertEqual(ask.kind, kind, goal)
             self.assertEqual(FakeTask.made, [], goal)
             ask.resume()
-            self.assertEqual([g.kind for g in FakeTask.made[0].grants], [kind], goal)
+            self.assertEqual([g.kind for g in FakeTask.made[0].grants],
+                             [{"like": "account"}.get(kind, kind)], goal)
             self.assertEqual(FakeTask.made[0].window, 77, goal)    # YouTube's tab, up
 
     def test_a_free_goal_just_runs(self):
@@ -205,6 +206,29 @@ class ToolsTest(unittest.TestCase):
         self.assertEqual((g.kind, g.label, g.hwnd, g.host), ("account", "Like", 555,
                                                              "youtube.com"))
         self.assertEqual(FakeTask.made[1].window, 555)
+
+    def test_the_kinds_control_mode_reads(self):
+        for goal, kind in (("close this tab", "close"), ("close all tabs", "close_all"),
+                           ("like this video", "like"), ("sign out", "account_change"),
+                           ("turn on dark mode and text Mom hi", "mixed")):
+            ask = self.t._ask_first(goal, None)
+            self.assertEqual(ask.kind, kind, goal)
+            FakeTask.made = []
+            ask.resume()
+            self.assertEqual([g.kind for g in FakeTask.made[0].grants],
+                             [agent.easy_request(goal)])      # the grant is as before
+
+    def test_typing_given_by_control_mode_comes_without_enter(self):
+        for given in (False, True):
+            FakeTask.made = []
+            FakeTask.results = [agent.TaskResult(False, "Type it?", confirm={
+                "kind": "type", "question": 'Type "Rohan" into "Name"?', "text": "Rohan",
+                "label": "Name"})]
+            ask = self.t._run_screen("type Rohan in the name box")
+            self.assertEqual(ask.kind, "type")
+            ask.given = given
+            ask.resume()
+            self.assertEqual(FakeTask.made[1].grants[0].enter, not given)
 
     def test_a_message_needs_the_person_and_carries_proof_when_jarvis_opens_it(self):
         plan = self.t.plan("screen_task", {"goal": "send a WhatsApp saying hi",
@@ -355,6 +379,150 @@ def make_app(decided=("ignore", {})):
     a._flash = mock.Mock()
     a._log_command = mock.Mock()                 # never the owner's real command log
     return a, app_mod
+
+
+def room():
+    """Control mode as it stands without a conversation: a question goes through its door."""
+    return mock.Mock(talk=None, through_door=lambda name, run: (True, run()))
+
+
+class ControlModeTest(unittest.TestCase):
+    """Spoken in control mode, the ordinary things run without "allowed, allowed"
+    (design note: "it should close things ... more unrestricted")."""
+
+    def setUp(self):
+        from jarvis import wincontrol
+        from tests.test_wincontrol import FakeWorld
+        w = FakeWorld()
+        w.add_app(400, 40, "explorer.exe", "Downloads - File Explorer", cls="CabinetWClass")
+        w.add_app(300, 30, "spotify.exe", "Spotify Premium")
+        w.add_app(100, 10, "calc.exe", "Calculator")
+        w.add_app(500, 50, "excel.exe", "big.xlsx - Excel")
+        w.fg = 300
+        p = mock.patch.object(wincontrol, "WORLD", w)
+        p.start()
+        self.addCleanup(p.stop)
+        wincontrol.enable({})
+        self.addCleanup(wincontrol.disable)
+
+    def run_it(self, kind="close", text="close Spotify", control=True, meta=None,
+               result="Closed Spotify.", question="Close Spotify?", call=None):
+        a, _ = make_app()
+        a.control = room() if control else None
+        a.listener = mock.Mock()
+        a.listener.pc_sound.call_app.return_value = call
+        a._run_plan = lambda plan, *x, **k: plan.run()
+        ran, entry = [], {}
+        confirm = tools.Confirm(question, lambda: ran.append(1) or result, kind)
+        a._ask_confirm(text, confirm, entry, {"control": [entry]} if meta is None else meta)
+        return a, bool(ran), entry, confirm
+
+    def test_what_runs_and_what_still_asks(self):
+        said = {"settings": "turn Bluetooth on", "like": "like this video", "type": "type Spotify",
+                "signin": "sign in to Netflix"}
+        for kind in ("close", "settings", "like", "signin", "type"):
+            text = said.get(kind, "close Spotify")
+            a, ran, entry, confirm = self.run_it(kind, text, question=f"{text}?")
+            self.assertTrue(ran and confirm.given, kind)
+            self.assertIsNone(a._pending)
+            self.assertEqual(entry["outcome"], "done (confirmed): Closed Spotify.")
+        for kind in ("", "send", "chat", "task", "submit", "account", "account_change",
+                     "consent", "close_all", "mixed"):
+            a, ran, _, _ = self.run_it(kind)
+            self.assertFalse(ran, kind)
+            self.assertIn("confirm", a._pending)
+
+    def test_only_his_own_clear_words_in_the_mode(self):
+        for kw in ({"control": False}, {"meta": {}}, {"meta": {"alt": "x"}},
+                   {"meta": {"control": [], "unsure": True}}):
+            _, ran, _, confirm = self.run_it(**kw)
+            self.assertFalse(ran or confirm.given, kw)
+
+    def test_close_everything_asks_once_however_it_was_decided(self):
+        for text in ("close everything", "close all my tabs"):
+            self.assertFalse(self.run_it(text=text)[1], text)
+
+    def test_a_close_his_words_never_asked_for(self):
+        for text in ("play the next video", "exit full screen"):
+            self.assertFalse(self.run_it(text=text)[1], text)
+
+    def test_his_words_name_the_thing(self):
+        bt = {"kind": "settings", "question": "Turn off Bluetooth?"}
+        self.assertFalse(self.run_it(text="turn the lights off", **bt)[1])
+        self.assertTrue(self.run_it(text="turn the boots off", meta={
+            "control": [], "alt": "turn the bluetooth off"}, **bt)[1])
+        self.assertFalse(self.run_it(text="close Spotify without saving")[1])
+        self.assertFalse(self.run_it("signin", "press enter", question="Press Enter on this "
+                                     "signin page in Netflix?")[1])
+
+    def test_a_close_that_names_nothing(self):
+        """Without "Hey Jarvis", only the window his own last command dealt with."""
+        from jarvis import wincontrol
+        talk = {"control": [], "no_wake": True}
+        for his, meta, want in ((False, talk, False), (True, talk, True),
+                                (False, {"control": []}, True)):
+            with mock.patch.object(wincontrol, "is_his_last", return_value=his):
+                for text in ("close it", "close this", "close the window"):
+                    self.assertEqual(self.run_it(text=text, meta=dict(meta))[1], want, text)
+                for text in ("close Spotify", "close the Downloads folder"):
+                    self.assertTrue(self.run_it(text=text, meta=dict(meta),
+                                                question=f"{text}?")[1], text)
+
+    def test_a_window_in_the_room(self):
+        """Claude read these as the window in front."""
+        from jarvis import wincontrol
+        talk = {"control": [], "no_wake": True}
+        for text in ("close the window behind you", "close the window behind mom",
+                     "close the bedroom window", "close it before it rains"):
+            for q in ("Close this Excel window?", "Close the Brave window, with all its tabs?"):
+                self.assertFalse(self.run_it(text=text, question=q, meta=dict(talk))[1], text)
+        self.assertTrue(self.run_it(text="close excel", meta=dict(talk),
+                                    question="Close this Excel window?")[1])
+        with mock.patch.object(wincontrol, "match", return_value=("close_thing", {"what": "app", "app": "brave"})):
+            self.assertTrue(self.run_it(text="close the browser", meta=dict(talk), question=
+                                        "Close the Brave window, with all its tabs?")[1])
+
+    def test_a_call_is_never_closed_at_once(self):
+        for text, question, want in (
+                ("close this", "Close this Zoom window?", False),
+                ("close Zoom", "Close Zoom?", False),
+                ("close calculator", "Close Calculator?", True)):
+            self.assertEqual(self.run_it(text=text, question=question, call="Zoom")[1], want,
+                             text)
+
+    def test_never_round_and_round(self):
+        a, _ = make_app()
+        a.control = room()
+        a._run_plan = lambda plan, *x, **k: plan.run()
+        n = []
+
+        def again():
+            n.append(1)
+            return tools.Confirm("Close it?", again, "close")
+        a._ask_confirm("close it", again(), {}, {"control": []})
+        self.assertEqual(len(n), 1 + a.PRE_ALLOWED_MAX)
+        self.assertIn("confirm", a._pending)
+
+    def test_the_steps_after_it_still_run(self):
+        did = []
+
+        def plan_for(name, args):
+            if name == "close_thing":
+                return tools.Plan("close", lambda: tools.Confirm(
+                    "Close it?", lambda: did.append(args["app"]) or "Closed it.", "close"))
+            return tools.Plan("open", lambda: did.append(name))
+        steps = [{"tool": "close_thing", "args": {"app": "a"}},
+                 {"tool": "close_thing", "args": {"app": "b"}},
+                 {"tool": "open_app", "args": {}}]
+        for meta, want in (({"control": []}, ["a", "b", "open_app"]), ({}, [])):
+            a, _ = make_app()
+            a.control = mock.Mock()
+            a._plan_for = plan_for
+            a._run_plan = lambda plan, *x, **k: plan.run()
+            a._ran = mock.Mock()
+            did.clear()
+            a._run_steps("close spotify and calculator", steps, 0, None, {}, meta)
+            self.assertEqual(did, want)
 
 
 class AppConfirmTest(unittest.TestCase):

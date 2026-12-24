@@ -372,7 +372,10 @@ def ask_model(question: str, choices: list[str], text: str | None,
     t0 = time.monotonic()
     info["model"] = True
     try:
+        # Thinking off: Haiku 5.5 thinks by default, and thinking counts in the 8 tokens.
         resp = client.messages.create(model=MODEL, max_tokens=8, system=SYSTEM,
+                                      thinking={"type": "disabled"},
+                                      output_config={"effort": "low"},
                                       messages=[{"role": "user", "content": prompt}],
                                       timeout=TIMEOUT_S)
     except Exception as e:

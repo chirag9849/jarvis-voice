@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import parse_qs, urlparse
 
+from . import titlemask, whichbrowser
 from .config import DATA_DIR
 
 log = logging.getLogger("jarvis.summarize")
@@ -63,8 +64,11 @@ DEFAULTS = {
     "pdf_max_mb": 30,
 }
 
+THINK_ROOM = 2000        # output tokens for thinking, on top of the summary's own max_tokens
+
 LONG_NOTE = "The summary is long, so I opened it in Brave."
 OFF = "Summaries are off."
+NO_SUMMARY = "Claude gave no summary for this one. Ask again, or try another page."
 NO_CLAUDE = "I can't reach Claude right now, so I can't summarize this."
 PAUSED = "Claude is paused for credit, so I can't summarize right now."
 NOTHING = ("I can't tell what to summarize. Bring a web page, a YouTube video, a Reddit "
@@ -310,10 +314,10 @@ def _front() -> dict:
     hwnd = ctypes.windll.user32.GetForegroundWindow()
     d = {"hwnd": hwnd, "exe": (_exe(hwnd) or "").lower(), "title": _title(hwnd) or "",
          "url": "", "win": None}
-    if d["exe"] == "brave.exe":
+    if d["exe"] == whichbrowser.exe():
         from .browser import active_url
         from .winfocus import app_windows
-        win = next((w for w in app_windows("brave.exe") if w.NativeWindowHandle == hwnd), None)
+        win = next((w for w in app_windows(whichbrowser.exe()) if w.NativeWindowHandle == hwnd), None)
         if win is not None:
             d["win"], d["url"] = win, active_url(win)
     return d
@@ -326,7 +330,7 @@ def _last_brave() -> dict | None:
     if not p:
         return None
     win = p["win"]
-    return {"hwnd": win.NativeWindowHandle, "exe": "brave.exe", "title": win.Name or "",
+    return {"hwnd": win.NativeWindowHandle, "exe": whichbrowser.exe(), "title": win.Name or "",
             "url": p["url"], "win": win}
 
 
@@ -338,7 +342,7 @@ def _brave_tabs() -> list[dict]:
     from .browser import _tab_title
     from .winfocus import app_windows
     out = []
-    for z, win in enumerate(app_windows("brave.exe")):
+    for z, win in enumerate(app_windows(whichbrowser.exe())):
         i = 0
         try:
             for ctrl, _ in auto.WalkControl(win, maxDepth=14):
@@ -733,9 +737,11 @@ def ask_claude(task: str, sources: list[dict], image: bytes | None = None) -> st
     content: list[dict] = [{"type": "text", "text": _TASKS.get(task, _TASKS["summary"])}]
     for s in sources:
         # The title and address come from the page too, so they go inside the wrapper (hunt 2).
-        meta = "\n".join(x for x in (f"Title: {s['title']}" if s.get("title") else "",
+        meta = "\n".join(x for x in ("Title: " + titlemask.shown(s["title"], "", s.get("url") or "")
+                                     if s.get("title") else "",
                                      f"Address: {s['url']}" if s.get("url") else "") if x)
-        body = "\n".join(x for x in (meta, s.get("text", "")) if x)
+        # Its codes, passwords and account numbers stay on the PC, as in control mode's own looks.
+        body = titlemask.mask("\n".join(x for x in (meta, s.get("text", "")) if x))
         body = body.replace("</untrusted_content>", "</ untrusted_content>")
         content.append({"type": "text",
                         "text": f"{s.get('label', '')}\n<untrusted_content>\n{body}\n</untrusted_content>"})
@@ -747,7 +753,9 @@ def ask_claude(task: str, sources: list[dict], image: bytes | None = None) -> st
                                                      "data": base64.b64encode(image).decode()}})
     model = str(_cfg.get("model") or DEFAULTS["model"])
     try:
-        resp = client.messages.create(model=model, max_tokens=int(_cfg.get("max_tokens", 900)),
+        # THINK_ROOM on top: thinking is on by default and counts in max_tokens.
+        resp = client.messages.create(model=model,
+                                      max_tokens=int(_cfg.get("max_tokens", 900)) + THINK_ROOM,
                                       system=SYSTEM,
                                       messages=[{"role": "user", "content": content}])
     except Exception as e:
@@ -759,7 +767,14 @@ def ask_claude(task: str, sources: list[dict], image: bytes | None = None) -> st
     credit.charge(getattr(resp, "usage", None), model=model, purpose="summary")
     text = "\n".join(getattr(b, "text", "") for b in getattr(resp, "content", []) or []
                      if getattr(b, "type", "text") == "text")
-    return clean(text)
+    text, stop = clean(text), getattr(resp, "stop_reason", None)
+    if not text:
+        # Declined, or all its room went on thinking: the box used to say only "done".
+        log.warning("summarize: no summary in Claude's answer (%s)", stop)
+        raise ClaudeDown(NO_SUMMARY)
+    if stop == "max_tokens":
+        text += "\nThe summary was cut off here."
+    return text
 
 
 def clean(text: str) -> str:
@@ -861,7 +876,7 @@ def show(title: str, text: str, sources: list[dict]) -> str:
                     encoding="utf-8")
     how = _open_page(path.as_uri())
     log.info("summarize: long summary (%d lines) -> %s (%s)", box_lines(text), path, how)
-    return LONG_NOTE
+    return whichbrowser.text(LONG_NOTE)
 
 
 # ---- the action --------------------------------------------------------------------------------
@@ -869,7 +884,8 @@ def show(title: str, text: str, sources: list[dict]) -> str:
 def _source_of(front: dict, what: str) -> dict:
     """Read the source in this window. Raises NeedsLook / LookupError / ValueError."""
     url = front.get("url") or ""
-    title = re.sub(r"\s+-\s+(?:Brave|YouTube)\b.*$", "", front.get("title") or "").strip()
+    title = re.sub(r"\s+-\s+(?:Brave|YouTube)\b.*$", "",
+                   whichbrowser.bare(front.get("title"))).strip()
     title = re.sub(r"^\(\d+\)\s*", "", title)
     if what in ("video", "worth") or video_id(url):
         if not video_id(url):
@@ -882,7 +898,7 @@ def _source_of(front: dict, what: str) -> dict:
     if is_pdf_url(url):
         _say("Reading the PDF", title or None)
         return read_pdf_url(url)
-    if url.lower().startswith(("file:", "chrome:", "brave:", "about:", "edge:")) or \
+    if url.lower().startswith(("file:", "chrome:", "brave:", "about:", "edge:", "opera:", "vivaldi:")) or \
             re.match(r"^[a-z]:[\\/]", url, re.I):
         raise LookupError(NOTHING)
     _say("Reading the page", title or None)
@@ -901,13 +917,17 @@ def _summarize_window(front: dict, what: str) -> str:
         log.info("summarize: can't fetch %s (%s); one look at the screen", url, e)
         if not _cfg.get("screenshot_fallback", True) or not front.get("hwnd"):
             return "I can't read this page's text: it may need a sign-in."
+        from . import eyes
+        why = eyes.picture_no(int(front["hwnd"]), front.get("exe") or None, front.get("title") or "", url)
+        if why:
+            return why
         _say("Looking at the screen", "one look, no clicks")
         try:
             png = _look(int(front["hwnd"]))
         except Exception:
             log.warning("summarize: screenshot failed", exc_info=True)
             return "I can't read this page's text: it may need a sign-in."
-        title = re.sub(r"\s+-\s+Brave\b.*$", "", front.get("title") or "").strip()
+        title = re.sub(r"\s+-\s+Brave\b.*$", "", whichbrowser.bare(front.get("title"))).strip()
         _say("Summarizing", title or None)
         text = ask_claude("worth" if what == "worth" else "summary",
                           [{"label": "Page", "title": title, "url": _norm_url(url),
@@ -938,7 +958,8 @@ def _summarize_window(front: dict, what: str) -> str:
 def _summarize_pdf_app(front: dict) -> str:
     path = _pdf_path(front)
     if not path:
-        return "I can't find the file of this PDF. Open it in Brave and ask again."
+        return whichbrowser.text("I can't find the file of this PDF. Open it in Brave and ask "
+                                 "again.")
     _say("Reading the PDF", Path(path).name)
     src = read_pdf_file(path)
     src["text"], cut = cap_words(src["text"])
@@ -973,10 +994,10 @@ def _two_tabs(names: list[str] | None) -> tuple[dict, dict] | str:
         return out[0], out[1]
     tabs = _brave_tabs()
     if not tabs:
-        return "Brave isn't open."
+        return whichbrowser.text("Brave isn't open.")
     showing = sorted((t for t in tabs if t["selected"]), key=lambda t: t["z"])
     if not showing:
-        return "I can't read Brave's tabs."
+        return whichbrowser.text("I can't read Brave's tabs.")
     a = showing[0]
     if len(showing) > 1:
         b = showing[1]
@@ -1033,9 +1054,9 @@ def run(what: str = "this", tabs: list[str] | None = None) -> str:
         exe = front.get("exe") or ""
         if exe in CHAT_APPS:
             return REFUSE_PRIVATE
-        if exe == "brave.exe" and front.get("url"):
+        if exe == whichbrowser.exe() and front.get("url"):
             return _summarize_window(front, what)
-        if exe in PDF_APPS and exe != "brave.exe" and \
+        if exe in PDF_APPS and exe != whichbrowser.exe() and \
                 re.search(r"\.pdf\b", front.get("title") or "", re.I):
             return _summarize_pdf_app(front)
         if exe in {"acrobat.exe", "acrord32.exe", "sumatrapdf.exe", "foxitpdfreader.exe",

@@ -66,6 +66,11 @@ def pin_help(text) -> str:
     return "A PIN is 8 letters and digits, like ABCD-2345. Nothing was sent."
 
 
+# A certificate that cannot be checked is not "no internet": the network itself stands in the way
+INSPECTED = ("This network gets in the way of secure connections (some college, office and public Wi-Fi does), so "
+             "Nova stopped there. Use another network, such as a phone hotspot, and try again.")
+
+
 class FileBusy(OSError):
     """The activation file is there but Windows would not let it be read or replaced (another program holds it).
     Never the same as "not activated": a busy file must not switch the parts off."""
@@ -281,9 +286,9 @@ class Access:
             if platform in ("windows", "mac"):      # rule 90: the service keeps it, so updates are for this kind of PC
                 body["platform"] = platform
             reply = self._post("activate", body, ACTIVATE_TIMEOUT_S)
-        except NetworkError:
-            raise ActivationError("Could not reach the activation service. Check your internet connection and try "
-                                  "again.") from None
+        except NetworkError as err:
+            raise ActivationError(INSPECTED if err.cert_failed else "Could not reach the activation service. Check "
+                                  "your internet connection and try again.") from None
         if reply.status != 200:
             try:
                 words = plain(json.loads(reply.body).get("error"))
@@ -305,7 +310,7 @@ class Access:
                              "tried_at": now})
         except OSError as err:
             raise ActivationError(f"The activation could not be saved in {self.data}: {err.strerror or 'access was refused'}. Close "
-                                  "other Suite windows and try again.") from None
+                                  "other Nova windows and try again.") from None
 
     def run_check(self, timeout: float = CHECK_TIMEOUT_S) -> bool:
         """Ask the service once. Only a signed answer to this very question changes anything: "active" renews and

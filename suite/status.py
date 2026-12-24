@@ -60,13 +60,17 @@ def start_part(ctx: Ctx, part, wait_s: float = 8) -> tuple[bool, str]:
         return True, f"{part.title} is already running."
     need = missing_keys(ctx, part)
     if need:
+        from . import manage
+        manage.fill_shared_keys(ctx, [part])      # the key another app already has, when they share it
+        need = missing_keys(ctx, part)
+    if need:
         names = {k["env"]: k.get("name") or k.get("label") or k["env"] for k in list(part.keys) + list(part.inputs)}
         return False, (f"{part.title} needs {', '.join(names[e] for e in need)} first. Use Change keys, or Fix in "
                        "the setup list.")
     argv = resolve_argv(part, part.start, ctx.layout, ctx.platform)
     exe = Path(argv[0])
     if exe.is_absolute() and str(ctx.layout.venvs) in str(exe) and not exe.exists():
-        return False, f"{part.title} is not set up yet (its Python environment is missing). Use Fix in the setup list."
+        return False, f"{part.title} is not set up yet (the parts it runs on are missing). Press Fix under Setup checks."
     try:
         ctx.world.spawn(argv, cwd=str(part.folder))
     except OSError as err:
@@ -185,16 +189,16 @@ def checks(ctx: Ctx, quick: bool = False) -> list:
         if ctx.platform == "windows":
             ok = bool(ctx.state.read().get("check_task")) and (quick or ctx.world.task_exists(_check_name(ctx)))
             rows.append(_row("task:check", "", "Hourly access check", "OK" if ok else "NOT YET",
-                             "" if ok else "The task that checks access once an hour is not set up.", fix=not ok))
+                             "" if ok else "The hourly check is not set up yet.", fix=not ok))
     for p in selected:
         entry = ctx.state.part(p.id)
         venv_ok = venv_looks_made(ctx.layout, p.id, ctx.platform)
-        rows.append(_row(f"venv:{p.id}", p.id, f"{p.title}: Python environment", "OK" if venv_ok else "NOT YET",
+        rows.append(_row(f"venv:{p.id}", p.id, f"{p.title}: its own folder", "OK" if venv_ok else "NOT YET",
                          "" if venv_ok else "Not made yet.", fix=not venv_ok))
         if p.requirements:
             ok = venv_ok and entry.get("deps") == _requirements_hash(p) and bool(entry.get("deps"))
-            rows.append(_row(f"deps:{p.id}", p.id, f"{p.title}: packages", "OK" if ok else "NOT YET",
-                             "" if ok else "Not installed, or the list changed.", fix=not ok))
+            rows.append(_row(f"deps:{p.id}", p.id, f"{p.title}: the parts it runs on", "OK" if ok else "NOT YET",
+                             "" if ok else "Not downloaded yet, or an update needs other ones.", fix=not ok))
         if p.setup:
             done = entry.get("setup_done") if isinstance(entry.get("setup_done"), list) else []
             ok = all(setup_id(p.id, argv) in done for argv in p.setup)
@@ -202,7 +206,7 @@ def checks(ctx: Ctx, quick: bool = False) -> list:
                              "" if ok else "Not finished.", fix=not ok))
         for k in p.keys:
             saved = bool(ctx.world.get_user_env(k["env"]))
-            label = f"{p.title}: {k['env']}"
+            label = f"{p.title}: {k.get('name') or k['env']}"
             if saved:
                 rows.append(_row(f"key:{k['env']}", p.id, label, "OK", "Saved"))
             elif k["need"] == "required":
@@ -220,7 +224,7 @@ def checks(ctx: Ctx, quick: bool = False) -> list:
             name = entry.get("task_name") or tasks.task_name(p.id, p.task_name, ctx.trial)
             ok = bool(entry.get("task")) and (quick or ctx.world.task_exists(name))
             rows.append(_row(f"task:{p.id}", p.id, f"{p.title}: starts at sign-in", "OK" if ok else "NOT YET",
-                             "" if ok else "The sign-in task is not set up.", fix=not ok))
+                             "" if ok else "It does not start by itself yet.", fix=not ok))
     return rows
 
 
@@ -244,7 +248,7 @@ def statuses(ctx: Ctx, quick: bool = False) -> dict:
         elif running:
             word, note = "running", ""
         elif p.id in todo:
-            word, note = "needs attention", "See the setup list."
+            word, note = "needs attention", "See Setup checks."
         else:
             word, note = "stopped", ""
         entry = ctx.state.part(p.id)
@@ -273,13 +277,18 @@ def fix(ctx: Ctx, check_id: str, ask, ask_secret, say=print) -> bool:
         if ctx.trial:
             say("A trial install saves no keys.")
             return False
-        value = ask_secret(f"Type or paste {rest} (it is not shown), then press Enter:")
+        from . import manage
+        name = manage.entry_names(ctx, [rest])[0]
+        if rest in manage.fill_shared_keys(ctx, [p for p in ctx.selected() if any(k["env"] == rest for k in p.keys)]):
+            say(f"{name}: the one your other apps use is now used here too.")
+            return True
+        value = ask_secret(f"Type or paste your {name} (it is not shown), then press Enter:")
         try:
-            keys.save_key(ctx.world, ctx.parts, rest, value or "", trial=ctx.trial)
+            keys.save_key(ctx.world, ctx.parts, rest, value or "", trial=ctx.trial, share_with=ctx.selected())
         except keys.KeyProblem as err:
             say(str(err))
             return False
-        say(f"{rest} is saved.")
+        say(f"{name} is saved.")
         return True
     if kind == "input":
         from . import manage
@@ -453,7 +462,16 @@ def note_shortcut(ctx: Ctx, path: str) -> str | None:
     return None
 
 
+def readable(data):
+    """The same data with names Windows PowerShell 5.1 can read. Its ConvertFrom-Json refuses a whole line for one empty
+    name: the steps that belong to no app stood under "" in an install's last line, so the window never heard that the
+    install was finished and said "The install stopped" (seen on Windows, 24 Dec 2026)."""
+    if isinstance(data, dict):
+        return {(str(k) or "suite"): readable(v) for k, v in data.items()}
+    return [readable(v) for v in data] if isinstance(data, (list, tuple)) else data
+
+
 def as_json(data) -> str:
     # plain ASCII: on Windows a pipe to PowerShell is in the ANSI code page (and -E keeps PYTHONIOENCODING out), so a
     # title outside it would crash the print or arrive garbled. ConvertFrom-Json turns the \u escapes back.
-    return json.dumps(data, ensure_ascii=True)
+    return json.dumps(readable(data), ensure_ascii=True)

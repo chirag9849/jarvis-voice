@@ -483,7 +483,7 @@ class FlowTest(unittest.TestCase):
         got = inst.click_number(target(inst, "Like").n)
         self.assertIsInstance(got, tools.Confirm)
         self.assertEqual(got.question, "Click 'Like' on YouTube? Say 'allowed, allowed'.")
-        self.assertEqual(got.kind, "account")
+        self.assertEqual(got.kind, "like")
         self.assertEqual(desk.clicks, [])
         done = got.resume()
         self.assertTrue(done.startswith("Clicked"), done)
@@ -657,6 +657,53 @@ class FlowTest(unittest.TestCase):
         inst.show()
         self.assertEqual(len(inst.shown.targets), 150)
         self.assertEqual(inst.shown.targets[0].name, "B0")
+
+
+class PlaceNameTest(unittest.TestCase):
+    """A friendly name only at the site's own address; every other address shows itself."""
+
+    def test_the_real_sites_keep_their_names(self):
+        for host, name in (
+                ("youtube.com", "YouTube"), ("m.youtube.com", "YouTube"), ("music.youtube.com", "YouTube"),
+                ("netflix.com", "Netflix"), ("open.spotify.com", "Spotify"), ("google.com", "Google"),
+                ("mail.google.com", "Google"), ("docs.google.com", "Google"), ("google.de", "Google"),
+                ("github.com", "GitHub"), ("gist.github.com", "GitHub"), ("in.linkedin.com", "LinkedIn"),
+                ("old.reddit.com", "Reddit"), ("amazon.in", "Amazon"), ("amazon.com", "Amazon"),
+                ("music.amazon.in", "Amazon"), ("amazon.de", "Amazon"), ("instagram.com", "Instagram"),
+                ("chatgpt.com", "ChatGPT"), ("behance.net", "Behance"), ("x.com", "X"), ("twitter.com", "X"),
+                ("Amazon.In.", "Amazon"), ("amazon.co.uk", "amazon.co.uk"), ("google.co.in", "google.co.in"),
+                ("news.example.org", "news.example.org")):
+            self.assertEqual(L.place_name("brave.exe", host), name, host)
+        for exe, name in (("spotify.exe", "Spotify"), ("notepad.exe", "Notepad"), ("brave.exe", "Brave")):
+            self.assertEqual(L.place_name(exe, ""), name)
+
+    def test_no_other_address_gets_a_name(self):
+        names = set(L.SITE_NAMES.values())
+        for core in L.SITE_NAMES:
+            for host in (f"{core}.shop", f"{core}.xyz", f"{core}.co", f"{core}.com.co", f"{core}.ai", f"{core}.io",
+                         f"{core}-pay.com", f"pay-{core}.com", f"{core}pay.com", f"my{core}.com", f"{core}.evil.com",
+                         f"{core}.com.evil.com", f"{core}.com-login.net", f"www.{core}.evil.in", f"{core}.pages.dev",
+                         f"{core}.com.shop", f"{core}", f"pay.{core}.shop", f"{core}..com", f"{core}_.com"):
+                got = L.place_name("brave.exe", host)
+                self.assertEqual(got, host)
+                self.assertNotIn(got, names)
+        for host in ("arnazon.com", "amaz0n.com", "somebody.github.io", "sites.google.com", "script.google.com",
+                     "amazon.com.secure-pay.in", "192.168.1.5"):
+            self.assertEqual(L.place_name("brave.exe", host), host)
+
+    def test_letters_that_only_look_like_ours_are_seen(self):
+        for host, shown in (("\u0430mazon.com", "xn--mazon-3ve.com"), ("goog\u04cfe.com", None),
+                            ("ama\u200bzon.com", None), ("pay.\u0430m\u0430zon.in", None)):
+            got = L.place_name("brave.exe", host)
+            self.assertTrue(got.isascii() and "xn--" in got, got)
+            if shown:
+                self.assertEqual(got, shown)
+
+    def test_the_question_names_the_address(self):
+        from jarvis import typer
+        ctx = typer.Ctx(1, "brave.exe", "Amazon.in", "https://amazon.shop/pay", "ok", "", (0, 0, 9, 9),
+                        typer._host("https://amazon.shop/pay"))
+        self.assertEqual(typer._place(ctx), "amazon.shop")
 
 
 class ModuleTest(unittest.TestCase):

@@ -13,6 +13,7 @@ import threading
 log = logging.getLogger("jarvis")
 _lock = threading.Lock()
 _sink = None
+_hold = None
 
 
 def set_sink(fn) -> None:
@@ -20,6 +21,19 @@ def set_sink(fn) -> None:
     global _sink
     with _lock:
         _sink = fn
+
+
+def set_hold(fn) -> None:
+    """Control mode (jarvis.control_live): fn() waits while the running task is paused
+    because he uses the PC, and returns True when the screen must be looked at afresh."""
+    global _hold
+    _hold = fn
+
+
+def hold() -> bool:
+    """Right before looking or acting. Outside control mode: False, at once."""
+    fn = _hold
+    return bool(fn()) if fn is not None else False
 
 
 def say(status: str, text: str | None = None) -> None:

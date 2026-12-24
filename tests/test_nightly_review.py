@@ -77,8 +77,9 @@ ANSWER = {
 
 
 class FakeClient:
-    def __init__(self, answer):
+    def __init__(self, answer, stop="end_turn"):
         self.calls = []
+        self.stop = stop
         self.messages = SimpleNamespace(create=self.create)
         self.answer = answer
 
@@ -87,6 +88,7 @@ class FakeClient:
         text = self.answer if isinstance(self.answer, str) else json.dumps(self.answer)
         return SimpleNamespace(content=[SimpleNamespace(type="text", text="```json\n" + text +
                                                         "\n```")],
+                               stop_reason=self.stop,
                                usage=SimpleNamespace(input_tokens=1000, output_tokens=200))
 
 
@@ -153,7 +155,9 @@ class ApplyTest(Base):
     def test_valid_fixes_and_rules_are_applied_the_rest_refused(self):
         res, client = self.review()
         call = client.calls[0]
-        self.assertEqual(call["model"], "claude-sonnet-5-5")
+        self.assertEqual(call["model"], "claude-sonnet-5-6")
+        self.assertEqual(call["thinking"], {"type": "adaptive"})
+        self.assertEqual(call["output_config"], {"effort": "medium"})
         self.assertIn("<log>", call["messages"][0]["content"])
         self.charged.assert_called_once()
         self.assertEqual(self.charged.call_args[1]["purpose"], "nightly review")
@@ -181,6 +185,17 @@ class ApplyTest(Base):
         self.memory.learn_rule.assert_not_called()
         for name in ("learned_fixes.json", "learn_report.md", "learn_note.json"):
             self.assertFalse((self.dir / name).exists(), name)
+
+    def test_an_answer_that_ended_early_is_an_error_not_an_empty_night(self):
+        for stop in ("max_tokens", "refusal"):
+            res = nr.run(self.dir, client=FakeClient(ANSWER, stop), memory=self.memory,
+                         now=NOW, out=lambda s: None)
+            self.assertIn(stop, res.error)
+            self.assertEqual(res.fixes, [])
+            self.assertFalse((self.dir / "learned_fixes.json").exists())
+            self.assertIn("Not reviewed", (self.dir / "learn_report.md")
+                          .read_text(encoding="utf-8"))
+        self.memory.learn_rule.assert_not_called()
 
     def test_nothing_failed_no_call(self):
         (self.dir / "command_log.jsonl").write_text(json.dumps(ROWS[1]) + "\n",

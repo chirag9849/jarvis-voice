@@ -347,5 +347,56 @@ class Thread(Base):
         self.assertFalse(timers.running())
 
 
+class ClockTimeTimers(Base):
+    """His log of 29 Nov 2026: "Set a 12:45 PM timer" got "I can't set timers yet", "Stop
+    the 12:46 timer that we set" became a to-do. START is 5:32 pm."""
+
+    def test_a_timer_until_a_clock_time(self):
+        for said, secs in {
+                "Set a 5:45 PM timer.": 13 * 60,
+                "set a timer for 5:45 pm": 13 * 60,
+                "set a timer until 6": 28 * 60,
+                "set a timer till 6 o'clock": 28 * 60,
+                "Set a 35 minute reminder.": 35 * 60,
+                "remind me in half an hour": 30 * 60}.items():
+            with self.subTest(said):
+                self.assertEqual(timers.match(said), ("timer", {"op": "set", "seconds": secs}))
+
+    def test_an_unclear_clock_time_is_left_alone(self):
+        for said in ("timer for 5:30", "set a timer for 25:70 pm", "set a timer for 13 pm"):
+            with self.subTest(said):
+                self.assertIsNone(timers.match(said))
+
+    def test_stop_the_one_that_ends_then(self):
+        self.run_plan("set a timer for 5:45 pm")
+        self.run_plan("set a 35 minute timer")
+        self.assertEqual(self.run_plan("Stop the 5:45 timer that we set."),
+                         "Cancelled the timer.")
+        self.assertEqual([t["seconds"] for t in timers.active()], [35 * 60])
+        self.assertEqual(self.run_plan("cancel the 20 minute timer"),
+                         "No timer of 20 minutes is running.")
+        self.run_plan("cancel the 35 minute timer")
+        self.assertEqual(timers.active(), [])
+
+    def test_a_box_that_fails_to_show_is_tried_again(self):
+        self.run_plan("remind me in 10 minutes to call back")
+        self.clock.add(600)
+        show, self.hooks.show_until_input = self.hooks.show_until_input, None   # broken
+        with self.assertLogs("jarvis.timers", "ERROR"):
+            self.assertEqual(timers.tick(), timers.SHOW_AGAIN_S)
+        self.hooks.show_until_input = show
+        self.clock.add(5)
+        timers.tick()
+        self.assertEqual(len(self.hooks.shown), 1)
+        self.assertIn("call back", self.hooks.shown[0][0].lower())
+        timers.tick()
+        self.assertEqual(len(self.hooks.shown), 1)              # once only
+
+    def test_the_day_goes_before_the_time_not_into_the_words(self):
+        t = timers.add(600, kind="reminder", text="look at the oven")
+        line = timers.offline_text(t, self.clock() + 86400)
+        self.assertRegex(line, r"look at the oven.* yesterday at 5:42 pm")
+
+
 if __name__ == "__main__":
     unittest.main()

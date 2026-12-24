@@ -34,6 +34,7 @@ import time
 from pathlib import Path
 
 from . import wispr
+from . import timing
 
 log = logging.getLogger("jarvis")
 
@@ -162,6 +163,7 @@ def dictate(listener, cancel=None, say=None, silence_s: float = SILENCE_S,
         if not EXE.exists():
             return "Handy isn't installed where I expect it."
         say("Handy", "Starting the app…")
+        timing.effect()
         os.startfile(str(EXE))
         if not wispr._wait(running, 15.0, 0.5):
             return "Handy didn't start."

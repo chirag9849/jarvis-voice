@@ -28,6 +28,8 @@ from ctypes import wintypes
 
 import numpy as np
 
+from . import control_tier, timing
+from . import keepoff
 from .island import THEME_NAMES, Island, State, dots_pill, spring
 
 log = logging.getLogger("jarvis")
@@ -245,6 +247,7 @@ class OtherScreens:
         self.world = world
         self.pool: list[int] = []                  # windows made so far, reused
         self.spots: list[tuple[int, float, int, int]] = []    # (hwnd, scale, x, y)
+        self.rooms: list[tuple] = []               # the same pills: (width, height, work area)
         self.shown = False
         self._last = None
         self._failed = False
@@ -270,18 +273,21 @@ class OtherScreens:
                 x = left + (right - left - w) // 2
                 y = top + gap if position == "top" else bottom - gap - ph
                 self.spots.append((hwnd, s, x, y))
+                self.rooms.append((w, ph, (left, top, right, bottom)))
             except Exception:
                 log.warning("overlay: couldn't place the dots on a screen", exc_info=True)
         return len(self.spots)
 
-    def tick(self, t: float, opacity: float) -> None:
+    def tick(self, t: float, opacity: float, keep=None) -> None:
+        """keep: the text box he or Jarvis writes in; a pill steps aside for it."""
         if not self.spots:
             return
-        key = (int(t / self.FRAME_S), round(opacity, 2))
+        key = (int(t / self.FRAME_S), round(opacity, 2), keep)
         if key == self._last:
             return
         self._last = key
-        for hwnd, s, x, y in self.spots:
+        for (hwnd, s, x, y), (w, ph, area) in zip(self.spots, self.rooms):
+            x, y = keepoff.clear_of(x, y, w, ph, keep, area, round(10 * s))
             ok = self.world.draw(hwnd, dots_pill(s, self.theme, t, opacity), x, y)
             if not ok and not self._failed:
                 self._failed = True
@@ -298,7 +304,7 @@ class OtherScreens:
                     self.world.hide(hwnd)
                 except Exception:
                     pass
-        self.spots, self.shown, self._last = [], False, None
+        self.spots, self.rooms, self.shown, self._last = [], [], False, None
 
 
 def screen(where: str = "active") -> tuple[tuple[int, int, int, int], float]:
@@ -332,6 +338,56 @@ last_error = 0          # Windows' error code of the last failed update_layered
 SHAKE_S = 0.5           # the restricted box shakes this long,
 SHAKE_PX = 9            # this far each way at first (x the screen's scale),
 SHAKE_HZ = 9.0          # this many times a second, dying away
+# Written answers (control mode): how long a page stays.
+READ_WPM = 200          # reading speed, words a minute
+PAGE_MIN_S = 6.0        # a page is never up for less than this
+LINGER_S = 4.0          # the last page stays this much longer, then the box fades
+CHIPS = {"listening": "Listening", "working": "Working"}
+CARD_TITLES = {"step": "Waiting for \u201callowed\u201d",
+               "money": "\u20b9 MONEY \u00b7 waiting for \u201callowed\u201d",
+               "delete": "DELETE FOR GOOD \u00b7 waiting for \u201callowed\u201d",
+               "hand": "Your turn", "stopped": "Stopped.", "expired": "Time ran out"}
+ASK_ALLOWED = 'Say "allowed" to do it, or "terminate"'
+# money and deleting for good: one word is not enough, `line` ends with what to say
+ASK_STOP = 'Or say "terminate"'
+SAY = " Say: "
+HAND_BACK = "Type it yourself, I'll carry on."
+STOPPED_HOLD_S = 1.0    # late calls of the stopped run can't cover "Stopped." this long
+
+
+def plain_line(text: str) -> str:
+    """One line as it is: no line breaks (a name from a page must not forge a second
+    line) and no characters that turn the writing round ("exe.pdf")."""
+    bad = {*range(0x202a, 0x202f), *range(0x2066, 0x206a), 0x200e, 0x200f, 0x061c}
+    return " ".join("".join(c for c in str(text) if ord(c) not in bad).split())
+
+
+def read_seconds(words: int) -> float:
+    return max(PAGE_MIN_S, words * 60.0 / READ_WPM)
+
+
+class _Answer:
+    """The answer or question in the box (kept after it fades, so "more" brings it back)."""
+
+    def __init__(self, text: str, choices: tuple = (), question: bool = False,
+                 timeout: float | None = None):
+        self.text, self.choices, self.question = text, choices, question
+        self.card = ""          # "step" / "money" / "delete" / "hand" / "stopped" / "expired"
+        self.ask = ""           # a card's second line
+        self.seconds = 0.0      # a permission's time to live
+        self.page = 0
+        self.held = False
+        self.chip = ""          # "Listening" / "Working"
+        self.hint = ""          # control(..., hint): stays until changed
+        self.note = ""          # what else was said meanwhile (heard words, a message)
+        self.note_red = False
+        now = time.monotonic()
+        self.page_t0 = self.fed = now
+        self.until = now + timeout if timeout else None      # a question's time limit
+        self.floor_w = 0
+        self.floor_h: dict = {}
+
+
 
 
 def shake_dx(dt: float, scale: float = 1.0) -> int:
@@ -534,10 +590,83 @@ class Overlay:
         _save_theme(new)
         return new
 
+    _steady = None           # control mode: the small box shown while nothing else is
+    _steady_up = False
+
+    def steady(self, text: str | None) -> None:
+        """Control mode is on: a small box stays whenever the box would be hidden, so it is
+        always plain that Jarvis listens. None: as before."""
+        self._put("steady", (text,))
+
+    # ---- written answers, questions, control mode's state (2026-12-22) ------------
+
+    def answer(self, text: str) -> None:
+        """A written answer to read: comfortable lines, paragraphs, "1." / "-" lists and
+        **bold**; never cut, in pages ("1 of 2") if long. It stays for its reading time
+        and then fades, unless held. A later listening() / working() / message() goes
+        inside its box instead of replacing it."""
+        self._put("answer", (text,))
+
+    def answer_add(self, piece: str) -> None:
+        """The next piece of an answer that is still arriving (the first one opens it)."""
+        self._q.put(("answer_add", (piece,)))     # masked once joined, not by piece
+
+    def answer_next(self) -> None:
+        """"More": the next page (brings a faded answer back)."""
+        self._put("answer_turn", (1,))
+
+    def answer_back(self) -> None:
+        self._put("answer_turn", (-1,))
+
+    def hold(self) -> None:
+        """Keep the answer up: no page turning, no fading, until clear() or a new one."""
+        self._put("hold", ())
+
+    def question(self, text: str, choices=(), timeout: float | None = None) -> None:
+        """"Jarvis asks": stays until clear(), a new answer / question, or `timeout` s."""
+        from .redact import mask
+        self._put("question", (text, tuple(mask(str(c)) for c in choices), timeout))
+
+    def permission(self, line: str, money: bool = False, for_good: bool = False,
+                   seconds: float = 60) -> None:
+        """A step waiting for "allowed": `line` says exactly what will happen, shown
+        whole, with how to answer and a countdown; money and deleting for good look
+        different. Only another card, answer or question, or clear(), takes it away;
+        after `seconds` it says it was not done."""
+        self._put("card", ("delete" if for_good else "money" if money else "step",
+                           line, ASK_STOP if money or for_good else ASK_ALLOWED.replace("allowed", control_tier.ask_word(), 1),
+                           float(seconds)))
+
+    def hand_over(self, what: str = "") -> None:
+        """His turn (a password, a code, a CAPTCHA); stays until clear() or the next
+        card or answer."""
+        self._put("card", ("hand", what, HAND_BACK, 0.0))
+
+    def stopped(self, done: str = "", not_done: str = "") -> None:
+        """"Stopped.": whole in the very next frame, over anything, no animation."""
+        if done and not_done:
+            done, not_done = "Done: " + done, "Not done: " + not_done
+        self._q.put(("stopped", (done, not_done)))
+
+    def control(self, state: str | None, hint: str = "") -> None:
+        """Control mode's quiet state: "listening", "working" or None, and a one-line
+        hint. Beside an answer if one is up, else a small box; (None, "") closes it."""
+        self._put("control", (state, hint))
+
+    def clear(self) -> threading.Event:
+        """Close the answer, question and control state (a steady box comes back)."""
+        done = threading.Event()
+        self._q.put(("clear", (done,)))
+        return done
+
     def hide(self) -> threading.Event:
         done = threading.Event()
         self._q.put(("hide", (done,)))
         return done
+
+    def call(self, fn) -> None:
+        """Run fn(root) on the Tk thread: another module's small window (jarvis.passwords)."""
+        self._q.put(("call", (fn,)))
 
     def close(self) -> None:
         self._q.put(("close", ()))
@@ -636,6 +765,8 @@ class Overlay:
 
     def _target(self) -> tuple[int, int]:
         isl = self.island
+        if self.st.mode == "answer":
+            return self._answer_target(isl)
         lay = isl.layout(self.st)
         if lay.pages > 1:                         # last resort only: page through the text
             page = int((time.monotonic() - self._page_t0) / isl.PAGE_S)
@@ -645,6 +776,9 @@ class Overlay:
         return lay.w, lay.h
 
     def _set(self, **kw) -> None:
+        if self._steady_up:
+            self._steady_up = False
+            self._fit(*screen(self._where()))    # it has been up for long: his screen now
         kw.setdefault("restricted", False)       # red only for the restricted message
         kw.setdefault("full", False)             # every line only for a full message
         if kw.get("text", self.st.text) != self.st.text:
@@ -653,6 +787,7 @@ class Overlay:
             setattr(self.st, k, v)
         if not self._visible or self._hiding is not None:
             self._show()
+        timing.shown(self.st.mode)
 
     def _show(self) -> None:
         if self._hiding is not None:              # came back while fading out
@@ -662,7 +797,9 @@ class Overlay:
             self._capture_mode()
             # Pick the screen each time it appears (not while it's up, so it never jumps
             # mid-command when Jarvis brings Brave forward on another screen).
+            self._mon = _monitor(self._where())
             self._fit(*screen(self._where()))
+            self._watch_text_box(True)
             self._dots_open()
             tw, th = self._target()
             # Springs open from a small pill, like the Dynamic Island.
@@ -678,21 +815,38 @@ class Overlay:
         self._op_target = float(self.cfg.get("opacity", 1.0))
 
     def _do_listening(self, prompt: str | None = None) -> None:
+        if self._next_order():
+            return
+        if self._answer_up:
+            return self._aside(chip="Listening", note=prompt or "")
         self._set(mode="listening", status="Listening for your answer" if prompt else "Listening",
                   text=prompt or "", action="", error=False, dim_text=bool(prompt))
 
     def _do_partial(self, text: str) -> None:
+        if self._next_order():
+            return
+        if self._answer_up:
+            return self._aside(note=text or "")
         if self.st.mode not in ("listening", "thinking") or not self._visible:
             return
         self.st.text, self.st.dim_text = text or "", True
 
     def _do_thinking(self, text: str | None) -> None:
+        if self._next_order():
+            return
+        if self._answer_up:
+            return self._aside(chip="Working", note=text or "")
         kw = {"mode": "thinking", "status": "Working on it", "dim_text": False, "action": ""}
         if text:
             kw["text"] = text
         self._set(**kw)
 
     def _do_working(self, status: str, text: str | None) -> None:
+        if self._next_order():
+            return
+        if self._answer_up:
+            return self._aside(chip="Working",
+                               note=text or ("" if status == "Working on it" else status))
         kw = {"mode": "thinking", "status": status, "action": "", "error": False,
               "dim_text": False}
         if text:
@@ -700,25 +854,61 @@ class Overlay:
         self._set(**kw)
 
     def _do_final(self, text: str, action: str | None) -> None:
+        if self._next_order():
+            return
+        if self._answer_up:
+            return self._aside(chip="", note=action or text)
         self._set(mode="done", status="Got it", text=text, action=action or "", error=False,
                   dim_text=False)
         self._shimmer_at = time.monotonic()
 
     def _do_message(self, text: str, status: str, error: bool, full: bool = False) -> None:
+        if self._answer_up:
+            if self._ans.card or (not full and len(text) <= 200):     # a short word: under the answer
+                return self._aside(chip="", note=text, red=error)
+            self._answer_up = False               # a long reply takes the box
         self._set(mode="message", status=status, text=text, action="", error=error,
                   dim_text=False, full=full)
         self._shimmer_at = time.monotonic()
 
     def _do_restricted(self, text: str, status: str) -> None:
+        if self._answer_up:
+            self._shake_at = time.monotonic()
+            return self._aside(chip="", note=text, red=True)
         self._set(mode="message", status=status, text=text, action="", error=True,
                   dim_text=False, restricted=True)
         self._shimmer_at = self._shake_at = time.monotonic()
 
     def _do_prompt(self, text: str, status: str, note: str | None) -> None:
+        if self._answer_up:
+            return self._aside(chip="Listening", note=" ".join(x for x in (text, note) if x))
         self._set(mode="listening", status=status, text=text, action=note or "",
                   error=False, dim_text=False)
 
+    def _do_steady(self, text: str | None) -> None:
+        was, self._steady = self._steady_up, text
+        if text and (was or not self._visible or self._hiding is not None):
+            self._show_steady()
+        elif not text and was:
+            self._steady_up = False
+            self._do_hide(threading.Event())
+
+    def _show_steady(self) -> None:
+        self._set(mode="message", status="Control mode", text=self._steady, action="",
+                  error=False, dim_text=True)
+        self._steady_up = True
+
     def _do_hide(self, done: threading.Event) -> None:
+        if self._answer_up:                      # an answer outlives the action that hid it
+            self._aside(chip="", note="")
+            done.set()
+            return
+        self._control_up = False
+        if self._steady:
+            if not self._steady_up:
+                self._show_steady()
+            done.set()
+            return
         if not self._visible:
             done.set()
             return
@@ -727,6 +917,224 @@ class Overlay:
         self._hiding = done
         self._op_target = 0.0
 
+    # ---- answers (Tk thread) -------------------------------------------------------
+
+    _ans: _Answer | None = None
+    _answer_up = False                # it is what the box shows now
+    _control_up = False               # the small control box is what the box shows now
+
+    def _do_answer(self, text: str) -> None:
+        if text.startswith("Stopped."):          # the stop's report: at once, over anything
+            return self._do_stopped(text[len("Stopped."):].strip(), "")
+        self._open_answer(_Answer(text))
+
+    def _do_answer_add(self, piece: str) -> None:
+        from .redact import mask
+        a = self._ans
+        if a is not None and a.card and self._answer_up:
+            return                               # a late stream must not cover a card
+        if a is None or a.question or a.card:
+            return self._open_answer(_Answer(mask(piece)))
+        a.text = mask(a.text + piece)
+        a.fed = time.monotonic()
+        if not self._answer_up:                  # it faded during a long gap: back, same page
+            a.page_t0 = a.fed
+            self._answer_show()
+        else:
+            self._answer_refresh()
+
+    def _do_question(self, text: str, choices: tuple, timeout: float | None) -> None:
+        self._open_answer(_Answer(text, choices, question=True, timeout=timeout))
+
+    def _do_card(self, kind: str, text: str, ask: str, seconds: float) -> None:
+        text = plain_line(text)
+        if ask == ASK_STOP:                      # what to say goes on its own line
+            head, say, words = text.rpartition(SAY)     # the last one is the core's
+            if say:
+                text = head + "\n" + say.lstrip() + words
+        a = _Answer(text)
+        a.card, a.ask, a.seconds = kind, ask, seconds
+        if seconds:
+            a.until = a.page_t0 + seconds
+        self._open_answer(a)
+        self._instant()
+
+    def _do_stopped(self, done: str, not_done: str) -> None:
+        a = _Answer("\n".join(plain_line(x) for x in (done, not_done) if x))
+        a.card = "stopped"
+        self._open_answer(a)
+        self._instant()
+
+    def _instant(self) -> None:
+        """This frame shows the whole card: no spring, no fade."""
+        self._hiding, was = None, self._hiding
+        if was is not None:
+            was.set()
+        self._shake_at = self._shimmer_at = -10.0
+        self._w, self._h = self._target()
+        self._vw = self._vh = 0.0
+        self._op = self._op_target = float(self.cfg.get("opacity", 1.0))
+        self._render()
+
+    def _card_just_stopped(self) -> bool:
+        a = self._ans
+        return bool(self._answer_up and a.card == "stopped"
+                    and time.monotonic() - a.page_t0 < STOPPED_HOLD_S)
+
+    def _next_order(self) -> bool:
+        """"Stopped." gives way to what comes next, but not to the stopped run's late
+        calls. True: this call is to be ignored."""
+        a = self._ans
+        if not (self._answer_up and a.card in ("stopped", "expired")):
+            return False
+        if self._card_just_stopped():
+            return True
+        self._answer_up = False
+        return False
+
+    def _open_answer(self, a: _Answer) -> None:
+        old = self._ans
+        if old is not None and self._answer_up and not old.card:
+            a.hint = old.hint
+        self._ans = a
+        self._answer_show()
+
+    def _answer_show(self) -> None:
+        if self._steady_up or self._control_up:
+            self._steady_up = self._control_up = False
+            self._mon = _monitor(self._where())
+            self._fit(*screen(self._where()))    # up for long: his screen now
+        self._answer_up = True
+        a = self._ans
+        status = CARD_TITLES[a.card] if a.card else "Jarvis asks" if a.question else "Jarvis"
+        self.st = State("answer", status, extra=self._answer_extra())
+        if not self._visible or self._hiding is not None:
+            self._show()
+        timing.shown(self.st.mode)
+
+    def _answer_extra(self) -> dict:
+        a = self._ans
+        note = "  ".join(x for x in (a.note, a.hint) if x)
+        if a.card:
+            left = max(0.0, a.until - time.monotonic()) if a.seconds and a.until else None
+            return {"card": a.card, "text": a.text, "ask": a.ask, "note": note,
+                    "note_red": a.note_red,
+                    "secs": None if left is None else math.ceil(left - 1e-6),
+                    "frac": None if left is None else round(left / a.seconds, 3)}
+        return {"text": a.text or "\u2026", "choices": a.choices, "question": a.question,
+                "chip": a.chip, "note": note, "note_red": a.note_red,
+                "floor_w": a.floor_w, "floor_h": a.floor_h.get(a.page, 0)}
+
+    def _answer_refresh(self) -> None:
+        self.st.extra = self._answer_extra()
+
+    def _answer_target(self, isl) -> tuple[int, int]:
+        lay = isl.layout(self.st, self._ans.page if self._ans else 0)
+        a = self._ans
+        if a is not None and self._answer_up:    # it only grows while you read it
+            a.page = lay.page
+            a.floor_w = max(a.floor_w, lay.w)
+            a.floor_h[a.page] = max(a.floor_h.get(a.page, 0), lay.h)
+        self._layout = lay
+        return lay.w, lay.h
+
+    def _aside(self, chip: str | None = None, note: str | None = None,
+               red: bool = False) -> None:
+        """Something happened while an answer is up: show it in the box, keep the answer."""
+        a = self._ans
+        if chip is not None:
+            a.chip = chip
+        if note is not None:
+            if a.note and not note:              # the foot goes: the box may shrink again
+                a.floor_h.clear()
+            a.note, a.note_red = note, red
+        self._answer_refresh()
+
+    def _do_control(self, state: str | None, hint: str) -> None:
+        chip = CHIPS.get(state or "", "")
+        if self._answer_up:
+            if self._ans.hint and not hint:
+                self._ans.floor_h.clear()
+            self._ans.hint = hint
+            return self._aside(chip=chip)
+        if not chip and not hint:
+            if self._control_up:
+                self._do_hide(threading.Event())
+            return
+        self._set(mode="thinking" if state == "working" else "message",
+                  status="Control mode" if chip else "Jarvis",
+                  text=hint or chip, action="", error=False, dim_text=not hint)
+        self._control_up = True
+
+    def _do_answer_turn(self, step: int) -> None:
+        a = self._ans
+        if a is None or a.card:                  # "more" never revives a dead request
+            return
+        a.page_t0 = a.fed = time.monotonic()
+        if not self._answer_up:
+            self._answer_show()                  # builds the layout: the pages are known
+        lay = self.island.layout(self.st, a.page)
+        a.page = max(0, min(lay.pages - 1, lay.page + step))
+        self._answer_refresh()
+
+    def _do_hold(self) -> None:
+        a = self._ans
+        if a is None or a.card:
+            return
+        a.held, a.until = True, None
+        if not self._answer_up:
+            self._answer_show()
+
+    def _do_clear(self, done: threading.Event) -> None:
+        self._ans = None
+        was = self._answer_up or self._control_up
+        self._answer_up = self._control_up = False
+        if was:
+            self._do_hide(done)
+        else:
+            done.set()
+
+    def _answer_tick(self, now: float) -> None:
+        """Turn the page when it has been read; fade after the last one."""
+        a = self._ans
+        if not self._answer_up or a is None or a.held:
+            return
+        if a.card:
+            return self._card_tick(a, now)
+        if a.question:
+            if a.until is not None and now >= a.until:
+                return self._answer_fade()
+        lay = self.island.layout(self.st, a.page)
+        read = read_seconds(lay.words)
+        if a.page < lay.pages - 1:
+            if now - a.page_t0 >= read:
+                a.page, a.page_t0 = a.page + 1, now
+                self._answer_refresh()
+        elif a.question:
+            if lay.pages > 1 and now - a.page_t0 >= read:      # round again, until answered
+                a.page, a.page_t0 = 0, now
+                self._answer_refresh()
+        elif now >= max(a.page_t0 + read, a.fed) + LINGER_S:
+            self._answer_fade()
+
+    def _card_tick(self, a: _Answer, now: float) -> None:
+        if a.card == "hand":
+            return
+        if a.seconds:                            # waiting for "allowed"
+            if now < a.until:
+                return self._answer_refresh()
+            line = "Not done: " + a.text.split("\n")[0]
+            a.card, a.text, a.ask, a.seconds = "expired", line, "", 0.0
+            a.note, a.page_t0, a.until = "", now, None
+            self.st.status = CARD_TITLES["expired"]
+            return self._answer_refresh()
+        if now - a.page_t0 >= read_seconds(len(a.text.split())):
+            self._answer_fade()
+
+    def _answer_fade(self) -> None:
+        self._answer_up = False
+        self._do_hide(threading.Event())
+
     def _do_theme(self, name: str) -> None:
         self.theme = name
         self._fit_key = None                     # rebuilt for the new look
@@ -734,6 +1142,13 @@ class Overlay:
             self._fit(self.work, self.s)         # same screen while it's up
         else:
             self._fit(*screen(self._where()))
+
+    def _do_call(self, fn) -> None:
+        try:
+            fn(self.root)
+        except Exception as e:                   # never the text: a password may be in it
+            import logging
+            logging.getLogger("jarvis").error("a window didn't open (%s)", type(e).__name__)
 
     def _do_close(self) -> None:
         self.root.quit()
@@ -793,6 +1208,8 @@ class Overlay:
                                                        self.s)
         y = (top + self.margin - p if self.cfg.get("position") == "top"
              else bottom - self.margin - fh + p)
+        cx, cy = keepoff.clear_of(x + p, y + p, w, h, self._text_box(), self.work, round(12 * self.s))
+        x, y = cx - p, cy - p
         behind = None
         if getattr(self, "_live", False) and self.theme == "glass":   # Sui is solid
             try:
@@ -834,6 +1251,8 @@ class Overlay:
         delay = self.SLOW_MS
         try:
             if self._visible:
+                self._answer_tick(time.monotonic())
+                self._follow(time.monotonic())
                 tw, th = self._target()
                 if self._hiding is not None:      # shrink back into a small pill
                     tw, th = tw * 0.6, self.island.h0 * 0.8
@@ -841,9 +1260,12 @@ class Overlay:
                 elapsed = min(0.06, max(0.004, now - getattr(self, "_last_tick", now)))
                 self._last_tick = now
                 steps = max(1, round(elapsed / (1 / 120)))      # real time, small steps
+                damping = 33.0 if self._answer_up else 22.0     # answers never bounce
                 for _ in range(steps):
-                    self._w, self._vw = spring(self._w, self._vw, tw, elapsed / steps)
-                    self._h, self._vh = spring(self._h, self._vh, th, elapsed / steps)
+                    self._w, self._vw = spring(self._w, self._vw, tw, elapsed / steps,
+                                               damping=damping)
+                    self._h, self._vh = spring(self._h, self._vh, th, elapsed / steps,
+                                               damping=damping)
                 step = 0.12 if self._op_target > self._op else 0.16
                 self._op = (min(self._op_target, self._op + step) if self._op_target > self._op
                             else max(self._op_target, self._op - step))
@@ -853,6 +1275,7 @@ class Overlay:
                 if self._hiding is not None and self._op <= 0.0:
                     user32.ShowWindow(self._hwnd(), SW_HIDE)
                     self._dots_close()
+                    self._watch_text_box(False)
                     self._visible = False
                     self.st = State()
                     self._hiding.set()
@@ -880,11 +1303,40 @@ class Overlay:
         except Exception:
             log.warning("overlay: the other screens' dots failed", exc_info=True)
 
+    _box = None                       # keepoff.TextBox, while the box shows
+
+    def _text_box(self):
+        return self._box.rect() if self._box is not None else None
+
+    def _watch_text_box(self, on: bool) -> None:
+        if self._box is None and on:
+            self._box = keepoff.TextBox()
+        if self._box is not None:
+            self._box.watch(on)
+
+    _mon, _away_since, _looked = None, None, 0.0
+
+    def _follow(self, now: float) -> None:
+        """Control mode's box is up for long: it goes along to the screen that is worked on, else only the dots are
+        there. An answer he may be reading stays, and so does the box of a single command."""
+        if not (self._steady or self._control_up) or self._answer_up or self._hiding is not None or \
+                now - self._looked < 0.25:
+            return
+        self._looked, at = now, _monitor(self._where())
+        if not at or at == self._mon:
+            self._away_since = None
+        elif self._away_since is None:
+            self._away_since = now               # a window that only flashes up doesn't count
+        elif now - self._away_since >= 0.5:
+            self._away_since, self._mon = None, at
+            self._fit(*monitor_area(at))
+            self._dots_open()
+
     def _dots_tick(self) -> None:
         d = getattr(self, "_dots", None)
         if d is not None:
             try:
-                d.tick(time.monotonic() - self._t0, self._op)
+                d.tick(time.monotonic() - self._t0, self._op, self._text_box())
             except Exception:
                 log.warning("overlay: the other screens' dots failed", exc_info=True)
                 d.close()

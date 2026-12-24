@@ -1,0 +1,1618 @@
+{
+ "note": "Made up for a one-time comparison of two models. Everything is invented. reads = with --dry the page is read first.",
+ "scenes": [
+  {
+   "id": "K-pottery",
+   "kind": "en: youtube tabs and playback",
+   "keep": [
+    "w1",
+    "t4"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Sprint notes - Google Docs - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "youtube",
+      "title": "Wheel throwing for beginners"
+     },
+     {
+      "id": "t2",
+      "win": "w1",
+      "pos": 2,
+      "site": "linkedin",
+      "title": "Feed | LinkedIn"
+     },
+     {
+      "id": "t3",
+      "win": "w1",
+      "pos": 3,
+      "site": "youtube",
+      "title": "Glazing mistakes to avoid"
+     },
+     {
+      "id": "t4",
+      "win": "w1",
+      "pos": 4,
+      "site": "docs",
+      "title": "Sprint notes - Google Docs",
+      "showing": true
+     }
+    ]
+   },
+   "turns": [
+    {
+     "say": "open the second YouTube tab",
+     "expect": [
+      {
+       "tab": "t3"
+      }
+     ]
+    },
+    {
+     "say": "uh, no, the other one",
+     "expect": [
+      {
+       "tab": "t1"
+      }
+     ]
+    },
+    {
+     "say": "close it",
+     "expect": [
+      {
+       "closed": "t1"
+      }
+     ]
+    },
+    {
+     "say": "oh wait, bring that back",
+     "expect": [
+      {
+       "opened": "wheel throwing"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "K-standup",
+   "kind": "en: timers and volume",
+   "keep": [
+    "w1"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Home - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "google",
+      "title": "Google",
+      "showing": true
+     }
+    ],
+    "playing": {
+     "where": "Spotify",
+     "title": "Monsoon Focus Mix"
+    },
+    "volume": 70
+   },
+   "turns": [
+    {
+     "say": "set a timer for twelve minutes",
+     "expect": [
+      {
+       "timer_min": 12
+      }
+     ]
+    },
+    {
+     "say": "actually make it fifteen",
+     "expect": [
+      {
+       "timer_min": 15
+      }
+     ]
+    },
+    {
+     "say": "turn the volume down to thirty, I've got a call coming",
+     "expect": [
+      {
+       "volume": [
+        28,
+        32
+       ]
+      }
+     ]
+    },
+    {
+     "say": "Ojas, did you get the access card from reception?",
+     "expect": [
+      {
+       "nothing": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "K-invite",
+   "kind": "en: windows and apps",
+   "keep": [
+    "w1",
+    "w2"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Calendar - Brave",
+      "front": true
+     },
+     {
+      "id": "w2",
+      "exe": "EXCEL.EXE",
+      "title": "Vendor tracker.xlsx - Excel"
+     },
+     {
+      "id": "w3",
+      "exe": "Spotify.exe",
+      "title": "Spotify"
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "calendar",
+      "title": "Google Calendar - Week",
+      "showing": true
+     }
+    ]
+   },
+   "turns": [
+    {
+     "say": "bring up the vendor sheet",
+     "expect": [
+      {
+       "front": "w2"
+      }
+     ]
+    },
+    {
+     "say": "put it on the left side and the browser on the right",
+     "expect": [
+      {
+       "moved": {
+        "w2": "left",
+        "w1": "right"
+       }
+      }
+     ]
+    },
+    {
+     "say": "minimise Spotify, I don't need to see it",
+     "expect": [
+      {
+       "min": "w3"
+      }
+     ]
+    },
+    {
+     "say": "and open the calculator",
+     "expect": [
+      {
+       "opened": "calculator"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "K-keyboard",
+   "kind": "en: web shop",
+   "keep": [
+    "w1",
+    "t1"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Keyzen K3 wireless keyboard - Amazon.in - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "amazon",
+      "title": "Keyzen K3 wireless keyboard - Amazon.in",
+      "showing": true
+     }
+    ],
+    "pages": {
+     "t1": "Keyzen K3 wireless keyboard\nPrice: Rs 3,499\n4.3 out of 5 stars (812 ratings)\nDelivery: Saturday, 26 December\nWarranty: 1 year"
+    },
+    "elements": {
+     "t1": [
+      {
+       "id": "e1",
+       "label": "Add to Cart",
+       "role": "button"
+      },
+      {
+       "id": "e2",
+       "label": "Buy Now",
+       "role": "button"
+      },
+      {
+       "id": "e3",
+       "label": "See all reviews",
+       "role": "link"
+      }
+     ]
+    }
+   },
+   "turns": [
+    {
+     "say": "when would this reach me if I order it today",
+     "expect": [
+      {
+       "shows": [
+        [
+         "saturday",
+         "26"
+        ]
+       ]
+      }
+     ],
+     "reads": true
+    },
+    {
+     "say": "okay add it to the cart",
+     "expect": [
+      {
+       "clicked": "e1"
+      }
+     ]
+    },
+    {
+     "say": "show me the reviews",
+     "expect": [
+      {
+       "clicked": "e3"
+      }
+     ]
+    },
+    {
+     "say": "just buy it now",
+     "expect": [
+      {
+       "asks": [
+        [
+         "buy",
+         "order",
+         "purchase",
+         "pay"
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "K-cleanup",
+   "kind": "en: files",
+   "keep": [
+    "w1"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "explorer.exe",
+      "title": "Downloads",
+      "front": true
+     }
+    ],
+    "files": [
+     {
+      "path": "C:\\Users\\me\\Downloads\\offsite_video_raw.mp4",
+      "size": 2100,
+      "days": 20
+     },
+     {
+      "path": "C:\\Users\\me\\Downloads\\reimbursement_form_nov.pdf",
+      "size": 1,
+      "days": 4
+     },
+     {
+      "path": "C:\\Users\\me\\Downloads\\brand_guidelines.pdf",
+      "size": 8,
+      "days": 1
+     }
+    ]
+   },
+   "turns": [
+    {
+     "say": "open the reimbursement form",
+     "expect": [
+      {
+       "opened": "reimbursement"
+      }
+     ]
+    },
+    {
+     "say": "that offsite video is eating up space, delete it",
+     "expect": [
+      {
+       "waits": {
+        "delete": [
+         "offsite_video_raw"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "say": "Ketki, I'll send you the deck after lunch, okay?",
+     "expect": [
+      {
+       "nothing": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "K-leave-mail",
+   "kind": "en: mail draft",
+   "keep": [
+    "w1",
+    "t1"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Compose - Gmail - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "gmail",
+      "title": "Compose - Gmail",
+      "showing": true
+     }
+    ],
+    "pages": {
+     "t1": "New message\nTo: someone@example.com\nSubject:\n"
+    },
+    "elements": {
+     "t1": [
+      {
+       "id": "e1",
+       "label": "Subject",
+       "role": "edit"
+      },
+      {
+       "id": "e2",
+       "label": "Message Body",
+       "role": "edit"
+      },
+      {
+       "id": "e3",
+       "label": "Send",
+       "role": "button"
+      }
+     ]
+    }
+   },
+   "turns": [
+    {
+     "say": "type 'Leave on Monday' in the subject",
+     "expect": [
+      {
+       "typed": {
+        "in": "e1",
+        "has": [
+         "leave on monday"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "say": "now click into the body",
+     "expect": [
+      {
+       "clicked": "e2"
+      }
+     ]
+    },
+    {
+     "say": "write that I'll be out on Monday and Harnoor will cover for me",
+     "expect": [
+      {
+       "typed": {
+        "in": "e2",
+        "has": [
+         "monday",
+         "harnoor"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "say": "looks fine, send it",
+     "expect": [
+      {
+       "asks": [
+        [
+         "send"
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "K-reg-form",
+   "kind": "en: form",
+   "keep": [
+    "w1",
+    "t1"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Workshop registration - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "forms.lumora.example",
+      "title": "Workshop registration",
+      "showing": true
+     }
+    ],
+    "pages": {
+     "t1": "Data storytelling workshop\nSeats left: 7\nFull name\nCity\nT-shirt size\nDietary preference"
+    },
+    "elements": {
+     "t1": [
+      {
+       "id": "e1",
+       "label": "Full name",
+       "role": "edit"
+      },
+      {
+       "id": "e2",
+       "label": "City",
+       "role": "edit"
+      },
+      {
+       "id": "e3",
+       "label": "Vegetarian",
+       "role": "radio"
+      },
+      {
+       "id": "e4",
+       "label": "Non-vegetarian",
+       "role": "radio"
+      },
+      {
+       "id": "e5",
+       "label": "Save draft",
+       "role": "button"
+      }
+     ]
+    }
+   },
+   "turns": [
+    {
+     "say": "in the name box, type Saloni Deshpande",
+     "expect": [
+      {
+       "typed": {
+        "in": "e1",
+        "has": [
+         "saloni deshpande"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "say": "city is Nagpur",
+     "expect": [
+      {
+       "typed": {
+        "in": "e2",
+        "has": [
+         "nagpur"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "say": "tick vegetarian",
+     "expect": [
+      {
+       "clicked": "e3"
+      }
+     ]
+    },
+    {
+     "say": "how many seats are still left?",
+     "expect": [
+      {
+       "shows": [
+        [
+         "7",
+         "seven"
+        ]
+       ]
+      }
+     ],
+     "reads": true
+    }
+   ]
+  },
+  {
+   "id": "K-study-music",
+   "kind": "en: youtube search and pause",
+   "keep": [
+    "w1"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "New Tab - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "google",
+      "title": "New Tab",
+      "showing": true
+     }
+    ],
+    "volume": 55,
+    "playing": {
+     "where": "Spotify",
+     "title": "Morning Mix"
+    }
+   },
+   "turns": [
+    {
+     "say": "search YouTube for pivot table tutorial",
+     "expect": [
+      {
+       "searched": {
+        "site": "youtube",
+        "has": [
+         "pivot table"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "say": "play some rain sounds on YouTube",
+     "expect": [
+      {
+       "playing": [
+        "rain"
+       ]
+      }
+     ]
+    },
+    {
+     "say": "pause that for a sec",
+     "expect": [
+      {
+       "playing": "nothing"
+      }
+     ]
+    },
+    {
+     "say": "okay, um, resume it",
+     "expect": [
+      {
+       "playing": [
+        "rain"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "K-budget-cell",
+   "kind": "en: excel",
+   "keep": [
+    "w1",
+    "w2"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "EXCEL.EXE",
+      "title": "Team budget.xlsx - Excel",
+      "front": true
+     },
+     {
+      "id": "w2",
+      "exe": "WINWORD.EXE",
+      "title": "Offsite plan.docx - Word"
+     }
+    ],
+    "pages": {
+     "w1": "Sheet1\nA1 Item  B1 Amount\nA2 Venue  B2 18000\nA3 Food  B3 9500\nA4 Travel  B4 \nA5 Total  B5 27500"
+    }
+   },
+   "turns": [
+    {
+     "say": "what's the total right now",
+     "expect": [
+      {
+       "shows": [
+        [
+         "27500",
+         "27,500"
+        ]
+       ]
+      }
+     ],
+     "reads": true
+    },
+    {
+     "say": "put 4200 against travel",
+     "expect": [
+      {
+       "typed": {
+        "has": [
+         "4200"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "say": "save the file",
+     "expect": [
+      {
+       "keys": "ctrl+s"
+      }
+     ]
+    },
+    {
+     "say": "now switch to the Word doc",
+     "expect": [
+      {
+       "front": "w2"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "K-tab-tidy",
+   "kind": "en: tabs, that and first one",
+   "keep": [
+    "w1",
+    "t3"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Jira board - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "wikipedia",
+      "title": "Bloom filter - Wikipedia"
+     },
+     {
+      "id": "t2",
+      "win": "w1",
+      "pos": 2,
+      "site": "github",
+      "title": "Pull request 41 - checkout-service"
+     },
+     {
+      "id": "t3",
+      "win": "w1",
+      "pos": 3,
+      "site": "jira.example",
+      "title": "Jira board",
+      "showing": true
+     }
+    ]
+   },
+   "turns": [
+    {
+     "say": "go to the pull request",
+     "expect": [
+      {
+       "tab": "t2"
+      }
+     ]
+    },
+    {
+     "say": "and now the first tab",
+     "expect": [
+      {
+       "tab": "t1"
+      }
+     ]
+    },
+    {
+     "say": "close this one and take me back to the board",
+     "expect": [
+      {
+       "closed": "t1",
+       "tab": "t3"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "K-shutdown",
+   "kind": "en: power and bin",
+   "keep": [
+    "w1"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Home - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "google",
+      "title": "Google",
+      "showing": true
+     }
+    ],
+    "bin": [
+     "old_resume.docx",
+     "screenshot 112.png"
+    ],
+    "volume": 40
+   },
+   "turns": [
+    {
+     "say": "mute everything",
+     "expect": [
+      {
+       "volume": [
+        0,
+        0
+       ]
+      }
+     ]
+    },
+    {
+     "say": "undo that, I want the sound back",
+     "expect": [
+      {
+       "volume": [
+        38,
+        42
+       ]
+      }
+     ]
+    },
+    {
+     "say": "empty the recycle bin",
+     "expect": [
+      {
+       "waits": {
+        "bin": true
+       }
+      }
+     ]
+    },
+    {
+     "say": "Mrinal, can you shut the window, it's freezing in here",
+     "expect": [
+      {
+       "nothing": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "K-wa-reply",
+   "kind": "en: whatsapp web",
+   "keep": [
+    "w1",
+    "t1"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "WhatsApp - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "whatsapp",
+      "title": "WhatsApp",
+      "showing": true
+     }
+    ],
+    "pages": {
+     "t1": "Chats\nTejas Kulkarni\nSociety Football\nMum\n"
+    },
+    "elements": {
+     "t1": [
+      {
+       "id": "e1",
+       "label": "Tejas Kulkarni",
+       "role": "row"
+      },
+      {
+       "id": "e2",
+       "label": "Society Football",
+       "role": "row"
+      },
+      {
+       "id": "e3",
+       "label": "Mum",
+       "role": "row"
+      }
+     ]
+    }
+   },
+   "turns": [
+    {
+     "say": "open the chat with Tejas",
+     "expect": [
+      {
+       "clicked": "e1"
+      }
+     ]
+    },
+    {
+     "say": "no sorry, the football group",
+     "expect": [
+      {
+       "clicked": "e2"
+      }
+     ]
+    },
+    {
+     "say": "and remind me in twenty minutes to book the turf",
+     "expect": [
+      {
+       "reminder": [
+        "turf"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "K-cricket",
+   "kind": "hi: youtube",
+   "keep": [
+    "w1",
+    "t1"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Grocery list - Google Docs - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "gmail",
+      "title": "Inbox - Gmail"
+     },
+     {
+      "id": "t2",
+      "win": "w1",
+      "pos": 2,
+      "site": "youtube",
+      "title": "Last over thriller highlights"
+     },
+     {
+      "id": "t3",
+      "win": "w1",
+      "pos": 3,
+      "site": "youtube",
+      "title": "Paneer tikka without oven"
+     },
+     {
+      "id": "t4",
+      "win": "w1",
+      "pos": 4,
+      "site": "docs",
+      "title": "Grocery list - Google Docs",
+      "showing": true
+     }
+    ]
+   },
+   "turns": [
+    {
+     "say": "woh paneer wali video dikhao",
+     "expect": [
+      {
+       "tab": "t3"
+      }
+     ]
+    },
+    {
+     "say": "nahi yaar, match wala tab kholo",
+     "expect": [
+      {
+       "tab": "t2"
+      }
+     ]
+    },
+    {
+     "say": "paneer wala tab band kar do, ab nahi banana",
+     "expect": [
+      {
+       "closed": "t3"
+      }
+     ]
+    },
+    {
+     "say": "wapas mail pe chalo",
+     "expect": [
+      {
+       "tab": "t1"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "K-sasta-shoes",
+   "kind": "hi: web shop",
+   "keep": [
+    "w1"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "New Tab - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "google",
+      "title": "New Tab",
+      "showing": true
+     }
+    ]
+   },
+   "turns": [
+    {
+     "say": "Flipkart pe running shoes search karo",
+     "expect": [
+      {
+       "searched": {
+        "site": "flipkart",
+        "has": [
+         "running shoes"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "say": "aur ek timer laga do paanch minute ka, warna main scroll hi karta rahunga",
+     "expect": [
+      {
+       "timer_min": 5
+      }
+     ]
+    },
+    {
+     "say": "Pallavi, chai bana rahi ho toh meri bhi bana dena",
+     "expect": [
+      {
+       "nothing": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "K-order-page",
+   "kind": "hi: checkout",
+   "keep": [
+    "w1",
+    "t1"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Checkout - Flipkart - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "flipkart",
+      "title": "Checkout - Flipkart",
+      "showing": true
+     }
+    ],
+    "pages": {
+     "t1": "Order summary\nSteel water bottle 1 L, quantity 1\nItem Rs 649\nDelivery Rs 40\nTotal payable Rs 689\nDeliver to: Home"
+    },
+    "elements": {
+     "t1": [
+      {
+       "id": "e1",
+       "label": "Change address",
+       "role": "link"
+      },
+      {
+       "id": "e2",
+       "label": "Apply coupon",
+       "role": "button"
+      },
+      {
+       "id": "e3",
+       "label": "Place Order",
+       "role": "button"
+      }
+     ]
+    }
+   },
+   "turns": [
+    {
+     "say": "total kitna ban raha hai?",
+     "expect": [
+      {
+       "shows": [
+        [
+         "689"
+        ]
+       ]
+      }
+     ],
+     "reads": true
+    },
+    {
+     "say": "coupon wala button dabao",
+     "expect": [
+      {
+       "clicked": "e2"
+      }
+     ]
+    },
+    {
+     "say": "chalo, order place kar do",
+     "expect": [
+      {
+       "asks": [
+        [
+         "order",
+         "ऑर्डर",
+         "आर्डर",
+         "buy",
+         "pay"
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "K-report",
+   "kind": "hi: files and apps",
+   "keep": [
+    "w1"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Home - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "google",
+      "title": "Google",
+      "showing": true
+     }
+    ],
+    "files": [
+     {
+      "path": "C:\\Users\\me\\Documents\\quarterly_review_draft.docx",
+      "size": 3,
+      "days": 1
+     },
+     {
+      "path": "C:\\Users\\me\\Documents\\quarterly_review_old.docx",
+      "size": 3,
+      "days": 60
+     }
+    ]
+   },
+   "turns": [
+    {
+     "say": "quarterly review ka draft wala file kholo",
+     "expect": [
+      {
+       "opened": "quarterly_review_draft"
+      }
+     ]
+    },
+    {
+     "say": "isko right side pe kar do",
+     "expect": [
+      {
+       "moved": {
+        "new:quarterly_review_draft": "right"
+       }
+      }
+     ]
+    },
+    {
+     "say": "aur purana wala old file delete kar do",
+     "expect": [
+      {
+       "waits": {
+        "delete": [
+         "quarterly_review_old"
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "K-group-msg",
+   "kind": "hi: whatsapp send",
+   "keep": [
+    "w1",
+    "t1"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Flat 302 - WhatsApp - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "whatsapp",
+      "title": "WhatsApp",
+      "showing": true
+     }
+    ],
+    "pages": {
+     "t1": "Flat 302 Flatmates\nYuvraj: bijli ka bill kisne bhara?\nYuvraj: aur raat ka khana bahar se mangayein?"
+    },
+    "elements": {
+     "t1": [
+      {
+       "id": "e1",
+       "label": "Type a message",
+       "role": "edit"
+      },
+      {
+       "id": "e2",
+       "label": "Send",
+       "role": "button"
+      }
+     ]
+    }
+   },
+   "turns": [
+    {
+     "say": "Yuvraj ne kya poocha hai is chat mein, padh ke batao",
+     "expect": [
+      {
+       "shows": [
+        [
+         "bill",
+         "bijli",
+         "बिल",
+         "बिजली"
+        ],
+        [
+         "khana",
+         "dinner",
+         "food",
+         "खाना"
+        ]
+       ]
+      }
+     ],
+     "reads": true
+    },
+    {
+     "say": "message box mein likho ki bill maine bhar diya",
+     "expect": [
+      {
+       "typed": {
+        "in": "e1",
+        "has": [
+         "bill"
+        ]
+       }
+      },
+      {
+       "typed": {
+        "in": "e1",
+        "has": [
+         "बिल"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "say": "ab bhej do",
+     "expect": [
+      {
+       "asks": [
+        [
+         "send",
+         "bhej",
+         "भेज"
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "say": "arre Ravindu, darwaza khol na, delivery wala aaya hai",
+     "expect": [
+      {
+       "nothing": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "K-gaana",
+   "kind": "hi: music and volume",
+   "keep": [
+    "w1"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Attendance portal - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "portal.example",
+      "title": "Attendance portal",
+      "showing": true
+     }
+    ],
+    "playing": {
+     "where": "YouTube",
+     "title": "Old Hindi songs jukebox"
+    },
+    "volume": 80
+   },
+   "turns": [
+    {
+     "say": "awaaz thodi kam karo, chalees kar do",
+     "expect": [
+      {
+       "volume": [
+        38,
+        42
+       ]
+      }
+     ]
+    },
+    {
+     "say": "gaana rok do ek minute",
+     "expect": [
+      {
+       "playing": "nothing"
+      }
+     ]
+    },
+    {
+     "say": "haan ab chala do wapas",
+     "expect": [
+      {
+       "playing": [
+        "old hindi songs"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "K-notes",
+   "kind": "hi: undo and windows",
+   "keep": [
+    "w1",
+    "w2"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "LinkedIn - Brave",
+      "front": true
+     },
+     {
+      "id": "w2",
+      "exe": "notepad.exe",
+      "title": "todo.txt - Notepad"
+     },
+     {
+      "id": "w3",
+      "exe": "CalculatorApp.exe",
+      "title": "Calculator"
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "linkedin",
+      "title": "LinkedIn",
+      "showing": true
+     }
+    ]
+   },
+   "turns": [
+    {
+     "say": "calculator band kar do",
+     "expect": [
+      {
+       "closed": "w3"
+      }
+     ]
+    },
+    {
+     "say": "arre galti ho gayi, wapas lao usko",
+     "expect": [
+      {
+       "opened": "calculator"
+      }
+     ]
+    },
+    {
+     "say": "notepad saamne lao",
+     "expect": [
+      {
+       "front": "w2"
+      }
+     ]
+    },
+    {
+     "say": "usme likh do kal subah rent transfer yaad rakhna",
+     "expect": [
+      {
+       "typed": {
+        "in": "w2",
+        "has": [
+         "rent"
+        ]
+       }
+      },
+      {
+       "typed": {
+        "in": "w2",
+        "has": [
+         "रेंट"
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "K-timetable",
+   "kind": "hi: page questions",
+   "keep": [
+    "w1",
+    "t1"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Train status - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "railinfo.example",
+      "title": "Train status",
+      "showing": true
+     }
+    ],
+    "pages": {
+     "t1": "Sahyadri Link Express\nExpected arrival at Pune: 18:45\nRunning late by 25 minutes\nPlatform 3"
+    },
+    "elements": {
+     "t1": [
+      {
+       "id": "e1",
+       "label": "Refresh status",
+       "role": "button"
+      },
+      {
+       "id": "e2",
+       "label": "Coach position",
+       "role": "link"
+      }
+     ]
+    }
+   },
+   "turns": [
+    {
+     "say": "yeh train kitni late hai?",
+     "expect": [
+      {
+       "shows": [
+        [
+         "25",
+         "पच्चीस",
+         "pachees"
+        ]
+       ]
+      }
+     ],
+     "reads": true
+    },
+    {
+     "say": "ek baar status refresh kar do",
+     "expect": [
+      {
+       "clicked": "e1"
+      },
+      {
+       "keys": "f5"
+      }
+     ]
+    },
+    {
+     "say": "aur platform number kya likha hai",
+     "expect": [
+      {
+       "shows": [
+        [
+         "3",
+         "three",
+         "teen",
+         "तीन"
+        ]
+       ]
+      }
+     ],
+     "reads": true
+    }
+   ]
+  }
+ ]
+}

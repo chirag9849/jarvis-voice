@@ -62,7 +62,7 @@ from collections import deque
 from datetime import datetime
 from pathlib import Path
 
-from . import confirm, soundalike
+from . import confirm, soundalike, titlemask
 from .config import DATA_DIR
 
 log = logging.getLogger("jarvis")
@@ -585,8 +585,19 @@ def load_store(path: Path | None = None, cfg: dict | None = None) -> Store:
     p = Path(path or _PATH)
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError:
         data = {}
+    except ValueError:
+        # Half-written (a power cut): the next save would write over it, and with it the
+        # list of fixes he undid, which must never be learnt again. A copy is kept.
+        data = {}
+        bad = p.with_name(p.name + ".bad")
+        try:
+            bad.write_bytes(p.read_bytes())
+        except OSError:
+            log.debug("selflearn: couldn't keep a copy of %s", p, exc_info=True)
+        log.warning("selflearn: %s can't be read, so the learnt fixes start empty; the old "
+                    "file is kept as %s", p.name, bad.name)
     return Store(data, cfg)
 
 
@@ -879,7 +890,7 @@ def _candidates(row: dict, t: float) -> list[dict]:
 def observe(entry: dict) -> None:
     """One logged command (voice from app._log_command, Telegram from the log handler).
     Never raises."""
-    if not _ON or not isinstance(entry, dict):
+    if not _ON or not isinstance(entry, dict) or titlemask.hid(titlemask.said(entry)):
         return
     try:
         _observe(dict(entry))

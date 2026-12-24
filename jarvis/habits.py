@@ -68,7 +68,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from . import confirm, soundalike
+from . import confirm, soundalike, titlemask, whichbrowser
 from .config import DATA_DIR
 from .fastlane import collapse
 
@@ -356,7 +356,8 @@ def _app_in(words: str, store: dict) -> str | None:
     ws = words.split()
     if len(ws) != 1:
         return None
-    hits = {v for v in store.values() if ws[0] in _GROUNDS.get(v.lower().strip(), ())}
+    hits = {v for v in store.values() if ws[0] in _GROUNDS.get(v.lower().strip(), ())
+            or ws[0] in whichbrowser.grounds(v.lower().strip())}
     return hits.pop() if len(hits) == 1 else None
 
 
@@ -379,7 +380,8 @@ def _named_in(value: str, said: list[str], key: str = "") -> bool:
     if not vw:
         return False
     have = set(said)
-    if key in ("app", "name") and _GROUNDS.get(value.lower().strip(), set()) & have:
+    low = value.lower().strip()
+    if key in ("app", "name") and (_GROUNDS.get(low, set()) | whichbrowser.grounds(low)) & have:
         return True
     if "".join(vw) in "".join(said):
         return True
@@ -528,7 +530,7 @@ def read_jsonl(path: Path) -> list[dict]:
                         row = json.loads(line)
                     except ValueError:
                         continue
-                    if isinstance(row, dict):
+                    if isinstance(row, dict) and not titlemask.hid(row):
                         rows.append(row)
         except OSError:
             continue
@@ -560,7 +562,7 @@ def telegram_rows(lines) -> list[dict]:
             text, args = ast.literal_eval(m.group(2)), ast.literal_eval(m.group(4))
         except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
             continue                    # a line that nests deeply is skipped too (hunt 2026-12-03)
-        if not isinstance(text, str) or not isinstance(args, dict):
+        if not isinstance(text, str) or not isinstance(args, dict) or titlemask.hid([text, args]):
             continue
         name = m.group(3)
         if name in PHONE_BLOCKED:

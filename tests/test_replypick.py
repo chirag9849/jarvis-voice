@@ -121,6 +121,7 @@ class Model(Base):
         self.assertLess(rp.LAST["usd"], 0.0001)            # ~ $0.00003 on Haiku
         req = fake.calls[0]
         self.assertEqual(req["max_tokens"], 8)
+        self.assertEqual(req["thinking"], {"type": "disabled"})   # or it eats the 8 tokens
         self.assertIn("NBX-Guest", req["messages"][0]["content"])
 
     def test_model_may_only_pick_a_listed_choice(self):

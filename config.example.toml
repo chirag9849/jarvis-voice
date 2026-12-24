@@ -3,7 +3,7 @@
 # config.toml is git-ignored: it is your own local file.
 
 [general]
-browser = 'C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe'
+browser = ""               # empty: Jarvis finds your Chrome, Edge, Brave, Vivaldi or Opera by itself. Or name one: 'C:\...\chrome.exe'
 search_engine = "google"   # google | brave | duckduckgo
 country_code = "1"         # your phone country code, used when a saved WhatsApp number has no country code
 stop_word = "terminate"    # say it during a command to cancel it
@@ -20,6 +20,43 @@ duck_to = 0.15             # "Hey Jarvis" over a video fades it to this share of
 
 [speed]
 keepalive_s = 0            # 0 = off; 60 keeps Claude's connection open 60 s between commands (saves ~0.35 s)
+
+[timing]
+enabled = true             # when each part of a command happened, in data/timing.jsonl (numbers only); read it with scripts/speed_report.py
+first_token = true         # stream Claude's answer to time its first token; it is still used only when complete
+
+[control_mode]
+# "Hey Jarvis, open control mode": keep giving commands while Jarvis works; "exit control
+# mode" ends it (jarvis/control_live.py). Say it once and a card tells you what it does and costs;
+# say it again and it is switched on here (jarvis/control_start.py).
+enabled = false
+offer = true               # the card comes before the first session
+remind_rs = 50.0           # tells you each time it has spent this many rupees more on Claude this month (0 = never)
+limit_rs = 500.0           # this month's most for Claude, in rupees (0 = no limit); "Hey Jarvis, set the control mode limit to 300"
+session_usd = 0.15         # ElevenLabs per session, then it hears on this PC only
+day_usd = 0.30             # ... and per day, with everything else sent there
+conversation = true        # one conversation with Claude per session: it remembers, answers, asks
+answer_model = ""          # a stronger model for what it reads on screen; "" = Claude Haiku
+switches = "up=sonnet"     # how Claude is asked: Haiku, and Sonnet when it is stuck; "" = the best known; "check=off,effort=medium" changes some, "old" = as before 22 Dec
+asks = "careful"           # "few": only what cannot be undone waits for "allowed, allowed" (jarvis/control_tier.py)
+calls = "wake"             # while you are in a call every order needs "Hey Jarvis"; "free": your words count there too
+pause_s = 0.0              # an order is over only after this much more silence than usual (0.7 gives time for a breath)
+more_s = 0.0               # what you add within this many seconds joins the order while nothing of it is done (3.0)
+brain = "claude"           # who decides: claude | local_first (a model on this PC, Claude when it fails or is slow) | local
+local_model = ""           # its .gguf file; "" = [llm] model_path (needs an NVIDIA GPU; unloaded while a game runs)
+local_slow_s = 4.0         # local_first: Claude takes the turn when there is no first step after this long
+
+[realtime]
+# Faster ways through a command (jarvis/realtime.py says what each does). All off.
+mode = "off"               # off | on | mix (a coin per command, to compare the two)
+prepare = false
+ask_early = false          # sends some requests to Claude that are then thrown away
+smart_end = false
+act_early = false          # pause, volume, minimise / bring up an app: undone if the final words differ
+agent = false
+closed_silence = 0.3       # smart_end: silence that ends a finished player command (s)
+asks_per_command = 2       # ask_early: at most this many early questions in one command
+waste_rs_month = 30.0      # ask_early: rupees a month on unused answers, then it stops
 
 [voice]
 enabled = false            # owner-voice check; run voice setup first, then set true
@@ -64,6 +101,11 @@ usd_to_inr = 88            # only changes how the spend report shows costs in ru
 # "allowed, allowed"). true: the phone can also send email, type a password into a
 # sign-in box and delete after a typed "allowed, allowed". Read the guide first.
 full_access = false
+# true (only together with full_access = true): whatever you TYPE in that chat just runs, with
+# no refusal and no "allowed, allowed": passwords, card numbers, payments, public posts, calls,
+# deletes and a PC shutdown too. Anyone holding your unlocked phone can then do all of that.
+# Voice notes and tap buttons keep the rules above.
+unrestricted = false
 
 [agent]
 # With full_access, a screen task sent from the phone may move to another app (one the

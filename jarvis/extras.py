@@ -25,12 +25,13 @@ log = logging.getLogger("jarvis.extras")
 # registers timers.on_end when it is enabled).
 MODULES = ("commands_page", "profiles", "scroll", "wincontrol", "hearing", "handy", "timers",
            "routines",
-           "brief", "summarize", "meeting", "typer", "labels", "mediaextra", "history",
+           "brief", "summarize", "meeting", "passwords", "typer", "labels", "mediaextra", "history",
            "pccontrol", "phoneir", "telegram_link", "appletv", "streaming_flow", "fastlane")
 # jarvis.hearing / jarvis.handy (2026-11-27): "use local hearing" / "use ElevenLabs
 # hearing" switch Jarvis's hearing; "open Handy" = Handy dictation like Wispr Flow.
 # jarvis.scroll (2026-11-27): "scroll", "scroll down a bit", "page down": the window in
 # front; whole-request phrases only, before typer / labels / fastlane.
+# jarvis.passwords (2026-12-22): "type my password", before typer, which refuses it.
 # jarvis.profiles (2026-11-22): "set my Netflix profile to X" and the like; only phrases
 # with "profile" and a site in them, before the streaming / Netflix lanes.
 # jarvis.appletv (2026-11-21): Apple TV in its own app, before the browser players' lanes.

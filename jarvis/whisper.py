@@ -130,6 +130,7 @@ class Whisper:
         self._hi_loading: threading.Event | None = None   # set when a load ends
         self._hi_last = 0.0                  # its last use (monotonic)
         self._hi_busy = 0                    # Hindi requests in flight
+        self.hold_hindi = False              # control mode is on: keep it loaded
 
     def _path(self, key: str) -> Path:
         p = Path(self.cfg[key])
@@ -300,6 +301,10 @@ class Whisper:
             if self.hindi_url is None and self._hi_loading is None:
                 self.want_hindi("you chose local hearing" if local
                                 else "ElevenLabs is paused for credit")
+            return
+        if self.hold_hindi:
+            if self.hindi_url is None and self._hi_loading is None:
+                self.want_hindi("control mode is on")     # a game took it down meanwhile
             return
         idle = float(self.cfg.get("hindi_idle_s", 2.5))
         if self.hindi_url is not None and self._hi_busy == 0 \

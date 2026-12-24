@@ -25,8 +25,8 @@ JKEYS = [{"env": "ANTHROPIC_API_KEY", "need": "required", "why": "Thinks.", "nam
           "test": "anthropic", "get_url": "https://console.anthropic.com/settings/keys"},
          {"env": "TG_TOKEN", "need": "optional", "why": "Phone.", "test": "telegram"}]
 GKEYS = [{"env": "ANTHROPIC_API_KEY", "need": "optional", "why": "Reads mail."}]
-INPUTS = [{"env": "GUARD_BRAVE_EXE", "label": "Where Brave is", "kind": "file", "need": "optional",
-           "why": "Leave empty if Brave is in the usual place."},
+INPUTS = [{"env": "GUARD_BRAVE_EXE", "label": "Browser", "kind": "file", "need": "optional",
+           "why": "Leave empty if it is in the usual place."},
           {"env": "GUARD_CITY", "label": "Your city", "kind": "choice", "need": "required", "why": "Weather.",
            "choices": ["Delhi", "Mumbai"], "default": "Delhi"}]
 
@@ -39,8 +39,16 @@ def run_cli(args, world, root, stdin=""):
     return code, out.getvalue()
 
 
+def as_windows(pairs):
+    """Windows PowerShell 5.1 cannot read a line with an empty name, or with two names that differ only in case."""
+    names = [k.lower() for k, _ in pairs]
+    if "" in names or len(set(names)) != len(names):
+        raise ValueError(f"Windows PowerShell 5.1 cannot read these names: {[k for k, _ in pairs]}")
+    return dict(pairs)
+
+
 def json_lines(text):
-    return [json.loads(line) for line in text.splitlines() if line.startswith("{")]
+    return [json.loads(line, object_pairs_hook=as_windows) for line in text.splitlines() if line.startswith("{")]
 
 
 class Base(unittest.TestCase):
@@ -290,7 +298,7 @@ class InstallTests(Base):
         self.assertNotIn("task:hub", ids)                    # only parts that ask for it start at sign-in
         self.assertEqual(ids[-3:], ["suite:icons", "suite:shortcuts", "suite:uninstall"])
         words = {s["id"]: s["words"] for s in plan["steps"]}
-        self.assertEqual(words["venv:jarvis"], "Making its own Python environment")
+        self.assertEqual(words["venv:jarvis"], "Making its own folder")
         states = {}
         for e in events:
             if e["event"] == "step":

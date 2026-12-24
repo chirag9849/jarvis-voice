@@ -83,6 +83,9 @@ def write_json(path, data) -> None:
     try:
         with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as f:
             f.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+            f.flush()
+            with contextlib.suppress(OSError):
+                os.fsync(f.fileno())      # a PC that loses power right after the move keeps the words, not an empty file
         for attempt in range(TRIES):
             try:
                 os.replace(tmp, p)
@@ -95,6 +98,53 @@ def write_json(path, data) -> None:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
+
+
+LOCK_FILE = "install.lock"
+
+
+@contextlib.contextmanager
+def install_lock(data_dir, tries: int = 20):
+    """Held while an install works in this folder. Gives True, or False when another install on this PC holds it (it may
+    go on in the background after its window was closed). Windows lets go of it by itself when that program ends, however
+    it ends, so a crash or a shut-down never leaves it behind. tries: a look (install_working) holds it for a moment."""
+    path = Path(data_dir) / LOCK_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    f = open(path, "a+b")
+    got = False
+    try:
+        for attempt in range(tries):
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                got = True
+                break
+            except OSError:
+                if attempt < tries - 1:
+                    time.sleep(TRY_WAIT_S)
+        yield got
+    finally:
+        if got and os.name == "nt":
+            with contextlib.suppress(OSError):
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        f.close()
+
+
+def install_working(data_dir) -> bool:
+    """True while an install works in this folder."""
+    if not (Path(data_dir) / LOCK_FILE).exists():
+        return False
+    try:
+        with install_lock(data_dir, tries=2) as free:
+            return not free
+    except OSError:
+        return False
 
 
 def plain(text, limit: int = 300) -> str:

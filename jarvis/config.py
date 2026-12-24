@@ -124,7 +124,7 @@ DEFAULTS: dict = {
         # never test answers (a names list can make a model write a name not said).
         "cloud_keyterms": True,
         "cloud_app_terms": ["Jarvis", "Spotify", "YouTube", "Netflix", "WhatsApp", "Brave",
-                            "VLC", "ChatGPT", "Gmail", "Wispr Flow"],
+                            "VLC", "ChatGPT", "Claude", "Gmail", "Wispr Flow"],
         "cloud_max_keyterms": 50,
         # His whole name dictionary (jarvis.vocab, data/vocab.json + memory names) as
         # Scribe v3 Live's keyterm_library in every session (design note).
@@ -182,6 +182,33 @@ DEFAULTS: dict = {
     "speed": {
         "keepalive_s": 0.0,
     },
+    # When each part of a command happened (jarvis.timing, 2026-12-21): numbers only, in
+    # data/timing.jsonl. first_token streams Claude's answer to time its first token (the
+    # answer is still used only when complete).
+    "timing": {
+        "enabled": True,
+        "first_token": True,
+    },
+    # Control mode (jarvis.control_live, 2026-12-22), off. true: "Hey Jarvis, open control
+    # mode" starts a session in which he keeps giving commands while Jarvis works; "exit
+    # control mode" ends it. The other settings and their defaults: control_mode.DEFAULTS
+    # (session_usd 0.15, day_usd 0.30, run_s 0 = one "Hey Jarvis" per command over PC sound).
+    "control_mode": {
+        "enabled": False,
+        "offer": True,              # true: a card first says what it is and costs (jarvis.control_start)
+        "conversation": True,        # one conversation with Claude (jarvis.control_talk)
+        "answer_model": "",          # another model for what it reads on screen; "" = Haiku
+        "switches": "",              # how Claude is asked (control_brain.SWITCHES); "" = as chosen there
+    },
+    # The faster ways through a command (jarvis.realtime, 2026-12-22), all off. mode: off |
+    # on | mix (a coin per command, to compare both in one evening). What each does and
+    # its limits: jarvis/realtime.py.
+    "realtime": {
+        "mode": "off",
+        "prepare": False, "ask_early": False,
+        "smart_end": False, "act_early": False, "agent": False,
+        "closed_silence": 0.3, "asks_per_command": 2, "waste_rs_month": 30.0,
+    },
     "llm": {
         "enabled": True,
         "default_music": "spotify",     # spotify | youtube, for "play <song>" with no app named
@@ -234,7 +261,7 @@ DEFAULTS: dict = {
     "agent": {
         "enabled": True,
         "haiku_model": "claude-haiku-5-5",
-        "sonnet_model": "claude-sonnet-5-5",
+        "sonnet_model": "claude-sonnet-5-6",
         "sonnet_retry": True,
         "haiku_steps": 12,         # model turns per try
         "sonnet_steps": 12,
@@ -242,8 +269,8 @@ DEFAULTS: dict = {
         "sonnet_seconds": 60,
         "haiku_effort": "low",
         "sonnet_effort": "medium",
-        # "adaptive" (thinks when unsure) or "disabled" (Sonnet 5.5 can't disable:
-        # it gets "between_tools", its lowest setting).
+        # "adaptive" (thinks when unsure) or "disabled" (Haiku only: Sonnet 5.6 can't
+        # turn thinking off, so there it means adaptive at effort "low").
         "haiku_thinking": "adaptive",
         "sonnet_thinking": "adaptive",
         "call_timeout": 25,        # seconds for one model call (less if the try ends sooner)

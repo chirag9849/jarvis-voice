@@ -58,7 +58,7 @@ DELETE_NO = "Not confirmed, so I didn't delete anything."
 SHUTDOWN_DELAY_S = 2.0                 # the reply goes first
 # The tools flags a Telegram command sets for its own run (and puts back after).
 REMOTE_FLAGS = ("screen_allowed", "remote", "secrets_allowed", "email_allowed",
-                "delete_allowed", "heard")
+                "delete_allowed", "heard", "typed")
 DELETE_MOVED = ("The window in front changed since you asked, so I didn't delete anything. "
                 "Send the delete again.")
 # Safety defaults 2026-12-04 (orchestrator's choice, the owner was told): an all-letter
@@ -274,6 +274,69 @@ def hold_tokens(text: str, toks: list[str]) -> None:
         redact.hold(*names, run_only=True)
 
 
+# What he types without limits (`[telegram_link] unrestricted`, design note): where a
+# password, code or card number stands in his words, so that Claude sees SECRET1 instead.
+KEEP_PW = ("I don't write a password or code in my notes, because they are plain text. Say "
+           "\"save a password\" at the PC: that keeps it in Windows' own password store.")
+# These hand their words to an AI model, so a password in them stays SECRET1.
+_TO_A_MODEL = frozenset({"screen_task", "ai_ask", "remember", "second_brain_ask",
+                         "second_brain_do"})
+NO_PC_POWER = "I can't turn off the computer"            # commands.RULES' fixed answer
+POWER_ALONE = "Send \"shut down the pc\" or \"restart the pc\" on its own, and I do it right away."
+_LATER = re.compile(r"[\d,]|\b(?:and|then|if|when|after|once|in|at|later|tonight|tomorrow|until|before)\b", re.I)
+
+
+def _value_at(rest: str) -> str | None:
+    """The password at the start of `rest`: one password-like token, else the words up to the
+    next part of the sentence."""
+    from .passwords import _ORDINARY
+    first = rest.split()[0].strip("\"'“”‘’(),;:").rstrip(".")
+    if not first or first.lower() in PW_FILLER | {"something", "be", "not"} or \
+            names_secret(first):
+        return None
+    digits = re.match(r"\d(?:[ -]?\d)+(?![\w])", rest)
+    if digits:
+        return digits.group(0)
+    if re.search(r"\d|[^\w'’-]", first) or secret_tokens(first):
+        return first
+    if re.match(_ORDINARY, rest, re.I):
+        return None
+    return re.split(r"\s+(?:and|then|in|into|on|for|to|at|with)\b|[,;]\s|[.!?]*$", rest,
+                    maxsplit=1, flags=re.I)[0].strip("\"'“”‘’ ") or None
+
+
+def typed_secrets(text: str) -> list[str]:
+    """The passwords, codes and card numbers in the words he typed, longest first."""
+    from . import typer
+    from .agent import CARD_DIGITS, MONEY_SECRET
+    t, name = text or "", typer.SECRET_NAME
+    only = typer.free_secret(t)
+    if only:
+        return [only["text"]]
+    out = [m.group(0) for m in CARD_DIGITS.finditer(t)]
+    its = r"(?:(?:my|the|this|that|a)\s+)?(?:[\w.&'’-]+\s+){0,3}?"
+    for rx in (rf"\b{name}\b(?:\s+for\s+\S+)?(?:\s*[:=]\s*|\s+(?:is|hai)\s+)(?P<v>\S.*)",
+               rf"\b(?:with|using|use|type|enter|put|input|paste)\s+{its}{name}\s+(?P<v>\S.*)",
+               rf"\b(?:new|old|current)\s+{name}\s+(?P<v>\S.*)",
+               rf"\b(?:change|set|update|reset|make)\b.*?\b{name}\b.*?\bto\s+(?P<v>\S.*)"):
+        for m in re.finditer(rx, t, re.I):
+            v = _value_at(m.group("v"))
+            if v and (not rx.startswith(r"\b(?:new|") or re.search(r"\d|[^\w\s'-]", v)):
+                out.append(v)              # "my old password file" holds none
+    for m in re.finditer(rf"\b(?:type|enter|put|write|use)\s+(\S+)\s+(?:in|into|as)\s+{its}{name}\b",
+                         t, re.I):
+        if m.group(1).lower() not in PW_FILLER:
+            out.append(m.group(1))
+    out += re.findall(r"\b(?:cvv|cvc|otp|m?pin)\b\D{0,4}?(\d[\d -]{1,10}\d)(?!\w)", t, re.I)
+    if names_secret(t) or MONEY_SECRET.search(t):
+        out += [_DIGIT_RUN.search(m.group(0)).group(0) for m in re.finditer(_CODE_DIGITS, t, re.I)]
+        # Any other password-like word ("log in with Hunter2!"), never a name, time or price.
+        toks = [x.strip("\"'“”‘’(),;:").rstrip(".") for x in t.split() if secret_tokens(x)]
+        out += [x for x in toks if not _NAME_SHAPE.fullmatch(x) and
+                not re.fullmatch(r"\W*\d{1,2}(?:[:.]\d\d)?(?:am|pm|st|nd|rd|th|k|%|p)?\W*", x, re.I)]
+    return sorted({v.strip() for v in out if v.strip()}, key=len, reverse=True)
+
+
 class AppHooks:
     def __init__(self, app):
         self.app = app
@@ -387,18 +450,36 @@ class AppHooks:
         if name == "steps":
             labels = []
             for step in args.get("steps", []):
-                plan = self.app._plan_for(step[0], step[1])
-                labels.append(plan.label or step[0])
+                # Claude's steps are {"tool", "args"} dicts, as in app._run_decided: every
+                # such routine step was refused with "0" when it was checked (2026-12-22).
+                tool, sargs = ((step.get("tool"), dict(step.get("args") or {}))
+                               if isinstance(step, dict) else step)
+                plan = self.app._plan_for(tool, sargs)
+                labels.append(plan.label or tool)
             return name, args, "  ·  then  ".join(labels)
         plan = self.app._plan_for(name, args)
         return name, args, plan.ask or plan.label or name
 
     def run_command(self, text: str, source: str = "routine", pre_allowed: bool = False,
-                    heard: bool = False):
-        """heard: the words came from a Telegram voice note, not typed (a design rule)."""
+                    heard: bool = False, tapped: bool = False):
+        """heard: the words came from a Telegram voice note, not typed (a design rule). tapped: from
+        a Telegram button."""
         if source == "telegram":
-            return self._remote(text, heard=heard)
+            return self._remote(text, heard=heard, tapped=tapped)
         return self.app._run_nested(text, source=source, pre_allowed=pre_allowed)
+
+    def closing(self, confirm):
+        """A closing step of a routine that he allowed as a whole. In control mode the loss rule is asked first
+        (control_world.close_for): a Question when something of his would be lost, or stays open with unsaved work."""
+        from .tools import Question
+        talk = getattr(getattr(self.app, "control", None), "talk", None)
+        close_for = getattr(getattr(talk, "world", None), "close_for", None)
+        if close_for is None:
+            return confirm.resume()
+        done = close_for(confirm, getattr(self.app, "_cancel", None))
+        if not done.ask:
+            return done.text
+        return Question(done.ask, go=confirm.resume if done.go else None, gone=lambda: talk.world.gone(confirm.closes))
 
     # ---- his Telegram chat, full access (design note) ------------------------------
 
@@ -412,6 +493,22 @@ class AppHooks:
             return telegram_link.full_access()
         except Exception:
             return False
+
+    @staticmethod
+    def _no_limits() -> bool:
+        try:
+            from . import telegram_link
+            return telegram_link.unrestricted()
+        except Exception:
+            return False
+
+    @staticmethod
+    def _unrestricted() -> bool:
+        """Is the command in progress one he TYPED in his chat with `[telegram_link]
+        unrestricted` on (design note: "If I'm typing something on Telegram, it just
+        means I'm doing it")? Then nothing is refused by kind or asked again; the screen
+        agent may do the kinds his words ask for (agent.typed_kinds), and no others."""
+        return bool(getattr(_RUN, "free", False))
 
     @staticmethod
     def _paired():
@@ -451,7 +548,7 @@ class AppHooks:
             text, said = rest, True
         return "", True                  # OK words all the way down: only an OK
 
-    def _remote(self, text: str, heard: bool = False):
+    def _remote(self, text: str, heard: bool = False, tapped: bool = False):
         """A command typed in his Telegram chat (jarvis.telegram_link). Refused words are
         refused before anything is held or logged; a password in the words is held
         before anything runs (jarvis.redact); the reply never shows it. heard: a voice
@@ -464,13 +561,13 @@ class AppHooks:
         from . import redact
         with redact.run():
             try:
-                out = self._remote_run(text, heard)
+                out = self._remote_run(text, heard, tapped)
                 return redact.mask(out) if isinstance(out, str) else out
             finally:
                 if isinstance(self.last_remote, dict):
                     self.last_remote = redact.scrub(self.last_remote)
 
-    def _remote_run(self, text: str, heard: bool):
+    def _remote_run(self, text: str, heard: bool, tapped: bool = False):
         if not self._full_access():
             return self._remote_limited(text)
         text = " ".join(str(text or "").split())[:300]
@@ -493,10 +590,11 @@ class AppHooks:
             from . import redact
             redact.hold(*heard_code(text), run_only=True)
         _RUN.heard = bool(heard)
+        _RUN.free = not heard and not tapped and self._no_limits()
         try:
             return self._remote_heard(text, heard)
         finally:
-            _RUN.heard = False
+            _RUN.heard = _RUN.free = False
 
     def _remote_heard(self, text: str, heard: bool):
         if heard:
@@ -525,8 +623,9 @@ class AppHooks:
             had = self._pending_delete
             self._pending_delete = None
             note = (DELETE_NO + "\n") if had and had.get("kind") != "power" else ""
-            return note + self._pc_power(power, bool(allowed_ahead(text)))
-        if not confirms(text) and remote_refusal(allowed_ahead(text) or text):
+            return note + self._pc_power(power, self._unrestricted() or
+                                         bool(allowed_ahead(text)))
+        if not self._unrestricted() and not confirms(text) and remote_refusal(allowed_ahead(text) or text):
             had, self._pending_delete = self._pending_delete is not None, None
             log.info("telegram: refused before running")
             from .agent import card_number
@@ -541,8 +640,24 @@ class AppHooks:
         finally:
             redact.release(*temp)
         if isinstance(out, str):
+            if self._unrestricted():
+                # Also a value too short for redact, and the stand-in Claude saw.
+                out = re.sub(r"\bSECRET\d+\b", redact.DOTS, self._typed_words(text).hide(out))
             out = redact.mask(out)
         return out
+
+    @staticmethod
+    def _hold_typed(text: str) -> None:
+        """What he types without limits: every secret in it is held before anything is logged
+        (one too short or too word-like to mask only for this run), and nothing is refused."""
+        from . import redact
+        values = typed_secrets(text)
+        if not values:
+            return
+        weak = [v for v in values if len(v) < 4 or " " in v or redact.wordlike(v)]
+        redact.hold(text, run_only=len(weak) == len(values))
+        redact.hold(*[v for v in values if v not in weak])
+        redact.hold(*weak, run_only=True)
 
     @staticmethod
     def _hold_secrets(text: str) -> tuple[list[str], str | None]:
@@ -554,7 +669,9 @@ class AppHooks:
         from . import redact
         temp: list[str] = []
         try:
-            if names_secret(text):
+            if AppHooks._unrestricted():
+                AppHooks._hold_typed(text)
+            elif names_secret(text):
                 toks = secret_tokens(text)
                 if not toks and short_password(text):
                     return [], PW_SHORT          # can't be masked: never typed
@@ -601,6 +718,7 @@ class AppHooks:
                     log.info("telegram: the window changed since the delete was asked")
                     return DELETE_MOVED
                 log.info("telegram: delete OK'd: %r", waiting["text"])
+                _RUN.free = False            # those words were asked about, maybe heard
                 return self._run_delete(waiting["text"])
             log.info("telegram: delete not confirmed (%r): nothing deleted", text)
             if ALLOWISH.search(text):
@@ -616,13 +734,22 @@ class AppHooks:
     def _remote_full(self, text: str, ok_ahead: bool):
         """One Telegram command with full access. ok_ahead: "allowed allowed" came in the
         command itself (his OK for a delete)."""
-        from .agent import hard_kinds, remote_refusal
-        no = remote_refusal(text)
+        from .agent import hard_kinds, remote_refusal, typed_kinds
+        free = self._unrestricted()
+        if free:
+            from . import typer
+            secret = typer.free_secret(text) if typer.enabled() else None
+            if secret:
+                # Only a password to type: decided here, so no Claude call sees it.
+                return self._run_remote(text, decided=("type_text", secret))
+        no = None if free else remote_refusal(text)
         if no:
             log.info("telegram: refused (%s)", no)
             return PHONE_NEVER
         kinds = hard_kinds(text)
-        if "delete" in kinds:
+        if free and "delete" in typed_kinds(text)[0]:
+            return self._run_remote(text, delete_mode="ahead")
+        if "delete" in kinds and not free:
             # A fixed action first ("delete the 10 minute timer", a routine, a list):
             # only a delete nothing else handles goes to the screen agent, after his OK
             # (review 2026-11-22).
@@ -711,9 +838,18 @@ class AppHooks:
         """The brain refused what his Telegram chat may do (it applies voice's rules):
         entering a password, sending the draft or an email -> the screen agent with his
         words (its own checks and grants apply, tools._hard_ok)."""
-        from .agent import HARD_MSG, NO_SEND_MSG, hard_kinds, remote_refusal
+        from .agent import HARD_MSG, NO_SEND_MSG, hard_kinds, remote_refusal, typed_kinds
         name, args = decided
         said = str((args or {}).get("text") or "") if name == "answer" else ""
+        if said and AppHooks._unrestricted():
+            from .brain import _SAVE_SECRET, REFUSAL
+            if _SAVE_SECRET.search(text.lower()):
+                return "answer", {"text": KEEP_PW}
+            if said.startswith(NO_PC_POWER):
+                return decided               # _pc_power_words, or how to say it
+            if not said.startswith(NO_SEND_MSG[:30]) and typed_kinds(text)[0] and (
+                    said.startswith(HARD_MSG[:32]) or REFUSAL.search(said.lower())):
+                return "screen_task", {"goal": text}
         if said.startswith(NO_SEND_MSG[:30]):
             from .tools import Tools
             return "screen_task", {"goal": Tools.SEND_DRAFT_GOAL}
@@ -728,6 +864,8 @@ class AppHooks:
         message, an email or a search (only typed into its own box)."""
         from . import redact
         from .agent import remote_refusal
+        if AppHooks._unrestricted():
+            return None
         name, args = decided
         items = [(name, args or {})]
         if name == "steps":
@@ -759,21 +897,30 @@ class AppHooks:
                 # A "terminate" or click from before must not stop this new command
                 # (only voice's handle cleared it; review 2026-11-22).
                 cancel.clear()
+            typed = self._typed_words(text) if self._unrestricted() else None
+            said = typed.words if typed else text     # what Claude may see of his words
             if decided is None:
                 try:
-                    decided = app._decide_words(text)
+                    decided = app._decide_words(said)
                 except Exception as e:
                     if delete_mode == "ask":
                         return self._ask_delete(text)
                     if delete_mode == "ahead":
-                        decided = ("screen_task", {"goal": text})
+                        decided = ("screen_task", {"goal": said})
                     else:
                         return str(e) or "I couldn't work that out."
-                decided = self._unrefused(text, decided)
+                decided = self._unrefused(said, decided)
+                if typed and decided[0] == "answer" and str(
+                        (decided[1] or {}).get("text") or "").startswith(NO_PC_POWER):
+                    what = self._pc_power_words(said)
+                    return self._pc_power(what, True) if what else POWER_ALONE
             if delete_mode and self._needs_screen(decided):
                 if delete_mode == "ask":
                     return self._ask_delete(text)
-                decided, delete = ("screen_task", {"goal": text}), True
+                decided, delete = ("screen_task", {"goal": said}), True
+            delete = delete or bool(typed and delete_mode)
+            if typed:
+                decided = self._with_secrets(decided, typed)
             no = self._args_refusal(decided)
             if no:
                 log.info("telegram: the decided arguments are refused")
@@ -788,7 +935,11 @@ class AppHooks:
                 log.info("telegram %r -> %s %s", text, name, args)
             # What this command did, for the Telegram tap buttons (jarvis.tg_buttons,
             # design note: "show me some options based on whatever I last asked").
-            self.last_remote = {"text": text, "tool": name, "args": args, "ok": False,
+            if typed and typed.secrets:
+                text_shown, args_shown = said, {}      # no button may carry a password
+            else:
+                text_shown, args_shown = text, args
+            self.last_remote = {"text": text_shown, "tool": name, "args": args_shown, "ok": False,
                                 "at": time.time()}
             if name == "ignore":
                 return "I didn't get that as a command."
@@ -806,9 +957,15 @@ class AppHooks:
                 tools.email_allowed = True
                 tools.delete_allowed = bool(delete)
                 tools.heard = text if name != "steps" else None
+                tools.typed = typed
             try:
                 result = app._run_decided(name, args, text, source="telegram",
                                           pre_allowed=True)
+                if typed and name not in ("screen_task", "steps", "answer") and \
+                        self._refused_by_kind(result, said):
+                    # A fixed action's own never-list ("click Delete"): on screen instead.
+                    result = app._run_decided("screen_task", {"goal": said}, text,
+                                              source="telegram", pre_allowed=True)
             except Exception as e:
                 from .tools import ToolError
                 if isinstance(e, ToolError):
@@ -837,6 +994,44 @@ class AppHooks:
         finally:
             self._remote_tid = None
             app._busy.release()
+
+    @staticmethod
+    def _typed_words(text: str):
+        """agent.Typed for his words: each secret in them as SECRET1, SECRET2, ..."""
+        from .agent import Typed
+        secrets, words = {}, text
+        for v in typed_secrets(text):
+            mark = f"SECRET{len(secrets) + 1}"
+            words, n = re.subn(rf"(?<!\w){re.escape(v)}(?!\w)", mark, words)
+            if n:
+                secrets[mark] = v
+        return Typed(words, text, secrets)
+
+    @staticmethod
+    def _with_secrets(decided: tuple, typed) -> tuple:
+        """The real secrets back in what runs here on the PC (an email's body, a text to type);
+        what goes on to an AI model keeps SECRET1 (the screen agent puts it in at the keys)."""
+        name, args = decided
+        if name == "steps":
+            steps = [(s.get("tool"), s.get("args") or {}) if isinstance(s, dict) else tuple(s)
+                     for s in (args or {}).get("steps", [])]
+            return name, dict(args, steps=[AppHooks._with_secrets(s, typed) for s in steps])
+        return name, args if name in _TO_A_MODEL else typed.fill(args or {})
+
+    @staticmethod
+    def _pc_power_words(text: str) -> str | None:
+        """"shutdown" / "restart" for words pc_power doesn't take whole ("shut down the pc right
+        away"); never with another part, a time or a condition in them, nor a question."""
+        from .agent import typed_kinds
+        if _LATER.search(text) or "system" not in typed_kinds(text)[0] or re.search(
+                    r"\b(?:not|don'?t|never|log ?off|sign out)\b", text, re.I):
+            return None
+        return "restart" if re.search(r"\b(?:restart|reboot)\b", text, re.I) else "shutdown"
+
+    @staticmethod
+    def _refused_by_kind(result, text: str) -> bool:
+        from .agent import is_refusal, typed_kinds
+        return isinstance(result, str) and is_refusal(result) and bool(typed_kinds(text)[0])
 
     @staticmethod
     def _hold_box_words(text: str, decided: tuple, result) -> None:

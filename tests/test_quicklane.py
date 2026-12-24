@@ -40,6 +40,50 @@ class ShapesTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(q.decide(text, alt), want)
 
+    def test_folders_and_windows(self):
+        """Design note: "open the downloads folder" took 2.4 s of Claude."""
+        front = {"action": "front"}
+        cases = {
+            "Open the downloads folder.": ("open_place", {"query": "Downloads",
+                                                          "kind": "folder"}),
+            "open downloads": ("open_place", {"query": "Downloads", "kind": "folder"}),
+            "show me my pictures folder": ("open_place", {"query": "Pictures",
+                                                          "kind": "folder"}),
+            "open notepad": ("open_app", {"name": "Notepad"}),
+            "open chrome": ("open_app", {"name": "Google Chrome"}),
+            "open VLC": ("open_app", {"name": "VLC media player"}),
+            "open file explorer": ("open_app", {"name": "File Explorer"}),
+            "switch to Spotify": ("open_app", {"name": "Spotify"}),
+            "switch to notepad": ("window", dict(front, app="Notepad")),
+            "switch to Brave": ("window", dict(front, app="Brave")),
+            "switch to VLC": ("window", dict(front, app="VLC")),
+            "go to the downloads folder": ("open_place", {"query": "Downloads",
+                                                          "kind": "folder"}),
+            "switch to the downloads folder": ("window", dict(front,
+                                                              app="Downloads folder")),
+            "minimise Spotify": ("window", {"action": "minimize", "app": "Spotify"}),
+            "minimise the downloads folder": ("window", {"action": "minimize",
+                                                         "app": "Downloads folder"}),
+            "minimize it": ("window", {"action": "minimize"}),
+            "maximise this window": ("window", {"action": "maximize"}),
+            "maximise notepad": ("window", {"action": "maximize", "app": "Notepad"}),
+            "restore Brave": ("window", {"action": "restore", "app": "Brave"}),
+        }
+        names = ["Notepad", "Google Chrome", "VLC media player", "File Explorer",
+                 "Wispr Flow", "Terminal", "Task Manager", "Uninstall Steam", "Music"]
+        q.enable(True, names=lambda: names)
+        self.addCleanup(q.enable, False)
+        for text, want in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(q.decide(text, text), want)
+        for text in ("open music", "open Wispr Flow", "open terminal", "open task manager",
+                     "open pictures", "minimise the volume", "open notes",
+                     "open the downloads folder on the second screen", "switch to dark mode",
+                     "restore my session", "uninstall steam", "open uninstall steam"):
+            with self.subTest(text=text):
+                self.assertIsNone(q.decide(text, text))
+        self.assertIsNone(q.decide("open notepad", "open one pad"))
+
     def test_claude_still_decides_the_rest(self):
         for text, alt in [
                 ("Bring Brave browser to screen three.", "Bring brave brothers, bring faith."),
@@ -124,6 +168,27 @@ class PaceTest(unittest.TestCase):
         self.assertEqual(pace.timing("type_text", {"text": "hi"})[0], pace.START_S)
         self.assertEqual(pace.timing("dictate", {})[0], 0.9)          # the mic: full wait
         self.assertEqual(pace.timing("answer", {"text": "x"}, {"unsure": True})[0], 0.9)
+
+
+class YouTubeAndGoogleTest(unittest.TestCase):
+    def test_the_search_is_his_words_only(self):
+        for said, want in {
+                "Search for lofi beats on YouTube.": ("youtube_search", "lofi beats"),
+                "find me a video on tyres on YouTube": ("youtube_search", "a video on tyres"),
+                "Search the web for cats": ("web_search", "cats"),
+                "Search Google for best laptops": ("web_search", "best laptops"),
+                "Search on Google for cats": ("web_search", "cats"),
+                "YouTube Sidemen among us": ("youtube_search", "Sidemen among us")}.items():
+            with self.subTest(said):
+                self.assertEqual(q.decide(said), (want[0], {"query": want[1]}))
+
+    def test_a_control_or_an_app_name_is_not_a_search(self):
+        for said in ("YouTube pause", "YouTube next video", "YouTube full screen",
+                     "YouTube on the second screen", "YouTube pe gaana lagao",
+                     "YouTube band karo", "YouTube mute", "Google Chrome", "Google Maps",
+                     "Google is down"):
+            with self.subTest(said):
+                self.assertIsNone(q.decide(said))
 
 
 if __name__ == "__main__":

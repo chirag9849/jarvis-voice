@@ -6,6 +6,7 @@ Nothing else in this package touches the registry, Task Scheduler, mutexes, proc
 from __future__ import annotations
 
 import hashlib
+import http.client
 import os
 import re
 import shutil
@@ -57,10 +58,27 @@ class NetworkError(OSError):
         self.cert_failed = cert_failed
 
 
+# Browsers built on Chromium, the only kind an app can drive in the background (Firefox cannot be used that way).
+CHROMIUM_EXES = ("chrome.exe", "msedge.exe", "brave.exe", "vivaldi.exe", "opera.exe", "chromium.exe")
+
+
+def browser_exe(command: str) -> str:
+    """The program in a Windows open command ('"C:\\...\\chrome.exe" --single-argument %1'), when it is a Chromium
+    browser; else ""."""
+    command = (command or "").strip()
+    found = re.match(r'"([^"]+)"', command) or re.match(r"(.+?\.exe)(?=\s|$)", command, re.IGNORECASE)
+    exe = found.group(1) if found else ""
+    return exe if exe.replace("/", "\\").rsplit("\\", 1)[-1].lower() in CHROMIUM_EXES else ""
+
+
 class World:
     """The interface. RealWorld below fills it in; tests write their own."""
 
     def platform(self) -> str: raise NotImplementedError
+    def browser(self) -> str:
+        """The Chromium browser an app can drive on this PC (its .exe): the default browser, else one that is installed.
+        "" when there is none, or nobody can say."""
+        return ""
     def account(self) -> str:
         """DOMAIN\\user of the person the sign-in tasks are for."""
         return account_name()
@@ -79,6 +97,12 @@ class World:
     def task_register(self, name: str, xml: str) -> bool: raise NotImplementedError
     def task_remove(self, name: str) -> bool: raise NotImplementedError
     def task_exists(self, name: str) -> bool: raise NotImplementedError
+    def task_xml(self, name: str) -> str:
+        """The definition of a task, or "" when there is none or it cannot be read."""
+        raise NotImplementedError
+    def free_mb(self, folder: str):
+        """Free space, in MB, on the disk of this folder (which may not exist yet), or None when nobody can say."""
+        return None
     def end_venv_processes(self, venv_dir: str) -> bool:
         """End every process whose program lives inside this folder (a part's own venv), with its children. True
         when nothing of it is left running. Never touches a program outside the folder."""
@@ -198,6 +222,30 @@ class RealWorld(World):
     def python_version(self) -> tuple:
         return tuple(sys.version_info[:3])
 
+    # ---- the browser
+    def browser(self):
+        if self.platform() != "windows":
+            return ""
+        import winreg
+
+        def read(hive, path, name=""):
+            try:
+                with winreg.OpenKey(hive, path) as key:
+                    return str(winreg.QueryValueEx(key, name)[0] or "")
+            except OSError:
+                return ""
+        prog = read(winreg.HKEY_CURRENT_USER,
+                    r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice", "ProgId")
+        tries = [read(winreg.HKEY_CLASSES_ROOT, prog + r"\shell\open\command")] if prog else []
+        for exe in CHROMIUM_EXES:
+            for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+                tries.append(read(hive, "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\" + exe))
+        for command in tries:
+            exe = browser_exe(command)
+            if exe and os.path.isfile(exe):
+                return exe
+        return ""
+
     # ---- user environment variables (where the keys are kept)
     def get_user_env(self, name):
         if self.platform() == "windows":
@@ -243,6 +291,10 @@ class RealWorld(World):
             return Ran(127, f"{argv[0]}: not found")
         except subprocess.TimeoutExpired:
             return Ran(124, "timed out")
+        except OSError as err:
+            # Windows would not start it: an antivirus (WinError 225), a rule of the PC (1260, 4551), no permission (5)
+            # or a program that asks for an administrator (740). One failed step, never the end of the whole install.
+            return Ran(getattr(err, "winerror", None) or 126, f"{argv[0]} could not be started: {err}")
         return Ran(done.returncode, (done.stdout or "") + (done.stderr or ""))
 
     def gpu_names(self):
@@ -271,7 +323,24 @@ class RealWorld(World):
         flags = (getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
                  | getattr(subprocess, "DETACHED_PROCESS", 0))
         subprocess.Popen(list(argv), cwd=cwd, stdin=quiet, stdout=quiet, stderr=quiet, close_fds=True,
-                         creationflags=flags)
+                         creationflags=flags, env=self._fresh_env())
+
+    def _fresh_env(self):
+        """This program's environment with the person's own settings as Windows has them now. The window was opened before
+        the keys were typed, so an app it starts would not see them until the next sign-in."""
+        env = dict(os.environ)
+        if self.platform() != "windows" or self.sid:
+            return env
+        import winreg
+        try:
+            with self._env_key(winreg.KEY_READ) as key:
+                for i in range(winreg.QueryInfoKey(key)[1]):
+                    name, value, kind = winreg.EnumValue(key, i)
+                    if kind == winreg.REG_SZ and name.upper() not in ("PATH", "TEMP", "TMP"):
+                        env[name] = str(value)
+        except OSError:
+            pass
+        return env
 
     # ---- named Windows objects
     def mutex_exists(self, name):
@@ -390,12 +459,22 @@ class RealWorld(World):
         # the values travel in environment variables, never inside the command text, so no path can break the quoting
         env = dict(os.environ, SUITE_LNK=path, SUITE_TARGET=target, SUITE_ARGS=arguments or "", SUITE_DIR=workdir or "",
                    SUITE_ICON=icon or "", SUITE_DESC=description or "")
-        script = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:SUITE_LNK); "
+        link = "(New-Object -ComObject WScript.Shell).CreateShortcut($env:SUITE_LNK)"
+        helper = Path(__file__).resolve().parent / "ShellLink.ps1"
+        if helper.is_file() and not "".join((path, target, arguments or "", workdir or "", icon or "")).isascii():
+            # WScript.Shell keeps a shortcut in the PC's ANSI code page: a user name in Hindi gave no shortcut at all
+            env["SUITE_LINK_HELPER"] = str(helper)
+            link = ". $env:SUITE_LINK_HELPER; $s = Get-SuiteLink $env:SUITE_LNK"
+            allow = ["-ExecutionPolicy", "Bypass"]           # for this one call: the helper is a script file
+        else:
+            allow = []
+            link = "$s = " + link
+        script = (link + "; "
                   "$s.TargetPath = $env:SUITE_TARGET; $s.Arguments = $env:SUITE_ARGS; "
                   "$s.WorkingDirectory = $env:SUITE_DIR; $s.Description = $env:SUITE_DESC; "
                   "if ($env:SUITE_ICON) { $s.IconLocation = $env:SUITE_ICON + ',0' }; $s.Save(); 'ok'")
         try:
-            done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], env=env,
+            done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", *allow, "-Command", script], env=env,
                                   capture_output=True, text=True, timeout=60, check=False,
                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except (OSError, subprocess.TimeoutExpired):
@@ -468,9 +547,19 @@ class RealWorld(World):
     def delete_folder_later(self, folder):
         if self.platform() != "windows" or not safe_cleanup_folder(folder):
             return False
-        # cmd waits about four seconds (ping), then deletes the folder; the window and this Python are gone by then
-        line = f'ping -n 5 127.0.0.1 >nul & rmdir /s /q "{folder}"'
-        self.spawn(["cmd.exe", "/d", "/c", line], cwd=os.environ.get("TEMP") or None)
+        # cmd waits about four seconds (ping), then deletes the folder; the window and this Python are gone by then. A
+        # second try follows for a file something (an antivirus) still held.
+        # One string, not a list: Python would write the quotes round the folder as \", which cmd does not know, so the
+        # folder stayed (21 Dec 2026). With /s cmd takes off the first and last quote and runs the rest as it is.
+        wait, delete = "ping -n 5 127.0.0.1 >nul", f'rmdir /s /q "{folder}"'
+        line = f'cmd.exe /d /s /c "{wait} & {delete} & if exist "{folder}" ({wait} & {delete})"'
+        quiet = subprocess.DEVNULL
+        try:
+            subprocess.Popen(line, cwd=os.environ.get("TEMP") or None, stdin=quiet, stdout=quiet, stderr=quiet,
+                             close_fds=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+        except OSError:
+            return False
         return True
 
     # ---- Task Scheduler
@@ -516,6 +605,27 @@ class RealWorld(World):
             return False
         return None
 
+    def task_xml(self, name):
+        if self.platform() != "windows":
+            return ""
+        quoted = "'" + str(name).replace("'", "''") + "'"
+        ran = self.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                        "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+                        "$s = New-Object -ComObject Schedule.Service; $s.Connect(); "
+                        f"$s.GetFolder('\\').GetTask({quoted}).Xml"], timeout=60)
+        return ran.out if ran.code == 0 else ""
+
+    def free_mb(self, folder):
+        path = Path(folder)
+        for here in (path, *path.parents):
+            try:
+                return int(shutil.disk_usage(here).free >> 20)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return None
+        return None
+
     # ---- the network
     def http(self, method, url, body=None, headers=None, timeout=30, max_bytes=4 << 20):
         try:
@@ -532,13 +642,19 @@ class RealWorld(World):
         request = urllib.request.Request(url, data=body, method=method, headers=dict(headers or {}))
         try:
             with urllib.request.urlopen(request, timeout=timeout) as reply:
-                return HttpReply(reply.status, reply.read(max_bytes + 1))
+                body = reply.read(max_bytes + 1)
+                if len(body) <= max_bytes and _cut_short(reply):
+                    raise NetworkError("the connection was cut half way")
+                return HttpReply(reply.status, body)
         except urllib.error.HTTPError as err:
             try:
                 return HttpReply(err.code, err.read(64 * 1024))
             finally:
                 err.close()
-        except (OSError, ValueError) as err:       # URLError is an OSError; a bad address is a ValueError
+        except NetworkError:
+            raise
+        except (OSError, ValueError, http.client.HTTPException) as err:
+            # URLError is an OSError; a bad address is a ValueError; an answer cut half way (IncompleteRead) is neither
             raise NetworkError(str(err), cert_failed=cert_failed(err)) from None
 
     def _fetch_root(self, url) -> bool:
@@ -579,10 +695,7 @@ class RealWorld(World):
                             "{ 'ok' } else { 'no' }"], timeout=60)
             if sig.code != 0 or (sig.out or "").strip() != "ok":
                 return False, "The downloaded file is not signed by Microsoft, so it was not run."
-            try:
-                code = self.run([str(exe), "/install", "/quiet", "/norestart"], timeout=900).code
-            except OSError:
-                code = 740
+            code = self.run([str(exe), "/install", "/quiet", "/norestart"], timeout=900).code
             if code == 740:
                 # not elevated: the installer needs administrator rights, so Windows asks the person
                 ran = self.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
@@ -607,6 +720,8 @@ class RealWorld(World):
                 while True:
                     chunk = reply.read(1 << 20)
                     if not chunk:
+                        if _cut_short(reply):
+                            raise NetworkError("the connection was cut half way")
                         break
                     got += len(chunk)
                     if got > max_bytes:
@@ -614,7 +729,7 @@ class RealWorld(World):
                     out.write(chunk)
         except NetworkError:
             raise
-        except (OSError, ValueError) as err:
+        except (OSError, ValueError, http.client.HTTPException) as err:
             raise NetworkError(str(err), cert_failed=cert_failed(err)) from None
 
     def now(self):
@@ -622,6 +737,13 @@ class RealWorld(World):
 
     def sleep(self, seconds):
         time.sleep(seconds)
+
+
+def _cut_short(reply) -> bool:
+    """True when the server said how long the answer is and less than that arrived: Python's read returns the short
+    part without an error (a slow or dropping connection)."""
+    left = getattr(reply, "length", None)
+    return isinstance(left, int) and left > 0
 
 
 VC_RUNTIME_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"

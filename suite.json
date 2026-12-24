@@ -11,18 +11,17 @@
   "stop": {"kind": "event", "value": "Local\\JarvisStop"},
   "running": {"kind": "mutex", "value": "Local\\JarvisVoiceAssistant"},
   "keys": [
-    {"env": "ANTHROPIC_API_KEY", "need": "required", "name": "Claude API key", "test": "anthropic",
-     "get_url": "https://console.anthropic.com/settings/keys",
-     "why": "Jarvis thinks with Claude. Make a key on the Anthropic console."},
+    {"env": "ANTHROPIC_API_KEY", "need": "required", "shared": "claude",
+     "why": "Jarvis thinks with Claude: it reads your command and decides what to do."},
     {"env": "ELEVENLABS_API_KEY", "need": "optional", "name": "ElevenLabs API key", "test": "elevenlabs",
      "get_url": "https://elevenlabs.io/app/settings/api-keys",
-     "why": "Better speech recognition (ElevenLabs Scribe). Without it Jarvis hears with local models only."},
+     "why": "Hears you better, above all with names and accents. ElevenLabs is an online service. Without it Jarvis hears you on your PC, for free."},
     {"env": "JARVIS_TELEGRAM_TOKEN", "need": "optional", "name": "Telegram bot token", "test": "telegram",
      "get_url": "https://t.me/BotFather",
-     "why": "Lets you send Jarvis commands from Telegram on your phone. Make a bot with BotFather and paste its token."},
+     "why": "Only if you use Telegram: send Jarvis commands from your phone. In Telegram, write to BotFather, ask for a new bot, and paste the code it gives you."},
     {"env": "JARVIS_SINRIC_API_KEY", "need": "optional", "name": "Sinric Pro API key",
      "get_url": "https://portal.sinric.pro/",
-     "why": "Lets Jarvis switch a projector or speaker through Sinric Pro."}
+     "why": "Only if you have a Sinric Pro account: switches a device at home, such as a TV or a speaker, on or off."}
   ],
   "after_install": [
     {"id": "voice", "label": "Set up your voice", "run": ["python", "-m", "jarvis.enroll"],
@@ -30,16 +29,25 @@
      "why": "Jarvis learns your voice. You read a few lines aloud. It takes about five minutes."},
     {"id": "wake", "label": "Train your Hey Jarvis", "run": ["python", "-m", "jarvis.wake_train"],
      "done": "data/wake_train/report.json", "stop_first": true,
-     "why": "Do this right after the voice step. You say Hey Jarvis 50 times and 12 ordinary sentences, then Jarvis trains its own detector on your PC (about 10 minutes, no account, no graphics card). It wakes for you more reliably and less by accident."}
+     "why": "Do this right after the voice step. You say Hey Jarvis 50 times and 12 ordinary sentences, then Jarvis learns the sound of it on your PC (about 10 minutes, free, no account). After that it hears your call more often and starts by mistake less often."},
+    {"id": "control-voice", "label": "Your voice for payments (control mode)", "run": ["python", "-m", "jarvis.control_voice_setup"],
+     "done": "data/control_voice.npz", "stop_first": true, "option": "control_mode",
+     "why": "Optional, can be set up later. Only for control mode, and only after Set up your voice. You read ten short lines, about two minutes. Paying and deleting for good are done only in your own voice, and with this you rarely have to repeat it."}
   ],
   "options": [
     {"id": "backup_brain", "label": "Backup brain",
-     "about": "Answers when Claude can't. Needs an NVIDIA graphics card. About 3 GB.",
+     "about": "Answers when Claude can't, for example without internet. It runs on this PC and needs its NVIDIA graphics card. Downloads about 3 GB.",
      "size_mb": 3000, "default": false, "show_if": "nvidia",
      "add": [["python", "scripts/setup_models.py", "--backup"],
              ["python", "scripts/set_config.py", "llm", "backup", "on_demand"]],
      "remove": [["python", "scripts/set_config.py", "llm", "backup", "off"],
-                ["python", "scripts/setup_models.py", "--remove-backup"]]}
+                ["python", "scripts/setup_models.py", "--remove-backup"]]},
+    {"id": "control_mode", "label": "Control mode",
+     "about": "You keep talking and Jarvis works your PC: it opens, clicks, types and reads. It uses your Claude key, about 10 US cents (9 rupees) for 100 orders. Say \"Hey Jarvis, open control mode\": a card tells you more before it starts.",
+     "size_mb": 0, "default": false, "config_key": "control_mode.enabled",
+     "add": [["python", "scripts/set_config.py", "control_mode", "enabled", "true"]],
+     "remove": [["python", "scripts/set_config.py", "control_mode", "enabled", "false"],
+                ["python", "scripts/set_config.py", "control_mode", "offer", "true"]]}
   ],
   "at_sign_in": true,
   "default_on": true,

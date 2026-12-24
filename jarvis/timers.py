@@ -318,7 +318,10 @@ def offline_text(t: dict, now: float) -> str:
     line = short_line(t)
     day = _day_words(t["end"], now)
     if day:
-        line = line.replace(" at ", f" {day}at ", 1)
+        # The last " at " is the time's: a reminder's own words may hold one ("look at
+        # the oven"; it read "look yesterday at the oven", 2026-12-21).
+        head, _, at = line.rpartition(" at ")
+        line = f"{head} {day}at {at}"
     return f"While I was off, {line}."
 
 
@@ -335,15 +338,16 @@ def active() -> list[dict]:
         return [dict(t) for t in sorted(_timers, key=lambda x: x["end"])]
 
 
-def add(seconds: float, name: str = "", kind: str = "timer", text: str = "") -> dict:
-    """Start one. Raises ValueError with a box-ready message when it can't."""
+def add(seconds: float, name: str = "", kind: str = "timer", text: str = "", most_days: int = 0) -> dict:
+    """Start one. Raises ValueError with a box-ready message when it can't. most_days: control mode's
+    reminders for another day may lie further ahead than max_hours."""
     if not _on:
         raise ValueError("Timers are off.")
     seconds = int(round(seconds))
     if seconds < 1:
         raise ValueError("How long should the timer be?")
     most = int(float(_cfg.get("max_hours", 24)) * 3600)
-    if seconds > most:
+    if seconds > max(most, most_days * 86400):
         raise ValueError(f"Timers go up to {_plural(int(_cfg.get('max_hours', 24)), 'hour')}. "
                          "For later, ask me to add a task.")
     now = _clock()
@@ -423,8 +427,19 @@ def left_text(name: str = "") -> str:
     return "\n".join(lines)
 
 
-def cancel(name: str = "", every: bool = False) -> str:
-    """Cancel one (by name), the only one, or all; the box line."""
+def _ends_at(t: dict, at: str) -> bool:
+    """Does this timer end at the clock time he said ("12:46", "12:46 pm")?"""
+    m = re.fullmatch(r"(\d{1,2}):?(\d{2})(?: ?(am|pm))?", at)
+    if not m:
+        return False
+    d = _dt(t["end"])
+    return (int(m[1]) % 12 == d.hour % 12 and int(m[2]) == d.minute
+            and (not m[3] or (m[3] == "am") == (d.hour < 12)))
+
+
+def cancel(name: str = "", every: bool = False, at: str = "", seconds: int = 0) -> str:
+    """Cancel one (by name, by the time it ends, by its length), the only one, or all; the
+    box line."""
     with _lock:
         if not _timers:
             return "No timers running."
@@ -434,6 +449,15 @@ def cancel(name: str = "", every: bool = False) -> str:
             gone = _find(name, _timers)
             if not gone:
                 return f"No timer called {_clean_name(name) or name}."
+            gone = gone[:1]
+        elif at or seconds:
+            # "Stop the 12:46 timer" / "cancel the 35 minute timer" (29 Nov 2026 12:43: it
+            # became a to-do called "Stop the 12:46 timer").
+            gone = [t for t in _timers if (_ends_at(t, at) if at else
+                                           t["kind"] == "timer" and t["seconds"] == seconds)]
+            if not gone:
+                return (f"No timer ends at {at}." if at else
+                        f"No timer of {dur_text(seconds)} is running.")
             gone = gone[:1]
         elif len(_timers) == 1:
             gone = list(_timers)
@@ -465,6 +489,18 @@ def cancel_id(tid: str) -> bool:
         _save()
         _poke()
     return gone
+
+
+def put_back(records: list[dict]) -> None:
+    """Cancelled ones again, each with its own id and end (control mode's undo). One whose time has
+    come meanwhile ends at once, so that nothing is missed."""
+    keys = ("id", "kind", "name", "text", "seconds", "start", "end")
+    with _lock:
+        there = {t["id"] for t in _timers}
+        _timers.extend({k: r[k] for k in keys} for r in records if r["id"] not in there)
+        _timers.sort(key=lambda x: x["end"])
+    _save()
+    _poke()
 
 
 # ---- the waker -------------------------------------------------------------------------
@@ -516,6 +552,9 @@ def tick() -> float | None:
     return wait if left is None else min(wait, left)
 
 
+SHOW_TRIES, SHOW_AGAIN_S = 20, 5.0       # a box that failed to show
+
+
 def _flush(now: float) -> float | None:
     """Show the waiting boxes when nothing is in the way; else seconds to check again."""
     with _lock:
@@ -546,6 +585,13 @@ def _flush(now: float) -> float | None:
         _hooks.show_until_input(text, status="Timer", color="orange")
     except Exception:
         log.exception("timers: couldn't show %r", text)
+        # Kept and tried again: the box is the only sign that a timer or reminder ended.
+        again = [dict(p, tries=int(p.get("tries") or 0) + 1) for p in items]
+        again = [p for p in again if p["tries"] < SHOW_TRIES]
+        with _lock:
+            _pending[:0] = again
+        _save()
+        return SHOW_AGAIN_S if again else None
     _save()
     return None
 
@@ -675,7 +721,7 @@ _SETV = (r"(?:set|start|put on|put|make|create|add|begin|run|give me|i need|i wa
 _ART = r"(?:a |an |one |another |the |my )?(?:new )?"
 
 _SET = [
-    re.compile(rf"^(?:{_SETV} )?(?:me )?(?:up )?{_ART}(?P<dur>{DUR}) (?:long )?timer"
+    re.compile(rf"^(?:{_SETV} )?(?:me )?(?:up )?{_ART}(?P<dur>{DUR}) (?:long )?(?:timer|reminder)"
                rf"(?: (?:called|named|for|labelled|labeled) (?P<name>{_NAME}))?$"),
     re.compile(rf"^(?:{_SETV} )?(?:me )?(?:up )?{_ART}timer (?:for|of|on) (?P<dur>{DUR})"
                rf"(?: (?:called|named|for) (?P<name>{_NAME}))?$"),
@@ -688,6 +734,45 @@ _SET = [
     re.compile(rf"^timer (?:laga|lagao|laga do|lagado|set karo|set kar do|start karo|"
                rf"chalu karo) (?P<dur>{DUR}) (?:ka|ki|ke)$"),
 ]
+
+# A timer to a clock time ("set a 12:45 PM timer", 29 Nov 2026 12:11: "I can't set timers
+# yet"). A bare "timer for 5:30" may mean minutes and seconds: it needs am / pm, "until" or
+# "o'clock".
+_AT = r"\d{1,2}(?::\d{2})?"
+_SET_AT = [
+    re.compile(rf"^(?:{_SETV} )?(?:me )?(?:up )?{_ART}(?P<at>{_AT} ?(?:am|pm)) timer$"),
+    re.compile(rf"^(?:{_SETV} )?(?:me )?(?:up )?{_ART}timer (?:for|at|to|until|till) "
+               rf"(?P<at>{_AT} ?(?:am|pm))$"),
+    re.compile(rf"^(?:{_SETV} )?(?:me )?(?:up )?{_ART}timer (?:until|till) "
+               rf"(?P<at>{_AT})(?: o'?clock)?$"),
+    re.compile(rf"^(?:{_SETV} )?(?:me )?(?:up )?{_ART}timer (?:for|at|to) (?P<at>{_AT}) "
+               rf"(?:o'?clock)$"),
+]
+
+
+def _until(at: str) -> int | None:
+    """Seconds from now to the next time the clock shows `at` ("12:45 pm", "6")."""
+    m = re.fullmatch(r"(\d{1,2})(?::(\d{2}))?(?: ?(am|pm))?", at.strip())
+    if not m:
+        return None
+    h, mi, ap = int(m[1]), int(m[2] or 0), m[3]
+    if h > 23 or mi > 59 or (ap and not 1 <= h <= 12):
+        return None
+    if ap:
+        h = h % 12 + (12 if ap == "pm" else 0)
+    now = now_dt()
+    end = now.replace(hour=h, minute=mi, second=0, microsecond=0)
+    step = timedelta(hours=24 if ap or h == 0 or h > 12 else 12)
+    while end <= now:
+        end += step
+    if step == timedelta(hours=12) and end - step > now:
+        end -= step                     # "until 3" at 1 pm is 3 pm, not 3 am
+    return math.ceil((end - now).total_seconds())
+
+
+# What he may add after "the 12:46 timer": "that we set", "I started earlier".
+_THAT_SET = (r"(?: (?:that |which )?(?:i|we|you)(?:'ve| have| had)? (?:just )?"
+             r"(?:set|started|made|put on|said)(?: (?:earlier|before|just now))?)?")
 
 _LEFT_GENERIC = re.compile(
     r"^(?:how (?:much|long)(?: time)?|how many (?:minutes|seconds|hours)|what's the time|"
@@ -718,6 +803,13 @@ _CANCEL_ONE = [
     re.compile(rf"^(?:(?:the )?(?P<name>{_NAME}) )?(?:timer|reminder) (?:band|cancel|hata|"
                rf"khatam|stop) (?:karo|kar do|kardo|do)$"),
 ]
+
+_CANCEL_WHEN = [
+    re.compile(rf"^{_CANCELV} (?:the |my |that |this )?(?P<at>\d{{1,2}}:\d{{2}}(?: ?(?:am|pm))?|"
+               rf"\d{{3,4}}(?: ?(?:am|pm))?|\d{{1,2}} ?(?:am|pm)) (?:timer|reminder){_THAT_SET}$"),
+    re.compile(rf"^{_CANCELV} (?:the |my |that |this )?(?P<dur>{DUR}) timer{_THAT_SET}$"),
+]
+_CANCEL_THAT = re.compile(rf"^{_CANCELV} (?:the |my |that |this )?timer{_THAT_SET}$")
 
 _REMIND = re.compile(r"^(?:(?:set|add|create|make|put) (?:me )?(?:a |an )?reminder"
                      r"|remind me|reminder)(?P<rest> .+)$")
@@ -772,10 +864,17 @@ def _clock_of(words: str, now: datetime) -> tuple[int, int] | None:
             h += 12
         elif not morning and now.replace(hour=h, minute=mi, second=0, microsecond=0) <= now:
             h += 12
+    if not ap and 12 <= h <= 16 and int(m["h"]) <= 12 and \
+            re.search(r"\b(?:night|tonight|raat)\b", words):
+        h -= 12                          # "at 12 tonight" is midnight, not noon
     return h, mi
 
 
 def _remind(t: str, raw: str) -> tuple[str, dict] | None:
+    m = re.fullmatch(rf"remind me (?:again )?{_WHEN_IN.pattern}(?: please)?", t)
+    if m and parse_duration(m["dur"]):
+        # No words for what: the plain countdown, like "set a 35 minute reminder".
+        return "timer", {"op": "set", "seconds": parse_duration(m["dur"])}
     m = _REMIND.match(t)
     if not m:
         return None
@@ -808,6 +907,8 @@ def _remind(t: str, raw: str) -> tuple[str, dict] | None:
     if im:
         secs = parse_duration(im["dur"])
         return ("timer", {"op": "remind", "seconds": secs, "text": what}) if secs else None
+    if rest.startswith("tonight "):
+        when += " tonight"               # "remind me tonight at 12": the word was split off
     hm = _clock_of(when, now_dt())
     if hm is None:
         return None
@@ -829,8 +930,24 @@ def _match(text: str) -> tuple[str, dict] | None:
             if name:
                 args["name"] = name
             return "timer", args
+    for rx in _SET_AT:
+        m = rx.match(t)
+        secs = _until(m["at"]) if m else None
+        if secs:
+            return "timer", {"op": "set", "seconds": secs}
     if _CANCEL_ALL.match(t) or (_CANCEL_ALL2.match(t) and active()):
         return "timer", {"op": "cancel", "all": True}
+    if _CANCEL_THAT.match(t):
+        return "timer", {"op": "cancel"}
+    for rx in _CANCEL_WHEN:
+        m = rx.match(t)
+        if m:
+            g = m.groupdict()
+            if g.get("dur"):
+                return "timer", {"op": "cancel", "seconds": parse_duration(g["dur"])}
+            at = re.sub(r"^(\d{1,2})(\d{2})\b", r"\1:\2", g["at"])
+            at = re.sub(r"^(\d{1,2})(?= ?[ap]m)", r"\1:00", at)
+            return "timer", {"op": "cancel", "at": at}
     for rx in _CANCEL_ONE:
         m = rx.match(t)
         if m:
@@ -951,9 +1068,14 @@ def plan(name: str, args: dict | None = None):
 
     if op == "cancel":
         every = bool(a.get("all"))
-        what = "all" if every else (tname or "timer")
+        at = str(a.get("at") or "").strip().lower()
+        try:
+            secs = int(a.get("seconds") or 0)
+        except (TypeError, ValueError):
+            secs = 0
+        what = "all" if every else (tname or at or (dur_text(secs) if secs else "timer"))
         return Plan(f"Timer  ·  cancel {what}",
-                    lambda: cancel(tname, every) if _on else "Timers are off.")
+                    lambda: cancel(tname, every, at, secs) if _on else "Timers are off.")
 
     text = re.sub(r"\s+", " ", str(a.get("text") or "")).strip().rstrip(".")
     if not text:
@@ -976,9 +1098,11 @@ def plan(name: str, args: dict | None = None):
         if when is None:
             return "What time should I remind you?"
         now = _clock()
+        if when <= now and int(at.split(":")[0]) < 5:
+            when += 86400                # "at 1 am" said in the evening: this coming night
         if when <= now:
             return (f"{clock_text(when)} has already passed today. For tomorrow, say "
-                    f"'remind me tomorrow at {clock_text(when).split()[0]}'.")
+                    f"'remind me tomorrow at {clock_text(when)}'.")
         try:
             t = add(when - now, kind="reminder", text=text)
         except ValueError as e:

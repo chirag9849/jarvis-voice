@@ -87,7 +87,8 @@ def _unittest(args: list[str], timeout: float) -> str:
     return (p.stdout or "") + (p.stderr or "")
 
 
-def run_tests(timeout: float = 1200) -> str:
+def run_tests(timeout: float = 3000) -> str:
+    """The whole suite. It takes about 35 minutes since control mode (24 Dec 2026): its tests really wait."""
     return _unittest(["discover", "-s", "tests"], timeout)
 
 

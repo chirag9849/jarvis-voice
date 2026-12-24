@@ -113,7 +113,9 @@ class WindowTests(unittest.TestCase):
         tree = ET.fromstring(xaml_of(self.app))
         x = "{http://schemas.microsoft.com/winfx/2006/xaml}Name"
         named = {el.get(x) for el in tree.iter() if el.get(x)}
-        self.assertEqual(tree.get("WindowState"), "Maximized")            # full width by default (a design rule)
+        # a sensible size in the middle of the screen, not a nearly empty full screen (design note)
+        self.assertIsNone(tree.get("WindowState"))
+        self.assertEqual((tree.get("Width"), tree.get("WindowStartupLocation")), ("1100", "CenterScreen"))
         self.assertLessEqual(int(tree.get("MinWidth")), 1366)
         self.assertLessEqual(int(tree.get("MinHeight")), 768)
         looked_up = re.search(r'foreach \(\$name in @\((.*?)\)\) \{', self.app, re.S).group(1)
@@ -145,8 +147,9 @@ class WindowTests(unittest.TestCase):
 
     def test_long_jobs_run_in_the_background_with_an_answer_file(self):
         self.assertIn('"--answer-file", $file', self.app)
-        self.assertIn("-Verb RunAs", self.app)
-        self.assertIn("-EncodedCommand", self.app)
+        self.assertIn('$psi.Verb = "runas"', self.app)
+        self.assertIn('"suite\\RunStep.ps1"', self.app)
+        self.assertNotIn("-EncodedCommand", self.app)      # antivirus programs stop it, and it had to be short
         self.assertIn("ReadToEndAsync()", self.app)
         self.assertIn("FromMilliseconds(250)", self.app)
         self.assertNotIn("WaitForExit", self.app.split("$xaml = @")[1])      # only the uninstall question waits
@@ -177,7 +180,7 @@ class InstallerTests(unittest.TestCase):
 
     def test_shortcuts_come_from_the_suite_and_refresh_on_every_update(self):
         body = self.ps1[self.ps1.index("function Make-Shortcuts"):]
-        self.assertLess(body.index("Suite shortcuts --desktop"), body.index("$shell.CreateShortcut($lnk)"))
+        self.assertLess(body.index("Suite shortcuts --desktop"), body.index("Get-SuiteLink $lnk"))
         self.assertIn("Suite register-uninstall", body)
 
 

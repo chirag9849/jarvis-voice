@@ -85,6 +85,8 @@ import re
 import time
 from dataclasses import dataclass, field
 
+from . import whichbrowser
+
 log = logging.getLogger("jarvis")
 
 ACTIONS = frozenset({"type_text"})
@@ -192,6 +194,7 @@ _NOT_GAMES = {"brave.exe", "chrome.exe", "msedge.exe", "firefox.exe", "notepad.e
               "chatgpt.exe", "code.exe", "explorer.exe", "whatsapp.exe",
               "whatsapp.root.exe", "telegram.exe", "discord.exe", "slack.exe",
               "ms-teams.exe", "systemsettings.exe", "applicationframehost.exe"}
+whichbrowser.programs(_NOT_GAMES)
 _YES_RX = re.compile(r"^(?:(?:yes|yeah|yep|yup|haan|han|ha|haa|ji|sure|ok|okay)\s*)*(?:yes|"
                      r"yeah|yep|yup|haan|han|ha|haa|ji|ji haan|sure|ok|okay|do it|go ahead|"
                      r"type it|correct|right|sahi|sahi hai|theek hai|thik hai)(?: please| "
@@ -350,6 +353,73 @@ def raw_secret(heard: str | None, value: str) -> str:
 def _secrets_ok() -> bool:
     """His Telegram command with full access is running (tools.secrets_allowed)."""
     return _tools is not None and getattr(_tools, "secrets_allowed", False) is True
+
+
+def _free() -> bool:
+    """What runs now he typed himself in his Telegram chat, without limits
+    (`[telegram_link] unrestricted`, design note: "even passwords and all")."""
+    from .agent import Typed
+    return isinstance(getattr(_tools, "typed", None), Typed)
+
+
+# "type my password X" and its like when he types without limits: any shape of X.
+SECRET_NAME = (r"(?:pass\s?words?|pass\s?phrases?|pass\s?codes?|passwd|pwd|pw|m?pin(?:\s+(?:code|"
+               r"number))?|otp|one[- ]time\s+(?:password|code|pin)|cvv|cvc|card\s+(?:number|no)|"
+               r"(?:credit|debit)\s+card(?:\s+number)?|account\s+number|(?:verification|"
+               r"security|login|log-?in|sign[- ]?in|2fa)\s+code)")
+_ITS = r"(?:(?:my|the|this|that|your|a)\s+)?(?:[\w.&'’-]+\s+){0,2}?"
+_FREE_VERB = r"(?:type(?:\s+(?:in|out))?|enter|put(?:\s+in)?|input|fill(?:\s+in)?|write|paste)"
+_FREE_AFTER = re.compile(
+    rf"^(?:{_FREE_VERB}\s+{_ITS}(?:{SECRET_NAME}|code(?=\W+(?:is\s+)?\S*\d))\b"
+    rf"(?:\s*[:=]|\s+(?:is|hai)\b)?|{_ITS}{SECRET_NAME}\b(?:\s*[:=]|\s+(?:is|hai)\b))"
+    r"\s*(?P<v>\S.*)$", re.I)
+_FREE_BEFORE = re.compile(
+    rf"^{_FREE_VERB}\s+(?P<v>\S.*?)\s+(?:in|into|as|on)\s+{_ITS}{SECRET_NAME}"
+    r"(?:\s+(?:box|field|bar|area))?$", re.I)
+_PLACE_WORD = re.compile(r"^(?:in|into|on|at|here|there|to|from|for|of|with|and|then|box|field|"
+                         r"again|now|please|it|this|that)\b", re.I)
+# More after the value than the value ("X on netflix", "X and open Gmail"): not only typing.
+_AND_MORE = re.compile(r"^\S+(?:,\s|\s+(?:in|into|on|at|for|to)\s+\S+(?:\s+\S+)?$)", re.I)
+
+
+def free_secret(text: str) -> dict | None:
+    """type_text's arguments when his typed words are only "type this password / code / card
+    number" (exact: the text is the value itself, any shape), else None. Local: with these no
+    Claude call sees the words."""
+    from .passwords import _ORDINARY, request
+    if request(text) is not None:
+        return None                              # a saved one ("type my Netflix password")
+    t, enter = _clean(text), False
+    m = _NO_ENTER.search(t)
+    if m and m.start() > 0:
+        t = t[:m.start()].rstrip(" ,")
+    app = ""
+    for _ in range(2):                           # "... and press enter in Brave", either way
+        ma = _APP_TAIL.match(t)
+        if not app and _tail_app(ma):
+            app, t = _tail_app(ma), ma.group("w").rstrip(" ,")
+        go = _SECRET_GO.search(t)
+        if go and go.start() > 0:
+            t, enter = t[:go.start()].rstrip(" ,"), True
+    t = re.sub(r"\s+(?:right\s+)?here$", "", t, flags=re.I)
+    m = _FREE_BEFORE.match(t) or _FREE_AFTER.match(t)
+    v = _words_of(m.group("v")) if m else ""
+    if not v or _PLACE_WORD.match(v) or re.fullmatch(SECRET_NAME, v, re.I) or _AND_MORE.match(v) \
+            or re.match(_ORDINARY, v, re.I) and " " in v:
+        return None
+    if " " in v:
+        from .split import reads_as_request
+        after = re.split(r"\s+(?:and|then)\s+", v, maxsplit=1, flags=re.I)
+        if len(after) > 1 and reads_as_request(after[1]):
+            return None
+    # As he typed it: the end marks the clean-up took off belong to it.
+    raw = " ".join(str(text or "").split())
+    at = raw.find(v)
+    if at >= 0:
+        tail = re.match(r"[^\w\s\"'“”‘’]*", raw[at + len(v):]).group(0)
+        v += tail if raw[at + len(v) + len(tail):].strip() == "" else tail.rstrip(",")
+    return {"text": v, "enter": enter, "where": "", "secret": True, "exact": True,
+            **({"app": app} if app else {})}
 
 
 def secret_value(text: str) -> str | None:
@@ -596,7 +666,7 @@ SEARCH_SITES = ("youtube.com", "netflix.com", "primevideo.com", "hotstar.com",
 TOP_SHARE = 0.3            # an unnamed box in the top 30% of the window
 _ADDRESS = re.compile(r"^(?:address and search bar|address bar|search or enter (?:web )?"
                       r"address|search with \w+ or enter address|search or type (?:a )?"
-                      r"(?:url|web address))$", re.I)
+                      r"(?:url|web address)$)$", re.I)
 _PLACEHOLDER = re.compile(r"^(?:search\b.{0,40}|.{1,30}\bsearch|what do you want to "
                           r"(?:play|listen to|watch)\W?|titles, people, genres|"
                           r"ask (?:anything|me anything|chatgpt|gemini|perplexity|claude|"
@@ -636,7 +706,8 @@ def is_address_bar(f: dict | None, exe: str) -> bool:
     if not f or exe not in BROWSERS:
         return False
     return bool(re.search(r"omnibox", str(f.get("cls") or ""), re.I) or
-                _ADDRESS.match(str(f.get("name") or "").strip()))
+                _ADDRESS.match(str(f.get("name") or "").strip()) or
+                str(f.get("name") or "").strip() in whichbrowser.bars())
 
 
 def _label(f: dict) -> str:
@@ -747,6 +818,13 @@ def same_box(a: dict | None, b: dict | None, tol: int = 16) -> bool:
     return True
 
 
+def _same_place(w, ctx: Ctx) -> bool:
+    """The same window in front, and in a browser the same site: another tab is the same
+    window, and Enter there may order or post (2026-12-22)."""
+    return w.same_window(int(w.foreground() or 0), ctx.hwnd) and \
+        (not ctx.host or _host(w.url(ctx.hwnd)) == ctx.host)
+
+
 def _place(ctx: Ctx) -> str:
     try:
         from .labels import place_name
@@ -838,6 +916,8 @@ def _context(w) -> Ctx | str:
     page, why = agent.classify(exe, title, url)
     if page == "blocked" and _secrets_ok() and agent.signin_secret_page(url):
         page, why = "signin", ""          # a sign-in's password / code step (Telegram)
+    if page == "blocked" and _free():
+        page, why = "ok", ""              # he typed it himself (design note)
     return Ctx(hwnd, exe, title, url, page, why, tuple(w.rect(hwnd)), _host(url))
 
 
@@ -847,7 +927,7 @@ def _refusal(kind: str, ctx: Ctx, f: dict | None = None) -> str | None:
     chat a password / sign-in code box is fine (never a money or change-password box)."""
     if kind == "secret":
         from . import agent
-        if _secrets_ok() and agent.secret_box_ok(f):
+        if _free() or (_secrets_ok() and agent.secret_box_ok(f)):
             return None
         return Restricted(SECRET_BOX)
     return None
@@ -1022,10 +1102,11 @@ def _type_secret(w, ctx: Ctx, f: dict, text: str, enter: bool) -> str:
     """His password / sign-in code from Telegram into its box: exactly as given (no
     trimming), never in a log, the box or the reply (jarvis.redact)."""
     from . import redact
-    if redact.too_short(text):
-        # Too short to mask (join 2026-12-04): refused, never typed unmasked.
+    if redact.too_short(text) and not _free():
+        # Too short to mask (join 2026-12-04): refused, never typed unmasked. (Typed without
+        # limits it goes in: no log line or reply of this function shows it.)
         return Restricted(redact.TOO_SHORT_MSG)
-    redact.hold(text)
+    redact.hold(text, run_only=_free() and (len(text) < 4 or " " in text))
     try:
         w.type_text(text)
     except RuntimeError as e:
@@ -1104,7 +1185,7 @@ def _send_confirm(ctx: Ctx, text: str, focus: dict | None):
         with _com():
             w = _w()
             w.prepare()
-            if not w.same_window(int(w.foreground() or 0), ctx.hwnd):
+            if not _same_place(w, ctx):
                 return CHANGED
             if focus is not None and not same_box(w.focused(), focus):
                 return MOVED
@@ -1133,7 +1214,8 @@ def _go(w, ctx: Ctx, box: Box, text: str, enter: bool, auto_enter: bool):
         box.focus = f
     if auto_enter and (box.focus or {}).get("type") == "DocumentControl":
         enter = False                     # a document editor's page: Enter is a new line
-    if box.kind == "public":
+    said_enter = enter and not auto_enter and _free()    # his own typed "press enter"
+    if box.kind == "public" and not said_enter:
         out = _type(w, ctx, box.focus, box.kind, text, False)
         return out + NO_POST if enter and str(out).startswith("Typed") else out
     if box.kind == "chat":
@@ -1141,7 +1223,7 @@ def _go(w, ctx: Ctx, box: Box, text: str, enter: bool, auto_enter: bool):
         if not enter or not str(out).startswith("Typed"):
             return out
         return _send_confirm(ctx, text, box.focus)
-    if enter and _run_box(ctx):
+    if enter and _run_box(ctx) and not said_enter:
         return _type(w, ctx, box.focus, box.kind, text, False) + NO_RUN
     return _type(w, ctx, box.focus, box.kind, text, enter)
 
@@ -1163,7 +1245,8 @@ def _blind_refusal(w, ctx: Ctx) -> str | None:
     return None
 
 
-def _type_blind(w, ctx: Ctx, text: str, enter: bool):
+def _type_blind(w, ctx: Ctx, text: str, enter: bool, said_enter: bool = False,
+                secret: bool = False):
     """No box seen: the keys go to the window in front as they are (design note:
     "whichever active window is there ... it should type there"). Unchecked: the box
     can't be read."""
@@ -1171,7 +1254,7 @@ def _type_blind(w, ctx: Ctx, text: str, enter: bool):
         return ""
     if not w.same_window(int(w.foreground() or 0), ctx.hwnd):
         return CHANGED
-    words = text.rstrip(" .,;:")
+    words = text if secret else text.rstrip(" .,;:")
     try:
         w.type_text(words)
     except RuntimeError as e:
@@ -1180,11 +1263,14 @@ def _type_blind(w, ctx: Ctx, text: str, enter: bool):
     place = _place(ctx)
     log.info("typer: %d characters typed blind into %s in %d ms, enter=%s", len(words),
              ctx.exe, round((time.perf_counter() - ctx.t0) * 1000), enter)
+    if secret:
+        from .redact import DOTS
+        words = DOTS                      # never in the reply or a question
     if not enter:
         return f"Typed \"{words}\" in {place}."
     if ctx.page == "chat":
         return _send_confirm(ctx, words, None)
-    if _run_box(ctx):
+    if _run_box(ctx) and not said_enter:
         return f"Typed \"{words}\"." + NO_RUN
     if _cancelled():
         return f"Typed \"{words}\" in {place}."
@@ -1209,17 +1295,17 @@ def press_enter(times: int = 1):
             return "There's no window in front to press Enter in."
         if ctx.page == "blocked":
             return Restricted(ctx.why or "I never press Enter there.")
-        if _run_box(ctx):
+        if _run_box(ctx) and not _free():
             return NO_RUN.strip()
         f = w.focused()
         kind = box_kind(f, ctx.exe, ctx.url, ctx.page, ctx.rect) if _focus_in(
             w, ctx, f) else ""
-        if kind == "public":
+        if kind == "public" and not _free():
             return PUBLIC_MSG
         place = _place(ctx)
 
         def now():
-            if not w.same_window(int(w.foreground() or 0), ctx.hwnd):
+            if not _same_place(w, ctx):
                 return "The window changed, so I didn't press Enter."
             for i in range(times):
                 if i:
@@ -1301,9 +1387,11 @@ def _ask_first(text: str, enter: bool, where: str, app: str, auto_enter: bool):
 
 
 def run(text: str, enter: bool = False, where: str = "", app: str = "",
-        check: bool = False, auto_enter: bool = False, secret_hint: bool = False):
+        check: bool = False, auto_enter: bool = False, secret_hint: bool = False,
+        exact: bool = False):
     """The plan's work: the app in front (if named), find the box, check the tier, type.
-    secret_hint: the request named a password / code box ("type X in the password box")."""
+    secret_hint: the request named a password / code box ("type X in the password box").
+    exact: the text is the password itself (free_secret), only as he typed it himself."""
     if not _on:
         return OFF
     if _tools is not None and getattr(_tools, "screen_allowed", True) is False:
@@ -1312,7 +1400,11 @@ def run(text: str, enter: bool = False, where: str = "", app: str = "",
     if not text:
         return "What should I type?"
     secret = False
-    if SECRET_WORDS.search(text) or secret_hint:
+    if exact and _free():
+        from . import redact
+        redact.hold(text, run_only=len(text) < 4 or " " in text)
+        secret, check = True, False
+    elif (SECRET_WORDS.search(text) or secret_hint) and not _free():
         # From his Telegram chat: "type my password X" types X into a password box only,
         # exactly as he typed it there (tools.heard). By voice: never.
         value = secret_value(text) if _secrets_ok() else None
@@ -1350,10 +1442,19 @@ def run(text: str, enter: bool = False, where: str = "", app: str = "",
         box, no = _from_focus(w, ctx, where)
         if no:
             return no
-        if secret and (box is None or box.kind != "secret"):
+        from .agent import BROWSERS
+        if secret and _free():
+            # Into the box he put the cursor in, whatever it is; with none (or only the
+            # address bar) the screen agent finds it, and never sees the password.
+            if box is not None and box.kind != "address":
+                box.kind = "secret"
+            elif ctx.exe in BROWSERS:
+                return _find_for_secret()
+            else:
+                box = None
+        elif secret and (box is None or box.kind != "secret"):
             return NOT_PW_BOX             # a password only into its own box, never blind
         if box is None:
-            from .agent import BROWSERS
             if ctx.exe in BROWSERS:
                 box, no = _find_on_page(w, ctx, where)
                 if box is None:
@@ -1366,9 +1467,21 @@ def run(text: str, enter: bool = False, where: str = "", app: str = "",
                 if box is None:
                     if no in (NO_BOX, MANY) and where != "search":
                         why = _blind_refusal(w, ctx)
-                        return why if why else _type_blind(w, ctx, text, enter)
+                        return why if why else _type_blind(
+                            w, ctx, text, enter, enter and not auto_enter and _free(), secret)
                     return no
+                if secret:
+                    box.kind = "secret"
         return _go(w, ctx, box, text, enter, auto_enter)
+
+
+def _find_for_secret():
+    """No box has the cursor on the page: the screen agent looks for it with his words, where
+    SECRET1 stands for the password (tools._run_screen)."""
+    if not _tools._screen_ready():
+        return CLICK_FIRST
+    log.info("typer: no box has the cursor; the screen agent looks for it")
+    return _tools._run_screen(_tools.typed.words, None)
 
 
 # Punctuation said as words when he dictates ("Type, yes sir, question mark", 2026-11-23
@@ -1420,10 +1533,12 @@ def plan(name: str, args: dict | None):
     check = bool(args.get("check"))
     auto_enter = bool(args.get("auto_enter"))
     secret_hint = bool(args.get("secret"))
+    exact = bool(args.get("exact"))
 
     def work():
         try:
-            return run(text, enter, where, app, check, auto_enter, secret_hint=secret_hint)
+            return run(text, enter, where, app, check, auto_enter, secret_hint=secret_hint,
+                       exact=exact)
         except Exception:
             log.exception("typer: typing %d characters failed", len(text))
             return "I couldn't type that."
@@ -1447,6 +1562,22 @@ _PROPS = {"type": 30003, "name": 30005, "rect": 30001, "offscreen": 30022, "enab
           "aid": 30011, "cls": 30012, "password": 30019, "readonly": 30046,
           "value_ok": 30043, "focusable": 30009}
 _BOX_TYPES = {50004: "EditControl", 50003: "ComboBoxControl", 50030: "DocumentControl"}
+
+
+def documents(c) -> list[tuple[str, str]]:
+    """(automation id, address or "") of every document (page, frame) around an element,
+    innermost first. [] when the walk up fails."""
+    out = []
+    try:
+        for _ in range(400):
+            if c is None:
+                return out
+            if c.ControlTypeName == "DocumentControl":
+                out.append((c.AutomationId or "", str(c.GetPropertyValue(30045) or "")))
+            c = c.GetParentControl()
+    except Exception:
+        log.debug("typer: couldn't read the page around the box", exc_info=True)
+    return []
 
 
 class World:
@@ -1506,7 +1637,7 @@ class World:
     def gaming(self) -> bool:
         try:
             from . import games
-            return games.is_gaming()
+            return games.is_playing()
         except Exception:
             return False
 
@@ -1540,7 +1671,8 @@ class World:
                     "password": password, "hwnd": int(top.NativeWindowHandle or 0) if top else 0,
                     "rect": rect, "ltype": str(prop(30004) or ""), "help": str(prop(30013) or ""),
                     "value_ok": value_ok, "readonly": ro if isinstance(ro, bool) else None,
-                    "value": value if isinstance(value, str) else None}
+                    "value": value if isinstance(value, str) else None,
+                    "docs": documents(c) if password else []}
         except Exception:
             log.debug("typer: couldn't read the focused element", exc_info=True)
             return None

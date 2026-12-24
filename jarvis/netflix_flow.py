@@ -50,6 +50,8 @@ import time
 from dataclasses import dataclass, field
 from ctypes import wintypes
 
+from . import whichbrowser
+
 log = logging.getLogger("jarvis")
 user32 = ctypes.windll.user32
 
@@ -212,7 +214,7 @@ class Desktop:
     def is_brave(self, hwnd) -> bool:
         from .control import _exe
         try:
-            return _exe(hwnd) == "brave.exe"
+            return _exe(hwnd) == whichbrowser.exe()
         except Exception:
             return False
 
@@ -857,7 +859,8 @@ def _title_words(text: str) -> str:
 def page_title_of(window_title: str) -> str:
     """"Brooklyn Nine-Nine - Netflix - Brave" -> "Brooklyn Nine-Nine"; "" for Netflix's
     own pages ("Netflix", "Home - Netflix")."""
-    t = re.sub(r"\s+-\s+(?:Brave|Memory usage.*)$", "", (window_title or "").strip(), flags=re.I)
+    t = re.sub(r"\s+-\s+(?:Brave|Memory usage.*)$", "", whichbrowser.bare(window_title).strip(),
+               flags=re.I)
     t = re.sub(r"\s+-\s+Brave$", "", t, flags=re.I)
     m = re.match(r"^(.*?)\s+[-|]\s+Netflix$", t, re.I)
     if not m:

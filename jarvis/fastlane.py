@@ -38,6 +38,7 @@ import re
 import time
 from dataclasses import dataclass, field
 
+from . import whichbrowser
 from .commands import _WORDNUM, _word_number, normalize
 
 log = logging.getLogger("jarvis")
@@ -184,7 +185,7 @@ class State:
             return "spotify"
         if exe in PLAYERS:
             return "vlc"
-        if exe != "brave.exe":
+        if exe != whichbrowser.exe():
             return None
         site = site_of_title(self.front_title)
         if site is None or not self.url:
@@ -298,11 +299,11 @@ def snapshot() -> State | None:
     fg = control.user32.GetForegroundWindow()
     exe = control._exe(fg) if fg else ""
     title = control._title(fg) if fg else ""
-    url = _front_url(fg) if exe == "brave.exe" else ""
-    brave = [t for _, e, t in wins if e == "brave.exe"]
+    url = _front_url(fg) if exe == whichbrowser.exe() else ""
+    brave = [t for _, e, t in wins if e == whichbrowser.exe()]
     items = tuple(Item(s.app, s.status, s.title, session_site(s, brave), s)
                   for s in sessions)
-    hwnds = [h for h, e, _ in wins if e == "brave.exe"]
+    hwnds = [h for h, e, _ in wins if e == whichbrowser.exe()]
     return State(items, exe, title, url,
                  any(e in control.PLAYERS for _, e, _ in wins), ok,
                  round((time.perf_counter() - t0) * 1000, 1),
@@ -476,7 +477,7 @@ class Request:
     app: str | None = None    # the app named
     kind: str | None = None   # "video" / "music" when only that is named
     value: int | None = None  # seconds for a seek, level for volume set
-    direction: str | None = None   # volume: up / down / set
+    direction: str | None = None   # volume: up / down / set; mute: off = "unmute"
 
 
 def _named(t: str) -> tuple[str | None, str | None]:
@@ -564,6 +565,8 @@ def _parse_one(t: str) -> Request | None:
                 value = _seconds(m) if lane in ("forward", "back") else None
                 if lane in ("forward", "back") and not value:
                     return None
+                if lane == "mute" and "unmute" in t:
+                    return Request(lane, app, kind, value, "off")
                 return Request(lane, app, kind, value)
     for direction, rxs in VOLUME:
         for rx in rxs:
@@ -660,7 +663,7 @@ def _volume_hit(req: Request, state: State) -> tuple[str, dict] | None:
         word = {"prime": "prime video", "hotstar": "hotstar"}[target]
         try:
             from .tools import volume_app
-            if "brave.exe" not in volume_app(word)[0]:
+            if whichbrowser.exe() not in volume_app(word)[0]:
                 word = "brave"            # tools doesn't know the site's name yet
         except Exception:
             word = "brave"
@@ -672,7 +675,7 @@ def _route(req: Request, state: State) -> tuple[str, dict] | None:
     if lane == "volume":
         return _volume_hit(req, state)
     if lane == "mute" and req.app is None and req.kind is None:
-        return "media", {"action": "mute"}            # the PC's mute, as before
+        return "media", {"action": "unmute" if req.direction == "off" else "mute"}
     if not state.sessions_ok and lane in ("pause", "play", "next", "previous"):
         return None
     front = state.front_site
@@ -835,6 +838,13 @@ def decide(text: str, alt: str | None = None, state: State | None = None) \
     """The action for a clear basic request with a clear target, else None (Claude
     decides). alt: the second hearing; when it exists it must say the same request."""
     t0 = time.perf_counter()
+    from .brain import taught_first
+    if taught_first(text, alt):
+        LAST.clear()
+        LAST.update(lane=None, hit=None, snapshot_ms=getattr(state, "taken_ms", None),
+                    decide_ms=round((time.perf_counter() - t0) * 1000, 2))
+        log.info("fastlane: %r is in a rule he taught: Claude, who reads it", text)
+        return None
     tab = _new_tab_hit(text, alt)
     if tab is not None:
         LAST.clear()
@@ -877,7 +887,7 @@ def _find_sessions(app: str, title: str | None):
     from . import media
     ms = media.shared()
     try:
-        brave = [t for _, e, t in _top_windows() if e == "brave.exe"]
+        brave = [t for _, e, t in _top_windows() if e == whichbrowser.exe()]
     except Exception:
         brave = []
     found = [s for s in ms.sessions() if session_site(s, brave) == app]
@@ -896,7 +906,7 @@ def plan(name: str, args: dict):
     if name == "new_tab":
         return _new_tab_plan(args)
     from . import tools
-    from .control import APP_NAMES, BadKeys, app_control, describe
+    from .control import BadKeys, app_control, app_name, describe
     args = dict(args or {})
     app = str(args.get("app") or "")
     action = str(args.get("action") or "")
@@ -928,7 +938,7 @@ def plan(name: str, args: dict):
                 return app_control(capp, action, value)
             except (RuntimeError, BadKeys) as e:
                 return str(e)
-        return tools.Plan(f"{APP_NAMES.get(capp, shown)}  ·  {what}", timed(run_key))
+        return tools.Plan(f"{app_name(capp, shown)}  ·  {what}", timed(run_key))
 
     if action not in _LABELS:
         raise tools.ToolError(f"{shown} can't {action.replace('_', ' ')} from here.")

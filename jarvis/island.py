@@ -25,6 +25,7 @@ jarvis.overlay); without it, the glass is a plain frosted pill.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -271,6 +272,8 @@ class Island:
             self.vpad = round(24 * s)
             self.right_extra = round(64 * s)      # room for the sliding blue blocks
         self._cache: dict = {}       # layouts
+        self.screen_h = screen_h or 1040
+        self._answers: dict = {}     # answer layouts (control mode)
         self._kids: dict = {}        # low-resolution helper islands, by factor
 
     def _fonts(self, k: float):
@@ -356,6 +359,8 @@ class Island:
         """The box for this state. Text is never cut: it widens (to 90% of the screen),
         then gets taller; if even that is too tall, one smaller font step, and only then
         pages (Layout.pages > 1, the caller picks `page` over time)."""
+        if st.mode == "answer":                   # control mode's written answers
+            return self.answer_layout(st, page)
         full = bool(getattr(st, "full", False))
         text = st.text or ("…" if st.mode == "listening" else "")     # "…" = waiting mark
         key = (text, st.action, st.status, full, page)
@@ -425,8 +430,14 @@ class Island:
         glass = Image.fromarray(np.concatenate([rgb, alpha[..., None]], 2).astype(np.uint8), "RGBA")
         out.alpha_composite(glass, (p, p))
         dark = (lum > 0.58) if dark_text is None else dark_text
-        self._orb(out, st, p, p, h, t, dark)
-        self._text(out, st, p, p, w, h, lay, dark)
+        if isinstance(lay, AnswerLayout) and lay.accent is not None:
+            self._answer_text(out, p, p, w, h, lay, dark)
+        elif isinstance(lay, AnswerLayout):       # the orb sits beside the label, on top
+            self._orb(out, st, p, p, min(h, 2 * lay.head_cy), t, dark)
+            self._answer_text(out, p, p, w, h, lay, dark)
+        else:
+            self._orb(out, st, p, p, h, t, dark)
+            self._text(out, st, p, p, w, h, lay, dark)
         if opacity < 1.0:
             al = np.asarray(out.getchannel("A"), np.float32) * max(0.0, opacity)
             out.putalpha(Image.fromarray(al.astype(np.uint8)))
@@ -483,6 +494,8 @@ class Island:
             # Light frost; more over dark content so the glass still reads as glass.
             dark_bg = 1.0 - float(np.mean(behind)) / 255.0
             frost = 0.30 + 0.22 * dark_bg
+            if st.mode == "answer":               # minutes of reading: a calmer body
+                frost = max(frost, 0.66)
             col = behind * (1 - frost) + FROST * frost
             col = col * 1.04 + 4
             a = np.full((h, w), 255.0, np.float32)
@@ -617,6 +630,313 @@ class Island:
         out.alpha_composite(clip, (x0, y0))
 
 
+    # ---- written answers and questions (control mode, 2026-12-22) -------------------------
+
+    ANSWER_CHARS = 68            # comfortable line length
+    ANSWER_PART = 0.40           # an answer's box: at most this much of the screen's height
+    QUESTION_PART = 0.70         # a question keeps its choices together: a bit more
+
+    def _answer_fonts(self):
+        s = self.s
+        if self.theme == "sui":
+            return (mono_font(round(9.5 * s)), font(round(15 * s), "regular"),
+                    font(round(15 * s), "semibold"), mono_font(round(11.5 * s)))
+        return (font(round(11.5 * s), "semibold"), font(round(15 * s), "regular"),
+                font(round(15 * s), "bold"), font(round(12 * s), "semibold"))
+
+    def answer_layout(self, st: State, page: int = 0) -> "AnswerLayout":
+        """A written answer or question: a fixed comfortable column, bigger line spacing,
+        paragraphs and lists kept, pages when it is too tall. Never cut. st.extra: text,
+        choices, question, chip ("Listening"), note (hint, heard words), note_red,
+        floor_w / floor_h (the box never shrinks while an answer is arriving)."""
+        e = st.extra
+        if e.get("card"):                         # permission, his turn, stopped
+            return self._card_layout(st)
+        text, choices = e.get("text", ""), tuple(e.get("choices", ()))
+        chip, note = e.get("chip", ""), e.get("note", "")
+        key = (text, choices, chip, note, e.get("note_red"), e.get("question"), st.status,
+               e.get("floor_w", 0), e.get("floor_h", 0), page)
+        hit = self._answers.get(key)
+        if hit is not None:
+            return hit
+        s = self.s
+        fs, ft, fb, fsmall = self._answer_fonts()
+        left = round(13 * s) + self.orb + round(10 * s)
+        right = round(22 * s)                  # Sui's blocks stay beside the label only
+        sample = "the quick brown fox jumps over the lazy dog, then it rests a while. "
+        column = round(_wlen(ft, sample) / len(sample) * self.ANSWER_CHARS)
+        column = max(120, min(column, self.wide_w - left - right))
+        line_h = round(ft.size * 1.55)
+        small_h = round(fsmall.size * 1.55)
+        head_h = round(fs.size * 1.3) + round(10 * s)
+
+        blocks = parse_answer(text)
+        for i, c in enumerate(choices):
+            words = [w for b in parse_answer(str(c)) for w in b[2]]
+            blocks.append(("num" if i else "first", f"{i + 1}.", words))
+        marks = [ft.getlength(m) for _, m, _ in blocks if m]
+        indent = round(max(marks) + 8 * s) if marks else 0
+
+        rows: list = []          # (gap above, kind, marker, segments, width, plain text)
+        prev = None
+        for kind, mark, words in blocks:
+            listed = kind != "para"
+            if prev is None:
+                gap = 0
+            elif listed and prev != "para" and kind != "first":
+                gap = round(line_h * 0.18)
+            else:
+                gap = round(line_h * 0.55)
+            x0 = indent if listed else 0
+            for j, (segs, width, plain) in enumerate(_wrap_runs(words, ft, fb, column - x0)):
+                rows.append((gap if j == 0 else 0, kind, mark if j == 0 else "",
+                             [(x0 + x, t, f) for x, t, f in segs], x0 + width, plain))
+            prev = kind
+
+        part = self.QUESTION_PART if e.get("question") else self.ANSWER_PART
+        vpad = round(14 * s)
+        under = 0 if self.theme == "sui" else round(7 * s)     # the wave's room
+        cap = (round(part * self.screen_h) - under - 2 * vpad - head_h - small_h
+               - round(4 * s))
+        cap = max(cap, 3 * line_h)
+        pages_rows: list = [[]]
+        y = used = 0
+        for row in rows:
+            need = (row[0] if pages_rows[-1] else 0) + line_h
+            if y + need > cap and pages_rows[-1]:
+                pages_rows.append([])
+                y, need = 0, line_h
+            y += need
+            used = max(used, y)
+            pages_rows[-1].append(row)
+        pages = len(pages_rows)
+        page = max(0, min(page, pages - 1))
+
+        note_w = column
+        note_rows = _wrap_runs(note.split(), fsmall, fsmall, note_w) if note else []
+        head_w = (fs.getlength(st.status.upper() if self.theme == "sui" else st.status)
+                  + (fsmall.getlength(chip.upper()) if chip else 0) + 60 * s + self.right_extra)
+        content = max([r[4] for r in rows] + [w for _, w, _ in note_rows] + [head_w, 0])
+        if pages > 1:
+            content = column
+        w = int(math.ceil(max(min(content, column) + left + right, round(300 * s))))
+        w = max(w, min(e.get("floor_w", 0), column + left + right))
+
+        ops: list = []           # (x, y, text, font, role)
+        label_y = vpad
+        y = vpad + head_h
+        shown = pages_rows[page]
+        for i, (gap, kind, mark, segs, _width, _plain) in enumerate(shown):
+            y += gap if i else 0
+            if mark:
+                ops.append((left, y, mark, ft, "accent"))
+            ops += [(left + x, y, t, f, "text") for x, t, f in segs]
+            y += line_h
+        body_h = used if pages > 1 else y - vpad - head_h
+        y = vpad + head_h + body_h
+        foot = 0
+        if note_rows:
+            foot += round(8 * s) + small_h * len(note_rows)
+        if pages > 1:
+            foot += round(4 * s) + small_h
+        h = max(self.h0, y + foot + vpad + under)
+        h = max(h, e.get("floor_h", 0))
+        counter = f"{page + 1} of {pages}" if pages > 1 else ""
+        by = h - vpad - under       # the foot hangs from the bottom
+        if counter:
+            by -= small_h
+            ops.append((w - right - fsmall.getlength(counter), by, counter, fsmall, "dim"))
+            by -= round(4 * s)
+        rule_y = None
+        if note_rows:
+            by -= small_h * len(note_rows)
+            rule_y = by - round(5 * s)
+            for i, (segs, _w, _p) in enumerate(note_rows):
+                ops += [(left + x, by + i * small_h, t, f, "error" if e.get("note_red")
+                         else "dim") for x, t, f in segs]
+        lay = AnswerLayout(w, h, [r[5] for r in shown], [], label_y, vpad + head_h, 0, left,
+                           line_h)
+        lay.f_status, lay.f_text, lay.f_action = fs, ft, fsmall
+        lay.pages, lay.page, lay.status = pages, page, st.status
+        lay.ops, lay.chip, lay.right = ops, chip, right
+        lay.rule_y = rule_y
+        lay.head_cy = label_y + round(fs.size * 0.68) + 1
+        lay.words = sum(len(r[5].split()) for r in shown)
+        if len(self._answers) > 32:
+            self._answers.clear()
+        self._answers[key] = lay
+        return lay
+
+    def _card_layout(self, st: State) -> "AnswerLayout":
+        """A step waiting for "allowed", his turn to type, or "Stopped.": a title, one
+        line saying exactly what (plain: no markup, never paged, never cut; long names
+        wrap), how to answer, and the countdown. Money and deleting for good wear a full
+        coloured band and a thick rim, so they cannot be taken for the rest."""
+        e = st.extra
+        kind, text, ask = e["card"], e.get("text", ""), e.get("ask", "")
+        note, secs = e.get("note", ""), e.get("secs")
+        key = ("card", kind, text, ask, note, e.get("note_red"), secs, e.get("frac"),
+               st.status)
+        hit = self._answers.get(key)
+        if hit is not None:
+            return hit
+        s = self.s
+        fs, ft, fb, fsmall = self._answer_fonts()
+        ftitle = font(round((21 if kind == "stopped" else 14) * s), "bold")
+        fline = font(round(17 * s), "bold")
+        left, right = round(22 * s), round(22 * s)
+        sample = "the quick brown fox jumps over the lazy dog, then it rests a while. "
+        column = round(_wlen(ft, sample) / len(sample) * self.ANSWER_CHARS)
+        column = max(120, min(column, self.wide_w - left - right))
+        count = f"{secs} s" if secs is not None else ""
+
+        parts = []                       # (gap above, rows, font, role, line height)
+        for para in text.split("\n"):
+            if para.strip():
+                say = kind in ("money", "delete") and para.startswith("Say: ")
+                parts.append((round((14 if say else 8) * s),
+                              _wrap_runs(para.split(), fline, fline, column),
+                              "say" if say else "text", round(fline.size * 1.45)))
+        if ask:
+            parts.append((round(12 * s), _wrap_runs(ask.split(), fb, fb, column), "ask",
+                          round(fb.size * 1.5)))
+        if note:
+            parts.append((round(10 * s), _wrap_runs(note.split(), fsmall, fsmall, column),
+                          "error" if e.get("note_red") else "dim",
+                          round(fsmall.size * 1.55)))
+        head_w = (ftitle.getlength(st.status)
+                  + (ftitle.getlength(count) + 30 * s if count else 0))
+        content = max([w for p in parts for _, w, _ in p[1]] + [head_w, 260 * s])
+        w = int(math.ceil(content)) + left + right
+
+        head = round(ftitle.size * 1.3) + round(20 * s)
+        ops = [(left, round(10 * s), st.status, ftitle, "title")]
+        if count:
+            ops.append((w - right - ftitle.getlength(count), round(10 * s), count, ftitle,
+                        "title"))
+        y, lines, say_box = head + round(2 * s), [], None
+        for gap, rows, role, lh in parts:
+            y += gap
+            if role == "say":                     # his words stand out, tinted
+                say_box = (left - round(8 * s), y - round(5 * s), w - right + round(8 * s),
+                           y + lh * len(rows) + round(3 * s))
+            for segs, _width, plain in rows:
+                ops += [(left + x, y, t, f, role) for x, t, f in segs]
+                lines.append(plain)
+                y += lh
+        h = max(self.h0, y + round((24 if e.get("frac") is not None else 16) * s))
+
+        lay = AnswerLayout(w, h, lines, [], round(10 * s), head, 0, left,
+                           round(fline.size * 1.45))
+        lay.f_status, lay.f_text, lay.f_action = fs, ft, fsmall
+        lay.status, lay.ops, lay.right = st.status, ops, right
+        lay.head_cy, lay.words = head // 2, sum(len(x.split()) for x in lines)
+        lay.accent, lay.band_h = CARD_COLOURS[kind], head
+        lay.band = kind in ("money", "delete")
+        lay.frac, lay.say_box = e.get("frac"), say_box
+        if len(self._answers) > 32:
+            self._answers.clear()
+        self._answers[key] = lay
+        return lay
+
+    def _card_image(self, lay: "AnswerLayout", w: int, h: int, dark: bool) -> Image.Image:
+        """The card's band, rim, words and countdown bar, inside the box's shape."""
+        s, r = self.s, self.radius(h)
+        sui = self.theme == "sui"
+        accent = lay.accent + (255,)
+        if sui:
+            text_c, dim_c = (244, 246, 252, 255), (176, 186, 208, 255)
+            red = SUI_RED_RGB + (255,)
+        else:
+            text_c, dim_c = (DARK_TEXT if dark else LIGHT_TEXT)[:2]
+            red = (190, 36, 36, 255) if dark else (255, 150, 150, 255)
+        # a title on the band is white, except on amber, where black reads better
+        light_accent = sum(a * b for a, b in zip(lay.accent, (0.3, 0.59, 0.11))) > 140
+        title = ((20, 16, 4, 255) if light_accent else (255, 255, 255, 255)) if lay.band \
+            else accent
+        if not lay.band and lay.accent == CARD_COLOURS["stopped"]:
+            title = text_c
+        elif not lay.band and sui:                      # thin colours must show on black
+            title = tuple(min(255, c + 70) for c in lay.accent) + (255,)
+        cols = {"text": text_c, "say": text_c, "ask": text_c, "dim": dim_c, "error": red, "title": title}
+        img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+        if lay.band:
+            d.rectangle((0, 0, w, min(h, lay.band_h)), fill=accent)
+        if lay.say_box:
+            d.rounded_rectangle(lay.say_box, round(8 * s), fill=lay.accent + (60,),
+                                outline=accent, width=max(1, round(2 * s)))
+        for x, y, text, f, role in lay.ops:
+            d.text((x, y), text, font=f, fill=cols[role])
+        if lay.frac is not None:                      # the quiet countdown, inside the rim
+            bh, x0, x1 = max(3, round(4 * s)), lay.text_x, w - lay.right
+            y = h - round(13 * s)
+            d.rectangle((x0, y, x1, y + bh), fill=accent[:3] + (60,))
+            d.rectangle((x0, y, x0 + round((x1 - x0) * max(0.0, min(1.0, lay.frac))),
+                         y + bh), fill=accent)
+        shape = Image.new("L", (w, h), 0)
+        ImageDraw.Draw(shape).rounded_rectangle((0, 0, w - 1, h - 1), r, fill=255)
+        img.putalpha(Image.fromarray(np.minimum(np.asarray(img.getchannel("A")),
+                                                np.asarray(shape))))
+        ImageDraw.Draw(img).rounded_rectangle(
+            (0, 0, w - 1, h - 1), r, outline=accent,
+            width=max(2, round((4 if lay.band else 2) * s)))
+        return img
+
+    def _answer_text(self, out: Image.Image, x0: int, y0: int, w: int, h: int,
+                     lay: "AnswerLayout", dark: bool) -> None:
+        """Label, state chip, the answer and its foot. Anchored to the box's top, so a
+        growing answer rides up smoothly and new lines appear underneath. Drawn once per
+        layout (a long answer is many words; frames come 24 times a second)."""
+        sui = self.theme == "sui"
+        if lay.accent is not None:
+            out.alpha_composite(self._card_image(lay, w, h, dark), (x0, y0))
+            return
+        key = (id(lay), dark, lay.w, lay.h)
+        cached = getattr(self, "_answer_img", None)
+        if cached is None or cached[0] != key or cached[2] is not lay:
+            s = self.s
+            if sui:
+                cols = {"text": (244, 246, 252, 255), "dim": (176, 186, 208, 255),
+                        "accent": (110, 165, 255, 255), "error": SUI_RED_RGB + (255,)}
+            else:
+                text_c, dim_c, accent_c = DARK_TEXT if dark else LIGHT_TEXT
+                red = (190, 36, 36, 255) if dark else (255, 150, 150, 255)
+                cols = {"text": text_c, "dim": dim_c, "accent": accent_c, "error": red}
+            img = Image.new("RGBA", (lay.w, lay.h), (0, 0, 0, 0))
+            d = ImageDraw.Draw(img)
+            fs, fsmall = lay.f_status, lay.f_action
+            if sui:                                # the white tag with a blue triangle
+                label = lay.status.upper()
+                tx, ty = lay.text_x, lay.status_y
+                tw = round(fs.getlength(label)) + round(16 * s)
+                th = round(fs.size * 1.4)
+                d.rectangle((tx, ty, tx + tw, ty + th), fill=(240, 243, 250, 255))
+                tri, mid = round(3 * s), ty + th // 2
+                d.polygon([(tx + round(3 * s), mid + tri), (tx + round(3 * s) + tri * 2,
+                            mid + tri), (tx + round(3 * s) + tri, mid - tri)],
+                          fill=tuple(int(c) for c in SUI_BLUE) + (255,))
+                d.text((tx + round(12 * s), ty + round(1 * s)), label, font=fs,
+                       fill=(8, 10, 16, 255))
+            else:
+                d.text((lay.text_x, lay.status_y), lay.status, font=fs, fill=cols["accent"])
+            if lay.chip:                           # listening / working, beside the label
+                word = lay.chip.upper() if sui else lay.chip
+                cx = lay.w - lay.right - self.right_extra - fsmall.getlength(word)
+                d.text((cx, lay.status_y), word, font=fsmall, fill=cols["dim"])
+                r, cy = 3.2 * s, lay.status_y + fsmall.size * 0.68
+                d.ellipse((cx - 3 * r - 2 * s, cy - r, cx - r - 2 * s, cy + r),
+                          fill=cols["accent"])
+            if lay.rule_y is not None:
+                d.line((lay.text_x, lay.rule_y, lay.w - lay.right, lay.rule_y),
+                       fill=cols["dim"][:3] + (60,), width=max(1, round(s)))
+            for x, y, text, f, role in lay.ops:
+                d.text((x, y), text, font=f, fill=cols[role])
+            self._answer_img = cached = (key, img, lay)
+        clip = Image.new("RGBA", (w, h), (0, 0, 0, 0))   # inside the box while it springs
+        clip.paste(cached[1], (0, 0))
+        out.alpha_composite(clip, (x0, y0))
+
     # ---- the Sui theme --------------------------------------------------------------------
 
     def _sui_frame(self, st, w, h, r, t, opacity, shimmer, lay) -> Image.Image:
@@ -630,8 +950,12 @@ class Island:
         # towards the text so the words sit on black.
         # Rows stay about the same height in a tall box (more rows), and only the strip
         # the blocks live in is computed: a wide box was 10x slower (2026-11-18).
-        rows = max(4, round(h / (self.h0 * 0.3)))
-        row_h = h / rows
+        # A written answer is read for a while: the blocks stay up beside its label.
+        card = isinstance(lay, AnswerLayout) and lay.accent is not None
+        band = (0 if card else min(h, lay.text_y - round(5 * s)) if isinstance(lay, AnswerLayout)
+                else h)
+        rows = max(4, round(band / (self.h0 * 0.3))) if band else 0
+        row_h = band / max(1, rows)
         bx0 = w - self.right_extra - round(18 * s)
         xs = max(0, int(bx0))
         xx = x[0:1, xs:]                          # one row: the maths is along x only
@@ -641,7 +965,7 @@ class Island:
         strip = col[:, xs:]
         for i in range(rows):
             ya = math.ceil(i * row_h)                # the rows y with i*row_h <= y < end
-            yb = min(h, math.ceil((i + 1) * row_h - gap))
+            yb = min(band, math.ceil((i + 1) * row_h - gap))
             if yb <= ya:
                 continue
             speed = (0.35, -0.5, 0.25, -0.3)[i % 4]
@@ -689,8 +1013,14 @@ class Island:
             a = np.asarray(body.getchannel("A"), np.float32) * np.asarray(mask, np.float32) / 255
         body.putalpha(Image.fromarray(a.astype(np.uint8)))
         out.alpha_composite(body, (p, p))
-        self._sui_meter(out, st, p, p, h, t)
-        self._sui_text(out, st, p, p, w, h, lay)
+        if isinstance(lay, AnswerLayout) and lay.accent is not None:
+            self._answer_text(out, p, p, w, h, lay, False)
+        elif isinstance(lay, AnswerLayout):
+            self._sui_meter(out, st, p, p, min(h, 2 * lay.head_cy), t)
+            self._answer_text(out, p, p, w, h, lay, False)
+        else:
+            self._sui_meter(out, st, p, p, h, t)
+            self._sui_text(out, st, p, p, w, h, lay)
         if opacity < 1.0:
             al = np.asarray(out.getchannel("A"), np.float32) * max(0.0, opacity)
             out.putalpha(Image.fromarray(al.astype(np.uint8)))
@@ -761,6 +1091,194 @@ class Island:
                 line = line[1:]
             d.text((x, yy), line.upper(), font=f_action, fill=(140, 150, 170, 255))
         out.alpha_composite(clip, (x0, y0))
+
+
+@dataclass
+class AnswerLayout(Layout):
+    ops: list = field(default_factory=list)      # (x, y, text, font, role) to draw
+    chip: str = ""
+    right: int = 0
+    rule_y: int | None = None
+    head_cy: int = 0
+    words: int = 0                               # words on this page (reading time)
+    accent: tuple | None = None                  # a card's colour (None: an answer)
+    band: bool = False                           # money, deleting for good
+    band_h: int = 0
+    frac: float | None = None                    # countdown left, 0..1
+    say_box: tuple | None = None                 # behind the words he has to say
+
+
+CARD_COLOURS = {"step": (112, 80, 232), "money": (232, 160, 0), "delete": (206, 32, 40),
+                "hand": (0, 140, 126), "stopped": (60, 66, 82), "expired": (96, 100, 112)}
+
+
+_ITEM = re.compile(r"^(?:(\d{1,2})[.)]|([-*\u2022]))\s+(.*)$")
+
+
+def parse_answer(text: str) -> list:
+    """[(kind, marker, words)]: kind "para", "num" or "bullet"; words are lists of
+    (piece, bold). Each written line is a paragraph or a list item; **bold** is kept,
+    other markup is plain."""
+    blocks = []
+    for raw in str(text).replace("\r", "").split("\n"):
+        line = re.sub(r"^#{1,6}\s+", "", raw.strip()).replace("`", "")
+        line = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r"\1 (\2)", line)
+        if not line:
+            continue
+        kind, mark = "para", ""
+        m = _ITEM.match(line)
+        if m:
+            kind = "num" if m.group(1) else "bullet"
+            mark = f"{m.group(1)}." if m.group(1) else "\u2022"
+            line = m.group(3)
+        if line.endswith("*") and not line.endswith("**") and line.count("**") % 2:
+            line = line[:-1]                      # half of a closing ** still arriving
+        words, word, bold = [], [], False
+        for part in re.split(r"(\*\*|\s+)", line):
+            if not part:
+                continue
+            if part == "**":
+                bold = not bold
+            elif part.isspace():
+                if word:
+                    words.append(word)
+                    word = []
+            else:
+                word.append((part, bold))
+        if word:
+            words.append(word)
+        if words:
+            blocks.append((kind, mark, words))
+    return blocks
+
+
+# Segoe UI has no Hindi (and Pillow picks no fallback by itself): the first of these that
+# has the letter draws it. Windows ships Nirmala UI; the rest are for previews and tests.
+_DEVANAGARI = ("Nirmala.ttc", "Nirmala.ttf", "mangal.ttf", "NotoSansDevanagari-Regular.ttf",
+               "Lohit-Devanagari.ttf", "FreeSans.ttf", "FreeSerif.ttf")
+_OTHER_FONTS = ("seguisym.ttf", "segoeui.ttf", "seguiemj.ttf", "DejaVuSans.ttf",
+                "FreeSans.ttf", "FreeSerif.ttf")
+
+
+@lru_cache(maxsize=64)
+def _named_font(name: str, size: int):
+    for p in (str(FONTS / name), name):
+        try:
+            return ImageFont.truetype(p, size)
+        except OSError:
+            continue
+    return None
+
+
+@lru_cache(maxsize=20000)
+def _has(f, ch: str) -> bool:
+    """Does the font draw this letter (and not its "missing" box)?"""
+    try:
+        a, b = f.getmask(ch), f.getmask("\uffff")
+        return (a.size, bytes(a)) != (b.size, bytes(b))
+    except Exception:
+        return True
+
+
+def _font_for(ch: str, f):
+    hindi = "\u0900" <= ch <= "\u097f" or ch in "\u200c\u200d"
+    if not hindi and (ord(ch) < 0x250 or _has(f, ch)):
+        return f
+    for name in _DEVANAGARI if hindi else _OTHER_FONTS:
+        other = _named_font(name, f.size)
+        if other is not None and (ch in "\u200c\u200d" or _has(other, ch)):
+            return other
+    return f
+
+
+@lru_cache(maxsize=1)
+def _shapes_hindi() -> bool:
+    from PIL import features
+    return bool(features.check("raqm"))
+
+
+def _visual(text: str) -> str:
+    """Without the text shaper (common on Windows) Pillow draws the short "i" sign after
+    its consonant, where it must come before it: move it by hand."""
+    if _shapes_hindi() or "\u093f" not in text:
+        return text
+    cons = "[\u0915-\u0939\u0958-\u095f]\u093c?"
+    return re.sub(f"((?:{cons}\u094d)*{cons})\u093f", "\u093f\\1", text)
+
+
+def _runs(piece: str, f) -> list:
+    """[(text, font)]: the piece split where another font has to draw it."""
+    out: list = []
+    for ch in piece:
+        g = _font_for(ch, f)
+        if out and out[-1][1] is g:
+            out[-1][0] += ch
+        else:
+            out.append([ch, g])
+    return [(_visual(t), g) for t, g in out]
+
+
+def _runs_width(piece: str, f) -> float:
+    return sum(g.getlength(t) for t, g in _runs(piece, f))
+
+
+def _wrap_runs(words: list, f, bold_f, width: int) -> list:
+    """Lines as ([(x, text, font)], width, plain text). Words are strings or lists of
+    (piece, bold). A word wider than the line (a web address) is broken after / ? & = . -
+    where it can be, else between letters; nothing is dropped."""
+    space = _wlen(f, " ")
+    lines: list = []
+    segs, x, plain = [], 0.0, ""
+
+    def flush():
+        nonlocal segs, x, plain
+        if segs:
+            lines.append((segs, x, plain))
+        segs, x, plain = [], 0.0, ""
+
+    for word in words:
+        if isinstance(word, str):
+            word = [(word, False)]
+        parts = [(t, g) for piece, b in word for t, g in _runs(piece, bold_f if b else f)]
+        total = sum(_wlen(g, t) for t, g in parts)
+        raw = "".join(p for p, _ in word)
+        if segs and x + space + total > width:
+            flush()
+        if segs:
+            x += space
+            plain += " "
+        if total <= width:
+            for t, g in parts:
+                segs.append((x, t, g))
+                x += _wlen(g, t)
+            plain += raw
+            continue
+        for piece, b in word:                     # too long for any line
+            base = bold_f if b else f
+            while piece:
+                n = len(piece)
+                if x + _runs_width(piece, base) > width:     # the longest start that fits
+                    lo, n = 1, len(piece) - 1
+                    while lo < n:
+                        mid = (lo + n + 1) // 2
+                        if x + _runs_width(piece[:mid], base) <= width:
+                            lo = mid
+                        else:
+                            n = mid - 1
+                    n = max(1, n)
+                if n < len(piece):
+                    cut = max(piece.rfind(c, 0, n) for c in "/?&=.-_#")
+                    if cut >= n // 2:
+                        n = cut + 1
+                for t, g in _runs(piece[:n], base):
+                    segs.append((x, t, g))
+                    x += g.getlength(t)
+                plain += piece[:n]
+                piece = piece[n:]
+                if piece:
+                    flush()
+    flush()
+    return lines
 
 
 SUI_WARN_RGB = (255, 112, 80)

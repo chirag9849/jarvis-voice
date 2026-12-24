@@ -21,6 +21,7 @@ Screenshots are made with Windows' own BitBlt and saved as PNG with zlib (no Pil
 from __future__ import annotations
 
 import base64
+import contextlib
 import ctypes
 import logging
 import re
@@ -32,6 +33,8 @@ from ctypes import wintypes
 from dataclasses import dataclass, field
 
 import numpy as np
+
+from . import timing
 
 log = logging.getLogger("jarvis")
 user32 = ctypes.windll.user32
@@ -77,6 +80,46 @@ def _per_monitor_dpi() -> None:
         user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))   # PER_MONITOR_AWARE_V2
     except Exception:
         pass
+
+
+# May a picture of this window leave the PC? Asked before every one that goes to a model (here, the
+# screen agent, a summary). None: normal Jarvis, each caller's own rules as they were. Control mode
+# sets its rule round everything it does (control_talk.Talk).
+_rules: list = []
+_rules_lock = threading.Lock()
+
+
+@contextlib.contextmanager
+def guarded(rule):
+    """rule(hwnd, exe, title, url) -> why no picture of it may go, or "". For all threads, as the
+    work may go on in another one; two requests side by side each keep it until they end."""
+    mine = [rule]
+    with _rules_lock:
+        _rules.append(mine)
+    try:
+        yield
+    finally:
+        with _rules_lock:
+            _rules[:] = [x for x in _rules if x is not mine]
+
+
+def rule_now():
+    """For a task that goes on by itself: it keeps the rule it began under."""
+    with _rules_lock:
+        return _rules[-1][0] if _rules else None
+
+
+def picture_no(hwnd: int = 0, exe: str | None = None, title: str = "", url: str = "", rule=None) -> str:
+    """Why no picture of this window may go to a model; "" when it may. exe None: only the window
+    is known, the rule finds the rest itself."""
+    rule = rule or rule_now()
+    if rule is None:
+        return ""
+    try:
+        return str(rule(int(hwnd or 0), exe, title, url) or "")
+    except Exception as e:
+        log.warning("eyes: couldn't check whether a picture may go (%s)", type(e).__name__)
+        return "I can't tell whether that window is private, so I took no picture of it."
 
 
 def window_rect(hwnd: int) -> tuple[int, int, int, int]:
@@ -225,6 +268,7 @@ def _click(x: int, y: int, double: bool = False) -> None:
 
 def _scroll(direction: str, amount: int) -> None:
     clicks = max(1, min(int(amount or 3), 10))
+    timing.effect()
     if direction in ("up", "down"):
         user32.mouse_event(0x0800, 0, 0, 120 * clicks * (1 if direction == "up" else -1), 0)
     else:
@@ -391,12 +435,20 @@ class Eyes:
         return getattr(self, "_cost", 0.0)
 
     def _shot(self, hwnd: int) -> dict:
+        why = picture_no(hwnd)
+        if why:
+            raise Stop(why)
         self._rect = window_rect(hwnd)
         img, self._scale = downscale(capture(self._rect))
         return {"type": "image", "source": {"type": "base64", "media_type": "image/png",
                                             "data": base64.b64encode(png_bytes(img)).decode()}}
 
     def _check(self, hwnd: int, page_ok, start: float, act: bool = True) -> None:
+        from . import progress
+        if progress.hold() and not (self.cancel is not None and self.cancel.is_set()):
+            # Control mode: he used the PC meanwhile, so the picture this act comes from
+            # is old. Never act on it; the caller may try again from a new one.
+            raise Stop("you used the PC, so what I saw may be old")
         if self.cancel is not None and self.cancel.is_set():
             raise Stop("stopped by the stop word")
         if time.monotonic() - start > self.time_limit:

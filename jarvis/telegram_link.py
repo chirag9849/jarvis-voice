@@ -72,6 +72,11 @@ DEFAULTS = {
     # can run, the easier tier with no "allowed, allowed", deleting after a typed
     # "allowed, allowed" (jarvis.apphooks). False: the 2026-11-20 phone rules.
     "full_access": False,
+    # Design note: "give Telegram fully unrestricted access, like even passwords ... If
+    # I'm typing something on Telegram, it just means I'm doing it." True (with full access):
+    # what he types there runs with no refusal by kind and no "allowed, allowed"
+    # (jarvis.apphooks). Voice notes and tap buttons keep the rules above.
+    "unrestricted": False,
 }
 BACKOFF_S = (5, 30, 60)
 FORWARDED = ("forward_origin", "forward_from", "forward_from_chat", "forward_sender_name",
@@ -297,7 +302,16 @@ def enabled() -> bool:
 
 def full_access() -> bool:
     """`[telegram_link] full_access`; with no setting, DEFAULTS["full_access"]."""
-    v = _cfg.get("full_access", DEFAULTS["full_access"])
+    return _switched_on("full_access")
+
+
+def unrestricted() -> bool:
+    """`[telegram_link] unrestricted`, which only counts together with full access."""
+    return full_access() and _switched_on("unrestricted")
+
+
+def _switched_on(name: str) -> bool:
+    v = _cfg.get(name, DEFAULTS[name])
     if isinstance(v, str):
         return v.strip().lower() not in ("false", "no", "off", "0", "")
     return bool(v)
@@ -685,6 +699,8 @@ def _run_and_reply_in_run(cid: int, text: str, clock: float, heard: str | None,
         # A voice note is heard, not typed: the hooks never count its "allowed, allowed"
         # as his OK (a design rule). Typed words and taps go as before.
         extra = {"heard": True} if heard is not None else {}
+        if tapped and unrestricted():
+            extra["tapped"] = True              # a button isn't typed: the usual rules
         out = hooks.run_command(text, source="telegram", **extra) if hooks is not None else None
     except Exception as e:
         log.info("telegram: the command failed (%s)", type(e).__name__)

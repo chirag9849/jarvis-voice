@@ -165,6 +165,10 @@ NEVER: frozenset[str] = frozenset({
     "eosoverlayrenderer-win64-shipping.exe", "eosoverlayrenderer-win32-shipping.exe",
 })
 
+# These need the graphics card for themselves, like a game (a design rule), but nobody plays them: Jarvis hears, types and
+# clicks beside them as ever (24 Dec 2026: with Rekordbox open, control mode took no order at all). is_playing().
+CARD_ONLY: frozenset[str] = frozenset({"rekordbox.exe"})
+
 # Folders whose programs are never games, even inside a games library.
 NEVER_FOLDERS: tuple[str, ...] = (
     "\\wallpaper_engine\\", "\\steamworks shared\\", "\\_commonredist\\",
@@ -707,6 +711,8 @@ class Detector:
         self._sticky: dict = {}               # pid -> (exe name, game, why): rules 3 and 4
         self._streak = (None, 0)              # (pid, checks in a row over gpu_level)
         self._errors = 0
+        self.card_only = False                # what runs only needs the card (CARD_ONLY), it isn't played
+        self._played_at = float("-inf")
 
     # .. one check ..
 
@@ -839,6 +845,10 @@ class Detector:
             self._gpu_step(gpu, fg, fg_name, fg_ok)
         for pid, (exe, game, why) in self._sticky.items():
             found.append((_P_FULLSCREEN if why.startswith("full-screen") else _P_GPU, game, why))
+        played = any(why.rsplit(", ", 1)[-1].lower() not in CARD_ONLY for _, _, why in found)
+        now = self.clock()
+        self._played_at = now if played else self._played_at
+        self.card_only = bool(found) and not played and now - self._played_at >= s.hold
         if not found:
             return None
         for prio, game, why in found:            # keep the game already showing
@@ -986,6 +996,12 @@ def gpu_game() -> str | None:
 
 def is_gaming() -> bool:
     return gpu_game() is not None
+
+
+def is_playing() -> bool:
+    """Is a real game running? For whatever hears, types or clicks. is_gaming() is for the graphics card: it says yes
+    for CARD_ONLY programs too."""
+    return is_gaming() and not _get().card_only
 
 
 def status() -> dict:

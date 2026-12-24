@@ -16,7 +16,22 @@ from . import tasks
 # The sign-in task each app makes when it is installed on its own, outside Nova (jarvis/autostart.py TASK).
 STANDALONE_TASKS = {"jarvis": ("Jarvis at sign-in",)}
 
-TRIAL_HINT = "To try Nova on this PC without touching that copy, use Install-Nova-Trial.cmd."
+TRIAL_FILE = "Install-Nova-Trial.cmd"
+
+
+def _hint(ctx) -> str:
+    """What to do next. The trial launcher is named only when this copy has it (a friend's pack does not)."""
+    if (ctx.layout.suite_dir / TRIAL_FILE).is_file():
+        return f"To try Nova on this PC without touching that copy, use {TRIAL_FILE}."
+    return "Remove that other copy first, or go back and leave this app unticked."
+
+
+def our_task(ctx, name, root) -> bool:
+    """Task Scheduler has a task by this name that works in this install folder: made by this install."""
+    try:
+        return tasks.made_for(ctx.world.task_xml(name), root)
+    except NotImplementedError:
+        return False
 
 
 def _runs_now(ctx, part) -> bool:
@@ -37,22 +52,28 @@ def other_install(ctx, ids, state=None) -> str | None:
         return None
     own = set(data.get("selected") or [])
     recorded = data["parts"]
+    root = state.path.parent.parent          # the install folder
     for part in ctx.parts:
         if part.id not in ids or part.id in own or not part.runs_on(ctx.world.platform()):
             continue
+        # "selected" is written at the end of an install. One that was cut short (the PC shut down) already made this
+        # app's sign-in task, and the app runs from it after the next sign-in: still this install, not another one.
+        entry = recorded.get(part.id)
+        name = tasks.task_name(part.id, part.task_name)
+        if (isinstance(entry, dict) and entry.get("task")) or (part.at_sign_in and our_task(ctx, name, root)):
+            continue
         if _runs_now(ctx, part):
             return (f"{part.title} is already running on this PC from another install, so Nova stopped "
-                    f"here and changed nothing. {TRIAL_HINT}")
+                    f"here and changed nothing. {_hint(ctx)}")
         names = list(STANDALONE_TASKS.get(part.id, ()))
-        entry = recorded.get(part.id)
-        if part.at_sign_in and not (isinstance(entry, dict) and entry.get("task")):
-            names.append(tasks.task_name(part.id, part.task_name))
+        if part.at_sign_in:
+            names.append(name)
         for name in names:
             there = ctx.world.task_exists(name)
             if there is None:
-                return (f"Windows could not say whether the sign-in task '{name}' exists, so Nova stopped here "
-                        f"and changed nothing. Run it from a normal (not elevated) window. {TRIAL_HINT}")
+                return (f"Windows could not say whether this app already starts at sign-in ('{name}'), so Nova "
+                        "stopped here and changed nothing. Restart the PC and try again.")
             if there:
-                return (f"{part.title} is already installed on this PC (a sign-in task called '{name}' exists and "
-                        f"Nova did not make it), so Nova stopped here and changed nothing. {TRIAL_HINT}")
+                return (f"{part.title} is already installed on this PC (its start at sign-in '{name}' exists and Nova "
+                        f"did not make it), so Nova stopped here and changed nothing. {_hint(ctx)}")
     return None

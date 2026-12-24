@@ -7,7 +7,7 @@ from pathlib import Path
 from . import signing
 from .contract import Part, load_parts
 from .friend import Access
-from .layout import Layout, ModeError, mode as detect_mode, read_json
+from .layout import Layout, ModeError, mode as detect_mode
 from .state import State
 from .world import World
 
@@ -31,9 +31,14 @@ class Ctx:
     def trial(self) -> bool:
         """A trial install (apply --trial): tasks switched off and named "Suite Trial - ", no keys saved, no app
         started or stopped, and nothing probed that another install on this PC could own (ports, mutexes)."""
-        if self.state.path.exists() and not isinstance(read_json(self.state.path), dict):
+        if self.state.damaged():
             return True        # fail closed: an install.json that cannot be read refuses like a trial (check 2026-12-04)
         return self.state.read().get("trial") is True
+
+    @property
+    def rehearsal(self) -> bool:
+        """A trial in which "install" is allowed (State.rehearsal). Everything else a trial refuses stays refused."""
+        return self.state.rehearsal()
 
     def part(self, part_id: str) -> Part | None:
         return next((p for p in self.parts if p.id == part_id), None)

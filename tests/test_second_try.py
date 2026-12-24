@@ -411,7 +411,8 @@ def tool_use(name, args):
 
 
 class FakeClient:
-    def __init__(self, calls=(), errors=()):
+    def __init__(self, calls=(), errors=(), stop="tool_use"):
+        self.stop = stop
         self.calls, self.errors, self.requests = list(calls), list(errors), []
         self.messages = SimpleNamespace(create=self.create)
 
@@ -423,7 +424,7 @@ class FakeClient:
                 raise err
         usage = SimpleNamespace(input_tokens=500, output_tokens=60, cache_read_input_tokens=0,
                                 cache_creation_input_tokens=0)
-        return SimpleNamespace(usage=usage, stop_reason="tool_use",
+        return SimpleNamespace(usage=usage, stop_reason=self.stop,
                                content=[tool_use(n, a) for n, a in self.calls])
 
 
@@ -451,8 +452,9 @@ class DecideTest(unittest.TestCase):
         self.assertEqual(out, ("spotify_play", {"query": "Fred again..", "kind": "top_songs",
                                                 "count": 10}))
         req = c.requests[0]
-        self.assertEqual(req["model"], "claude-sonnet-5-5")          # Sonnet, said in the module
+        self.assertEqual(req["model"], "claude-sonnet-5-6")          # Sonnet, said in the module
         self.assertEqual(req["thinking"], {"type": "adaptive"})
+        self.assertEqual(req["output_config"], {"effort": "medium"})
         prompt = req["messages"][0]["content"]
         for part in (SAID, "spotify_play", "Fred Again top 10 songs", "nothing matched",
                      "Spotify didn't find", "ONE different approach"):
@@ -465,6 +467,11 @@ class DecideTest(unittest.TestCase):
         self.assertIsNone(self.decide(FakeClient([])))
         self.assertIsNone(self.decide(FakeClient([("jarvis_shutdown", {})])))
         self.assertIsNone(self.decide(FakeClient([("ignore", {})])))
+
+    def test_a_call_from_an_unfinished_answer_never_runs(self):
+        for stop in ("max_tokens", "refusal", "schema_enforcement_failed"):
+            c = FakeClient([("spotify_play", {"query": "Fred again.."})], stop=stop)
+            self.assertIsNone(self.decide(c), stop)
 
     def test_a_question_is_allowed(self):
         out = self.decide(FakeClient([("ask", {"question": "Which Fred again song?"})]))
@@ -482,7 +489,7 @@ class DecideTest(unittest.TestCase):
         out = self.decide(c)
         self.assertEqual(out[0], "spotify_play")
         self.assertEqual([r["model"] for r in c.requests],
-                         ["claude-sonnet-5-5", "claude-haiku-5-5"])
+                         ["claude-sonnet-5-6", "claude-haiku-5-5"])
 
     def test_both_fail_is_none_not_an_error(self):
         c = FakeClient([], errors=[RuntimeError("a"), RuntimeError("b")])
@@ -503,7 +510,7 @@ class DecideTest(unittest.TestCase):
         c = FakeClient([("spotify_play", {"query": "Fred again..", "kind": "top_songs"})])
         with mock.patch.object(credit, "charge") as charge:
             self.decide(c)
-        self.assertEqual(charge.call_args.kwargs, {"model": "claude-sonnet-5-5",
+        self.assertEqual(charge.call_args.kwargs, {"model": "claude-sonnet-5-6",
                                                    "purpose": "second try"})
 
 
@@ -571,7 +578,7 @@ class SecondTryAppTest(unittest.TestCase):
         self.assertEqual(entry["args"], {"query": "Fred again..", "kind": "top_songs"})
         self.assertEqual(entry["second_try"]["first"]["said"],
                          "Spotify didn't find Fred Again top 10 songs.")
-        self.assertEqual(entry["second_try"]["model"], "claude-sonnet-5-5")
+        self.assertEqual(entry["second_try"]["model"], "claude-sonnet-5-6")
         a._second.assert_called_once()
         a._flash.assert_not_called()
         self.assertEqual(a._second.call_args.args[2], "spotify_play")

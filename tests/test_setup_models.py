@@ -2,8 +2,10 @@
 import importlib.util
 import io
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stdout
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -110,6 +112,67 @@ class SetupModelsTest(unittest.TestCase):
                 redirect_stdout(io.StringIO()):
             self.assertEqual(sm.main(["--remove-backup", "--yes"]), 0)
         install.assert_not_called()
+
+
+class CutDownloadTests(unittest.TestCase):
+    """A slow or dropping connection on a friend's PC: a local test server only, no real download."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        for patch in (mock.patch.object(sm, "CACHE", self.root / "cache"), mock.patch.object(sm, "RETRY_WAIT_S", 0, create=True),
+                      mock.patch.dict("os.environ", {"NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"})):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def serve(self, body, cuts):
+        """Serves body; the first `cuts` answers stop after 1 MB more. Returns the address and the asked ranges."""
+        asked = []
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):
+                start = int((self.headers.get("Range") or "bytes=0-")[6:-1])
+                asked.append(start)
+                rest = body[start:]
+                self.send_response(206 if start else 200)
+                self.send_header("Content-Length", str(len(rest)))
+                self.end_headers()
+                self.wfile.write(rest[:1 << 20] if len(asked) <= cuts else rest)
+                self.close_connection = True
+
+            def log_message(self, *a):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}/model.bin", asked
+
+    def test_a_cut_download_goes_on_where_it_stopped(self):
+        body = bytes(range(256)) * (3 * 4096)
+        url, asked = self.serve(body, cuts=2)
+        with redirect_stdout(io.StringIO()):
+            sm.install(url, self.root / "models", "file")
+        self.assertEqual((self.root / "models" / "model.bin").read_bytes(), body)
+        self.assertEqual(asked, [0, 1 << 20, 2 << 20])
+
+    def test_a_line_that_stays_down_ends_with_the_error(self):
+        url, asked = self.serve(b"x" * (8 << 20), cuts=99)
+        with redirect_stdout(io.StringIO()), self.assertRaises(Exception):
+            sm.install(url, self.root / "models", "file")
+        self.assertLessEqual(len(asked), 5)
+
+    def test_a_damaged_archive_is_fetched_again_on_the_next_try(self):
+        for kind in ("tar", "zip"):
+            with self.subTest(kind=kind):
+                url, _ = self.serve(b"not an archive", cuts=0)
+                with redirect_stdout(io.StringIO()), self.assertRaises(Exception):
+                    sm.install(url, self.root / "models", kind)
+                self.assertFalse((self.root / "cache" / "model.bin").exists())
 
 
 if __name__ == "__main__":

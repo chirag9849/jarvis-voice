@@ -44,6 +44,8 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
 
+from . import titlemask, whichbrowser
+
 log = logging.getLogger("jarvis.livestate")
 
 BUDGET_S = 0.15            # the longest a command waits for the snapshot
@@ -63,6 +65,7 @@ SHELL_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"
                  "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland"}
 BROWSER_EXES = {"brave.exe", "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe",
                 "vivaldi.exe", "librewolf.exe", "waterfox.exe"}
+whichbrowser.programs(BROWSER_EXES)
 # A private window: the browser's own marks in its title (Chromium "(Incognito)", Brave
 # "Private" / "New Private Tab" / "Private Window with Tor", Edge "InPrivate", Firefox
 # "Private Browsing"). Only checked on browser windows and Brave's tab names.
@@ -76,6 +79,7 @@ PRIVATE_TAB = re.compile(r"^(?:new private tab|private window with tor|new incog
 WS_EX_TOOLWINDOW, WS_EX_APPWINDOW = 0x80, 0x40000
 
 _ids = itertools.count(1)
+LATE_MAX_S = 30.0            # a read of Brave's tabs that came too late is still told of for this long
 
 
 def now() -> float:
@@ -119,6 +123,8 @@ class Snapshot:
     tabs: list[Tab] = field(default_factory=list)
     windows: list[Window] = field(default_factory=list)
     partial: bool = False        # Brave's tabs weren't read in time
+    old_rows: list = field(default_factory=list)  # ... then the rows of an earlier read that came too late for it
+    old_s: float = 0.0                            # ... begun this many seconds ago
     brave_open: bool = False
     ms: float = 0.0
 
@@ -231,7 +237,7 @@ def _resolve_tab(snap: Snapshot, tab_id: str, world):
     except Exception:
         log.info("livestate: couldn't read the tabs of window %s again", tab.hwnd,
                  exc_info=True)
-        return None, "I couldn't read Brave's tabs."
+        return None, whichbrowser.text("I couldn't read Brave's tabs.")
     if tab.rid is not None:
         for e in fresh:
             try:
@@ -276,6 +282,26 @@ class _Reader:
         self._busy = threading.Event()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
+        self._last: tuple | None = None          # (begun at, whose, result, note): kept when it came too late, too
+        self.took: float | None = None           # seconds the last read that ended needed
+
+    def late(self, tag, max_age: float) -> tuple[float, list] | None:
+        """(how old, rows) of the newest read that ended, for what is not dangerous."""
+        got = self._last
+        if got is None or got[1] != tag or time.monotonic() - got[0] > max_age:
+            return None
+        return time.monotonic() - got[0], got[2]
+
+    def whole(self, tag) -> tuple | None:
+        """(begun at, rows, the note it was asked with) of the newest read that ended."""
+        got = self._last
+        return None if got is None or got[1] != tag else (got[0], got[2], got[3])
+
+    def ask(self, fn, tag, note=None) -> None:
+        """A read for the background: only when the reader is idle, and nobody waits for it."""
+        if not self._busy.is_set() and self._jobs.empty():
+            self._start()
+            self._jobs.put((fn, {"done": threading.Event(), "tag": tag, "note": note}))
 
     def _start(self) -> None:
         with self._lock:
@@ -289,20 +315,23 @@ class _Reader:
             fn, box = self._jobs.get()
             self._busy.set()
             try:
+                began = time.monotonic()
                 box["result"] = fn()
+                self.took = time.monotonic() - began
+                self._last = (began, box["tag"], box["result"], box.get("note"))
             except Exception as e:
                 box["error"] = e
             finally:
                 self._busy.clear()
                 box["done"].set()
 
-    def run(self, fn, timeout: float):
+    def run(self, fn, timeout: float, tag=None, note=None):
         """fn()'s result, or None when the reader is busy or fn takes longer."""
         if self._busy.is_set() or not self._jobs.empty():
             log.info("livestate: the tab reader is still busy; no tabs this time")
             return None
         self._start()
-        box = {"done": threading.Event()}
+        box = {"done": threading.Event(), "tag": tag, "note": note}
         self._jobs.put((fn, box))
         if not box["done"].wait(max(0.0, timeout)):
             log.info("livestate: Brave's tabs took over %.0f ms; a partial list",
@@ -320,6 +349,8 @@ _READER = _Reader()
 class _World:
     """The real calls (read-only, except the window actions at the end). Tests pass a
     fake with the same methods."""
+
+    fast = None                                  # tab_cached.read, once a trial proved it
 
     def __init__(self):
         self._exe: dict[int, tuple[float, str]] = {}
@@ -389,6 +420,15 @@ class _World:
         """Plain data only (this runs on the reader thread): {"hwnd", "name", "title",
         "site", "audible", "showing", "place", "rid"} per tab, windows in the given
         order. A window whose tabs say it is private is dropped whole."""
+        if self.fast is not None:                # tab_cached: proven equal and faster this session
+            try:
+                got = self.fast(hwnds)
+                if got or not hwnds:
+                    return got
+                log.info("livestate: the cached tab read gave nothing; today's read from here on")
+            except Exception as e:
+                log.info("livestate: the cached tab read failed (%s); today's read from here on", type(e).__name__)
+            self.fast = None
         out = []
         for h in hwnds:
             for i, e in enumerate(self.fresh_tabs(h)):
@@ -445,6 +485,8 @@ def _app_name(exe: str, title: str) -> str:
     from . import control, wincontrol
     if exe == "applicationframehost.exe":
         return short(title, 30) or "App"
+    if exe and exe == whichbrowser.exe():
+        return whichbrowser.name()
     return wincontrol.NAMES.get(exe) or control.FRIENDLY.get(exe) or \
         (exe.removesuffix(".exe").title() if exe else "App")
 
@@ -503,13 +545,13 @@ def build(world=None, deadline: float | None = None) -> Snapshot:
         ok, exe = _listed(world, hwnd, pid, title, me)
         if ok:
             kept.append((hwnd, pid, title, exe))
-    brave = [h for h, _, _, exe in kept if exe == "brave.exe"]
+    brave = [h for h, _, _, exe in kept if exe == whichbrowser.exe()]
     snap.brave_open = bool(brave)
     if fg and any(h == fg for h, _, _, _ in kept):
         kept.sort(key=lambda w: w[0] != fg)           # the window in front first
     shown = kept[:MAX_WINDOWS]
     for extra in kept[MAX_WINDOWS:]:                  # Brave windows always listed
-        if extra[3] == "brave.exe":
+        if extra[3] == whichbrowser.exe():
             shown.append(extra)
     try:
         screens = world.screens([h for h, _, _, _ in shown]) or {}
@@ -527,11 +569,18 @@ def build(world=None, deadline: float | None = None) -> Snapshot:
                                    title=title, screen=screens.get(hwnd), minimized=mini,
                                    front=hwnd == fg, hwnd=hwnd, pid=pid))
     if brave:
-        order = [h for h, _, _, exe in kept if exe == "brave.exe"]
+        order = [h for h, _, _, exe in kept if exe == whichbrowser.exe()]
         left = deadline - time.monotonic()
-        rows = _READER.run(lambda: world.read_tabs(order), left) if left > 0 else None
+        titles = {h: t for h, _, t, exe in kept if exe == whichbrowser.exe()}
+        rows = _READER.run(lambda: world.read_tabs(order), left, id(world), titles) if left > 0 else None
         if rows is None:
             snap.partial = True
+            got = _READER.late(id(world), LATE_MAX_S)
+            if got is not None:
+                private = {r["hwnd"] for r in got[1] if PRIVATE_TAB.search(r.get("name") or "")}
+                snap.old_s = got[0]
+                snap.old_rows = [r for r in got[1] if r["hwnd"] in set(order) - private]
+                snap.windows = [w for w in snap.windows if w.hwnd not in private]
         else:
             private = {r["hwnd"] for r in rows if PRIVATE_TAB.search(r.get("name") or "")}
             n = 0
@@ -590,7 +639,7 @@ def snapshot(world=None, budget_s: float = BUDGET_S) -> Snapshot | None:
 def _tab_line(t: Tab) -> str:
     flags = [f for f in (t.site, "showing" if t.showing else "",
                          "playing" if t.playing else "") if f]
-    return f"{t.id} \"{short(t.title, TAB_TITLE_MAX)}\"" + \
+    return f"{t.id} \"{short(titlemask.shown(t.title, whichbrowser.exe(), t.site or ''), TAB_TITLE_MAX)}\"" + \
         (f" ({', '.join(flags)})" if flags else "")
 
 
@@ -599,12 +648,16 @@ def _win_line(w: Window) -> str:
                         "in front" if w.front else "",
                         "minimized" if w.minimized else "") if b]
     title = short(w.title, WIN_TITLE_MAX)
-    shown = f" \"{title}\"" if title and title.lower() != w.app.lower() else ""
-    return f"{w.id} {w.app}{shown}" + (f" ({', '.join(bits)})" if bits else "")
+    app = w.app
+    safe = short(titlemask.shown(w.title, w.exe), WIN_TITLE_MAX)      # no codes to Claude
+    if w.exe == "applicationframehost.exe" and safe != title:         # named by its title
+        app = short(safe, 30) or "App"
+    shown = f" \"{safe}\"" if title and title.lower() != w.app.lower() else ""
+    return f"{w.id} {app}{shown}" + (f" ({', '.join(bits)})" if bits else "")
 
 
 def _tab_priority(snap: Snapshot) -> list[Tab]:
-    front = next((w.hwnd for w in snap.windows if w.front and w.exe == "brave.exe"), None)
+    front = next((w.hwnd for w in snap.windows if w.front and w.exe == whichbrowser.exe()), None)
     front = front if front is not None else (snap.tabs[0].hwnd if snap.tabs else None)
 
     def rank(t: Tab):
@@ -619,9 +672,9 @@ def _tab_priority(snap: Snapshot) -> list[Tab]:
 
 
 def _render(snap: Snapshot, tabs: set, wins: set) -> str:
-    lines = [HEADER]
+    lines = [whichbrowser.named(HEADER)]
     if snap.partial:
-        lines.append("Brave tabs: not read in time.")
+        lines.append(whichbrowser.named("Brave tabs: not read in time."))
     elif snap.tabs:
         groups: list[str] = []
         order: list[int] = []
@@ -633,16 +686,17 @@ def _render(snap: Snapshot, tabs: set, wins: set) -> str:
             listed = [_tab_line(t) for t in mine if t.id in tabs]
             if not listed:
                 continue
-            wid = mine[0].window or "Brave"
+            wid = mine[0].window or whichbrowser.name()
             more = len(mine) - len(listed)
             tail = f"; +{more} more" if more else ""
             groups.append(f"{wid}: " + "; ".join(listed) + tail)
         if groups:
-            lines.append("Brave tabs (per window, in tab order): " + " | ".join(groups))
+            lines.append(whichbrowser.named("Brave tabs (per window, in tab order): ") +
+                         " | ".join(groups))
     elif snap.brave_open:
-        lines.append("Brave tabs: none read.")
+        lines.append(whichbrowser.named("Brave tabs: none read."))
     else:
-        lines.append("Brave isn't open.")
+        lines.append(whichbrowser.named("Brave isn't open."))
     listed = [_win_line(w) for w in snap.windows if w.id in wins]
     if listed:
         more = len(snap.windows) - len(listed)
@@ -701,6 +755,11 @@ def _tab_title(hit: dict) -> str:
     return short(hit.get("title") or hit.get("name") or "", 60) or "this"
 
 
+def _log_title(hit: dict) -> str:
+    """The same for the log, without codes and passwords."""
+    return short(titlemask.shown(hit.get("title") or hit.get("name"), whichbrowser.exe(), hit.get("site") or ""), 60)
+
+
 def _showing(wc) -> dict | None:
     from . import wincontrol
     try:
@@ -721,13 +780,14 @@ def _target(tab_id: str, snap: str, query: str, wc, world) -> tuple[dict | None,
         try:
             tabs = wc.tabs()
         except Exception:
-            return None, "I couldn't read Brave's tabs."
+            return None, whichbrowser.text("I couldn't read Brave's tabs.")
         if not tabs:
-            return None, "Brave isn't open."
+            return None, whichbrowser.text("Brave isn't open.")
         hit = wincontrol.find_named(query, tabs, wc)
         return (hit, "") if hit else (None, f"I couldn't find a tab called \"{query}\".")
     hit = _showing(wc)
-    return (hit, "") if hit else (None, "I couldn't tell which Brave tab is showing.")
+    return (hit, "") if hit else \
+        (None, whichbrowser.text("I couldn't tell which Brave tab is showing."))
 
 
 def _show(hit: dict, wc) -> str | None:
@@ -739,11 +799,12 @@ def _show(hit: dict, wc) -> str | None:
         try:
             wc.select(tab)
         except Exception:
-            log.info("livestate: couldn't select the tab %r", title, exc_info=True)
+            log.info("livestate: couldn't select the tab %r", _log_title(hit), exc_info=True)
             return f"I found the \"{title}\" tab, but couldn't switch to it."
         wc.sleep(0.2)
     if not wc.bring_up(win):
-        return f"I switched to the \"{title}\" tab, but couldn't bring Brave to the front."
+        return whichbrowser.text("I switched to the \"{}\" tab, but couldn't bring Brave to the "
+                                 "front.").format(title)
     try:
         wc.remember(site, win, tab)
     except Exception:
@@ -822,13 +883,14 @@ def browser_op(op: str, tab_id: str = "", url: str = "", query: str = "", snap: 
         return why
     title = _tab_title(hit)
     if op == "close":
-        return Confirm(f"Close the \"{title}\" tab in Brave?",
-                       lambda: wincontrol._close_tab_now(hit, wc), kind="close")
+        return Confirm(whichbrowser.text("Close the \"{}\" tab in Brave?").format(title),
+                       lambda: wincontrol._close_tab_now(hit, wc), kind="close",
+                       closes=wincontrol.tab_of(hit, wc))
     no = _show(hit, wc)
     if no:
         return no
     if op == "switch":
-        log.info("livestate: switched to tab %r (%s)", title, tab_id or query)
+        log.info("livestate: switched to tab %r (%s)", _log_title(hit), tab_id or query)
         return f"Switched to the \"{title}\" tab."
     if op == "full_screen":
         site = hit.get("site")
@@ -842,7 +904,7 @@ def browser_op(op: str, tab_id: str = "", url: str = "", query: str = "", snap: 
     mods, key = _PAGE_KEYS[op]
     hwnd = wc.hwnd_of(hit["win"])
     if wc.foreground() != hwnd:
-        return "Brave isn't in front, so I didn't press anything."
+        return whichbrowser.text("Brave isn't in front, so I didn't press anything.")
     try:
         wc.press(hwnd, mods, key, 1)
     except RuntimeError as e:
@@ -887,10 +949,10 @@ def window_op(op: str, window_id: str = "", monitor: int | None = None, snap: st
         no = wincontrol._refusal(hwnd, pid, exe, title, wc)
         if no:
             return no
-        question = "Close the Brave window, with all its tabs?" if exe == "brave.exe" \
-            else f"Close {name}?"
+        question = whichbrowser.text("Close the Brave window, with all its tabs?") \
+            if exe == whichbrowser.exe() else f"Close {name}?"
         return Confirm(question, lambda: wincontrol._close_window_now(hwnd, pid, name, wc),
-                       kind="close")
+                       kind="close", closes=((hwnd, ""),))
     try:
         if wc.class_name(hwnd) in SHELL_CLASSES:
             return "That's the desktop or the taskbar, not a window."

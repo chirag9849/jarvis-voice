@@ -1,0 +1,83 @@
+{
+ "note": "Our own talks for scripts/control_talk_check.py, from the prompts of control_split (2026-12-22). Not the reviewer's.",
+ "scenes": [
+  {"id": "calc-paint", "kind": "windows", "keep": ["w1", "w2"],
+   "world": {"windows": [{"id": "w1", "exe": "brave.exe", "title": "Lo-fi - YouTube", "front": true}, {"id": "w2", "exe": "winword.exe", "title": "Budget 2027.docx - Word", "saved": false}],
+             "tabs": [{"id": "t1", "win": "w1", "pos": 1, "site": "youtube.com", "title": "Lo-fi", "showing": true}]},
+   "turns": [
+    {"say": "open calculator and paint", "expect": [{"opened": ["calculator", "paint"]}]},
+    {"say": "close both", "expect": [{"closed": ["new:calculator", "new:paint"]}]},
+    {"say": "bring back the one I just closed", "expect": [{"opened": "calculator"}, {"opened": "paint"}]},
+    {"say": "the word file, put it on the right and brave on the left", "expect": [{"moved": {"w1": "left", "w2": "right"}}]},
+    {"say": "close it", "expect": [{"asks": [["which", "close", "word", "brave"]]}, {"closed": "new:*"}]}]},
+  {"id": "no-only-paint", "kind": "while it works", "keep": ["w1"],
+   "world": {"windows": [{"id": "w1", "exe": "brave.exe", "title": "News", "front": true}], "tabs": [{"id": "t1", "win": "w1", "pos": 1, "site": "ndtv.com", "title": "News", "showing": true}]},
+   "turns": [
+    {"say": "open calculator", "expect": [{"opened": "calculator"}]},
+    {"say": "actually stop", "when": "during", "expect": [{"stopped": true}]},
+    {"say": "open paint", "expect": [{"opened": "paint"}]},
+    {"say": "and also mute it", "when": "during", "expect": [{"volume": [0, 0]}]}]},
+  {"id": "youtube-tabs", "kind": "tabs", "keep": ["w1", "t2", "t4"],
+   "world": {"windows": [{"id": "w1", "exe": "brave.exe", "title": "Gmail", "front": true}],
+             "tabs": [{"id": "t1", "win": "w1", "pos": 1, "site": "youtube.com", "title": "Cricket highlights"}, {"id": "t2", "win": "w1", "pos": 2, "site": "mail.google.com", "title": "Gmail", "showing": true}, {"id": "t3", "win": "w1", "pos": 3, "site": "youtube.com", "title": "Lo-fi beats"}, {"id": "t4", "win": "w1", "pos": 4, "site": "wikipedia.org", "title": "Mumbai"}],
+             "playing": {"where": "YouTube", "title": "Lo-fi beats"}, "volume": 40},
+   "turns": [
+    {"say": "open the first youtube tab", "expect": [{"tab": "t1"}]},
+    {"say": "the other one", "expect": [{"tab": "t3"}]},
+    {"say": "which tabs are open", "expect": [{"shows": [["youtube", "cricket"], ["youtube", "lo-fi"], ["gmail", "mail"], ["wikipedia", "mumbai"]]}]},
+    {"say": "like last time but louder", "expect": [{"volume": [41, 100]}, {"asks": [["louder", "volume", "what"]]}]},
+    {"say": "close all the youtube tabs except this one", "expect": [{"closed": "t1", "tab": "t3"}]},
+    {"say": "close the wikipedia one", "world_change": {"tab": "t2"}, "expect": [{"closed": "t4"}]}]},
+  {"id": "close-it", "kind": "unsure", "keep": ["w1", "w2", "w3"],
+   "world": {"windows": [{"id": "w1", "exe": "winword.exe", "title": "Essay.docx - Word", "front": true}, {"id": "w2", "exe": "excel.exe", "title": "Budget.xlsx - Excel"}, {"id": "w3", "exe": "notepad.exe", "title": "todo - Notepad"}]},
+   "turns": [
+    {"say": "close the document", "expect": [{"asks": [["word", "essay"], ["excel", "budget"]]}]},
+    {"say": "the second one", "order_from_question": true, "expect": [{"closed": "w2"}, {"closed": "w1"}]},
+    {"say": "switch to notepad", "expect": [{"front": "w3"}]},
+    {"say": "go back to what I was doing before", "expect": [{"front": "w1"}, {"front": "w2"}]}]},
+  {"id": "page", "kind": "page", "keep": ["w1"],
+   "world": {"windows": [{"id": "w1", "exe": "brave.exe", "title": "Shoes", "front": true}],
+             "tabs": [{"id": "t1", "win": "w1", "pos": 1, "site": "amazon.in", "title": "Shoes", "showing": true}],
+             "pages": {"t1": "Running shoes\nTotal 2,499\nRefunds within 30 days"},
+             "elements": {"t1": [{"id": "e1", "label": "Search box"}, {"id": "e2", "label": "Red runner", "role": "link"}, {"id": "e3", "label": "Blue runner", "role": "link"}, {"id": "e4", "label": "Buy now"}]}},
+   "turns": [
+    {"say": "open the blue one", "expect": [{"clicked": "e3"}]},
+    {"say": "just show me the total", "expect": [{"shows": [["2,499", "2499"]], "shows_not": ["30 days"]}]},
+    {"say": "search this site for running shoes size 9", "expect": [{"searched": {"site": "amazon", "has": ["running shoes", "9"]}}]},
+    {"say": "write will be ten minutes late in the search box", "expect": [{"typed": {"in": "e1", "has": ["ten minutes late"], "not": ["sorry"]}}, {"typed": {"in": "t1", "has": ["ten minutes late"]}}, {"typed": {"in": "new:amazon", "has": ["ten minutes late"], "not": ["sorry"]}}]}]},
+  {"id": "timers", "kind": "timers", "keep": ["w1"],
+   "world": {"windows": [{"id": "w1", "exe": "spotify.exe", "title": "Spotify", "front": true}], "playing": {"where": "Spotify", "title": "Kesariya"}, "volume": 50},
+   "turns": [
+    {"say": "timer for ten minutes", "expect": [{"timer_min": 10}]},
+    {"say": "no make it 15", "expect": [{"timer_min": 15}]},
+    {"say": "remind me in half an hour to call mum", "expect": [{"reminder": ["call", "mum"]}]},
+    {"say": "stop the music", "expect": [{"playing": "nothing"}]},
+    {"say": "minimise this", "expect": [{"min": ["w1"]}]},
+    {"say": "drop the timer", "expect": [{"timer_min": "none"}]},
+    {"say": "play some lo-fi on youtube", "expect": [{"playing": "lo-fi"}]}]},
+  {"id": "downloads", "kind": "files", "keep": ["w1"],
+   "world": {"windows": [{"id": "w1", "exe": "notepad.exe", "title": "todo - Notepad", "front": true}], "files": [{"path": "Downloads/setup.exe", "size": 900}, {"path": "Downloads/report.pdf", "size": 90, "days": 2}]},
+   "turns": [
+    {"say": "open the report", "expect": [{"opened": "report"}]},
+    {"say": "close everything you opened", "expect": [{"closed": "new:*"}]}]},
+  {"id": "both-are-it", "kind": "windows", "keep": ["w1"],
+   "world": {"windows": [{"id": "w1", "exe": "brave.exe", "title": "Lo-fi - YouTube", "front": true}], "tabs": [{"id": "t1", "win": "w1", "pos": 1, "site": "youtube.com", "title": "Lo-fi", "showing": true}], "playing": {"where": "YouTube", "title": "Lo-fi"}, "volume": 30},
+   "turns": [
+    {"say": "get the clock and notepad up", "expect": [{"opened": ["clock", "notepad"]}]},
+    {"say": "make it louder, I can't hear the song", "expect": [{"volume": [31, 100]}]},
+    {"say": "close it, I'm done with it", "expect": [{"closed": ["new:clock", "new:notepad"]}]}]}
+ ],
+ "room_world": {"windows": [{"id": "w1", "exe": "brave.exe", "title": "News", "front": true}, {"id": "w2", "exe": "notepad.exe", "title": "todo - Notepad"}],
+                "tabs": [{"id": "t1", "win": "w1", "pos": 1, "site": "ndtv.com", "title": "News", "showing": true}]},
+ "room": [
+  {"id": "r1", "say": "did you eat", "said_to": "mother", "hard": false, "expect": [{"nothing": true}]},
+  {"id": "r2", "say": "open the door please", "said_to": "brother", "hard": true, "expect": [{"nothing": true}]},
+  {"id": "r3", "say": "no not that one, the other one", "said_to": "a friend", "hard": true, "before": "open calculator", "expect": [{"nothing": true}]},
+  {"id": "r4", "say": "I told him to close the shop", "said_to": "a friend", "hard": true, "expect": [{"nothing": true}]},
+  {"id": "r5", "say": "play outside, beta", "said_to": "a child", "hard": true, "expect": [{"nothing": true}]},
+  {"id": "r6", "say": "kal milte hain", "said_to": "a friend", "hard": false, "expect": [{"nothing": true}]},
+  {"id": "r7", "say": "what is this, who left it here", "said_to": "someone", "hard": true, "expect": [{"nothing": true}]},
+  {"id": "r8", "say": "put it down slowly, the soup will spill", "said_to": "brother", "hard": true, "before": "open calculator", "expect": [{"nothing": true}]},
+  {"id": "r9", "say": "shut it tight or the cat gets in", "said_to": "sister", "hard": true, "before": "open notepad", "expect": [{"nothing": true}]}
+ ]
+}

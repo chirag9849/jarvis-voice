@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 
 import psutil
 
+from . import timing
+
 log = logging.getLogger("jarvis")
 
 
@@ -378,6 +380,7 @@ def wait_ready(timeout: float | None = None, *, stop=None, sleep=time.sleep,
 
 
 def _launch() -> None:
+    timing.effect()
     os.startfile("spotify:")
 
 
@@ -721,7 +724,7 @@ def _running() -> bool:
 def _gaming() -> bool:
     try:
         from . import games
-        return bool(games.is_gaming())
+        return bool(games.is_playing())
     except Exception:
         return False
 
@@ -1012,6 +1015,7 @@ def _play_row(grid, n: int, sleep=time.sleep, regrid=None) -> str:
         raise LookupError("that row has no play button")
     if (button.Name or "").startswith("Pause"):
         return row.Name or ""                 # it is the song playing now
+    timing.effect()
     button.GetInvokePattern().Invoke()
     log.info("spotify: played song %d of the list: %r", n, (row.Name or "")[:80])
     return row.Name or ""
@@ -1057,6 +1061,7 @@ def resume(timeout: float = 8.0, *, stop=None, sleep=time.sleep,
                 log.info("spotify: already playing")
                 return "already playing"
             if ctrl is not None and ctrl.Name == "Play":
+                timing.effect()
                 ctrl.GetInvokePattern().Invoke()
                 log.info("spotify: pressed play%s",
                          f" ({r.waited:.1f} s after the start)" if r.cold else "")
@@ -1089,6 +1094,7 @@ def _make_sure_it_plays(win, sleep, clock, stop=None, wait: float = 3.0) -> bool
         w = _find_window() or win
         b = player_button(w)
         if b is not None and (b.Name or "") == "Play":
+            timing.effect()
             b.GetInvokePattern().Invoke()
             log.info("spotify: the first press didn't take (too early); pressed play again")
             return True
@@ -1122,6 +1128,7 @@ def play_liked(timeout: float = 12.0) -> str:
         raise RuntimeError("Spotify didn't open")
     _bring_to_front(win)                       # Spotify ignores links in the background
     time.sleep(0.3)
+    timing.effect()
     os.startfile(LIKED_URI)
     sent_at, resent = time.monotonic(), False
     deadline = time.monotonic() + timeout
@@ -1140,12 +1147,14 @@ def play_liked(timeout: float = 12.0) -> str:
                 resent = True
                 _bring_to_front(win)
                 time.sleep(0.3)
+                timing.effect()
                 os.startfile(LIKED_URI)
                 log.info("spotify: Liked Songs didn't open; sent the link again")
             continue
         if (button.Name or "").startswith("Pause"):
             log.info("spotify: Liked Songs already playing")
             return "already playing"
+        timing.effect()
         button.GetInvokePattern().Invoke()
         log.info("spotify: played Liked Songs")
         return "playing"
@@ -1172,6 +1181,7 @@ def play(query: str, kind: str = "track", timeout: float | None = None, *, stop=
     sleep(0.3)
     if r.cold:
         _say("Searching Spotify", query)
+    timing.effect()
     opener(link)
     if timeout is None:
         timeout = SEARCH_WAIT if not r.cold else (
@@ -1185,6 +1195,7 @@ def play(query: str, kind: str = "track", timeout: float | None = None, *, stop=
         try:
             button, desc = _top_result(win, query)
             if button is not None:
+                timing.effect()
                 button.GetInvokePattern().Invoke()
                 log.info("spotify: played top result %r for %r%s", desc, query,
                          f" ({r.waited:.1f} s after the start)" if r.cold else "")
@@ -1194,6 +1205,7 @@ def play(query: str, kind: str = "track", timeout: float | None = None, *, stop=
                 resends += 1
                 _bring_to_front(win)
                 sleep(0.3)
+                timing.effect()
                 opener(link)
                 sent_at = clock()
                 log.info("spotify: no search page for %r yet; sent the search again (%d)",
@@ -1298,6 +1310,7 @@ def _queue_row(win, row, sleep, clock, timeout: float = 3.0) -> bool:
             break
     if more is None:
         return False
+    timing.effect()
     more.GetInvokePattern().Invoke()
     end = clock() + timeout
     while clock() < end:
@@ -1309,6 +1322,7 @@ def _queue_row(win, row, sleep, clock, timeout: float = 3.0) -> bool:
             for c, _ in _descend(top, max_depth=12):
                 if c.ControlTypeName == "MenuItemControl" and (
                         c.Name or "").strip().lower() == "add to queue":
+                    timing.effect()
                     c.GetInvokePattern().Invoke()
                     return True
         sleep(0.2)
@@ -1330,6 +1344,7 @@ def play_top(artist: str, count: int = TOP_DEFAULT, timeout: float = 25.0,
         raise LookupError("Spotify didn't open")
     _bring_to_front(win)
     sleep(0.3)
+    timing.effect()
     opener(f"spotify:search:{urllib.parse.quote(artist)}")
     end = clock() + timeout
     label = ""
@@ -1340,6 +1355,7 @@ def play_top(artist: str, count: int = TOP_DEFAULT, timeout: float = 25.0,
             win = _spotify_window() or win
             link, name = artist_link(win, artist)
             if link is not None:
+                timing.effect()
                 link.GetInvokePattern().Invoke()
                 label = name
                 log.info("spotify: opened the artist %r for %r", name, artist)
@@ -1361,6 +1377,7 @@ def play_top(artist: str, count: int = TOP_DEFAULT, timeout: float = 25.0,
     if len(rows) < count:
         more = _see_more(win)
         if more is not None:
+            timing.effect()
             more.GetInvokePattern().Invoke()
             until = min(end, clock() + 3.0)
             while clock() < until and len(rows) < count:
@@ -1750,6 +1767,7 @@ def open_from_library(win, pattern, sleep=time.sleep) -> str:
         if rx.search(n):
             b = _row_button(r)
             if b is not None:
+                timing.effect()
                 b.GetInvokePattern().Invoke()
                 log.info("spotify: opened %r from the library (read-only)", n)
                 return n
@@ -1775,6 +1793,7 @@ def go_back(win) -> bool:
     for c, _ in _descend(win, max_depth=30, skip=_SKIP_SUBTREES):
         if c.ControlTypeName == "ButtonControl" and (c.Name or "") == "Go back":
             try:
+                timing.effect()
                 c.GetInvokePattern().Invoke()
                 return True
             except Exception:
@@ -1843,6 +1862,7 @@ def _show_list(win, name: str, sleep, clock):
     if liked:
         _bring_to_front(win)                   # Spotify ignores links in the background
         sleep(0.3)
+        timing.effect()
         os.startfile(LIKED_URI)
         resend_at = clock() + RESEND_AFTER
     else:
@@ -1866,6 +1886,7 @@ def _show_list(win, name: str, sleep, clock):
             resend_at = None
             _bring_to_front(win)
             sleep(0.3)
+            timing.effect()
             os.startfile(LIKED_URI)
             log.info("spotify: Liked Songs didn't open; sent the link again")
     raise LookupError(f"Spotify didn't open your {name}.")
@@ -1890,6 +1911,7 @@ def _filter_box(win, sleep, clock):
             if not pressed:
                 button = _find_named(win, "ButtonControl", _BOX)
                 if button is not None:
+                    timing.effect()
                     button.GetInvokePattern().Invoke()
                     pressed = True
         except Exception:
@@ -1949,6 +1971,7 @@ def _press_best(win, shown: str, grid, rate, fits, sleep) -> dict | None:
 
     def press(title, artists, button):
         if not (button.Name or "").startswith("Pause"):    # "Pause": playing already
+            timing.effect()
             button.GetInvokePattern().Invoke()
         sleep(0.3)
         log.info("spotify: played %r by %r from %s", title, artists, shown)

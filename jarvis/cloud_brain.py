@@ -27,7 +27,7 @@ import re
 import threading
 import time
 
-from . import credit, livestate, spend
+from . import credit, livestate, spend, timing, whichbrowser
 from . import speed as speedmod
 from .brain import (REAL_CLOCK, Brain, GameRunning, LocalBackup, backup_missing, gaming, missing_parts,
                     sanity_check, system_prompt, wrong_site)
@@ -80,12 +80,16 @@ def claude_tools() -> list[dict]:
         # API allows at most 20 strict tools (2026-11-17: 21 got a 400).
         strict = bool(props) and strict_left > 0       # later ones: checked by validate()
         strict_left -= strict
-        out.append({"name": spec["name"], "description": spec["description"],
+        out.append({"name": spec["name"], "description": whichbrowser.named(spec["description"]),
                     "strict": strict,
                     "input_schema": {"type": "object", "properties": props,
                                      "required": list(spec["required"]),
                                      "additionalProperties": False}})
     return out
+
+
+LONG_TOKENS = 2000          # room for the second try when an answer didn't fit in 400
+DECLINED = "Claude declined that one."
 
 
 class _Reserve:
@@ -341,6 +345,34 @@ class ClaudeBrain(Brain):
             _STATE.pending = None
             self.last_backup = self._backup_facts(note)
 
+    def prepare(self, text: str, memory, **kw) -> tuple[tuple[str, dict], float]:
+        """Claude's choice for words that may still change (jarvis.early), and what it
+        cost: decide() without the backup brain, which must never load for a guess.
+        Raises when Claude can't answer; the caller then asks the normal way."""
+        if not self.claude_ok or spend.paused("anthropic"):
+            raise RuntimeError("Claude isn't ready")
+        _STATE.usd = 0.0
+        self._begin_state()
+        try:
+            return Brain.decide(self, text, memory, **kw), _STATE.usd
+        finally:
+            _STATE.pending = _STATE.usd = None
+
+    def warm(self) -> None:
+        """Open the connection the next question will use, with one free request (the
+        model's details), on its own thread (jarvis.realtime "prepare"). Never raises."""
+        if not self.claude_ok or spend.paused("anthropic"):
+            return
+        client = self.fallback_client if self.fallback_client is not None and \
+            time.monotonic() < self._fallback_until else self.client
+
+        def go() -> None:
+            try:
+                client.models.retrieve(self.model, timeout=3.0)
+            except Exception as e:
+                log.debug("claude: warming the connection failed (%s)", type(e).__name__)
+        threading.Thread(target=go, daemon=True, name="claude-warm").start()
+
     def _begin_state(self) -> None:
         """Start reading what's open (jarvis.livestate) for this command, on its own
         thread, while the prompt is built; _ask_model waits for it (<= its budget)."""
@@ -582,11 +614,11 @@ class ClaudeBrain(Brain):
         timeout, never twice, never once the command was stopped)."""
         sp = getattr(self, "speed", None) or {}
         if not sp.get("keepalive_s"):
-            return client.messages.create(**req)
+            return timing.ask(client, req, timing.brain_marks())
         import anthropic
         t = time.monotonic()
         try:
-            return client.messages.create(**req)
+            return timing.ask(client, req, timing.brain_marks())
         except Exception as e:
             timeout = getattr(anthropic, "APITimeoutError", ())
             closed = getattr(anthropic, "APIConnectionError", ())
@@ -595,7 +627,19 @@ class ClaudeBrain(Brain):
                     or time.monotonic() - t > 1.0 or (stop is not None and stop.is_set()):
                 raise
             log.info("claude: the kept connection was closed; one fresh try")
-            return client.messages.create(**req)
+            timing.retry("connection")
+            return timing.ask(client, req, timing.brain_marks())
+
+    def _count(self, u) -> None:
+        """One call's tokens: this session's totals, the credit count, the spend ledger."""
+        self.usage["calls"] += 1
+        self.usage["in"] += u.input_tokens or 0
+        self.usage["cached"] += getattr(u, "cache_read_input_tokens", 0) or 0
+        self.usage["written"] += getattr(u, "cache_creation_input_tokens", 0) or 0
+        self.usage["out"] += u.output_tokens or 0
+        credit.charge(u, model=self.model, purpose="brain")
+        if getattr(_STATE, "usd", None) is not None:      # an early question (prepare)
+            _STATE.usd += spend.claude_cost(spend.claude_units(u), self.model)
 
     def _ask_model(self, prompt: str, text: str, context: str | None = None,
                    alt: str | None = None, answering: bool = False,
@@ -626,14 +670,25 @@ class ClaudeBrain(Brain):
             log.info("claude: forced tool choice not supported; using auto")
             self.force = False
             resp = self._create(tool_choice={"type": "auto"}, **req)
-        u = resp.usage
-        self.usage["calls"] += 1
-        self.usage["in"] += u.input_tokens or 0
-        self.usage["cached"] += getattr(u, "cache_read_input_tokens", 0) or 0
-        self.usage["written"] += getattr(u, "cache_creation_input_tokens", 0) or 0
-        self.usage["out"] += u.output_tokens or 0
-        credit.charge(u, model=self.model, purpose="brain")   # credit count + spend ledger
+        self._count(resp.usage)
+        stop = getattr(resp, "stop_reason", None)
+        if stop == "max_tokens":
+            # A long email or question didn't fit: the half-written call never runs (it
+            # drafted an email cut mid-sentence). Once more with room (2026-12-21).
+            log.info("claude: the answer was cut off at %d tokens; once more with %d",
+                     req["max_tokens"], LONG_TOKENS)
+            req["max_tokens"] = LONG_TOKENS
+            resp = self._create(
+                tool_choice={"type": "any"} if self.force else {"type": "auto"}, **req)
+            self._count(resp.usage)
+            stop = getattr(resp, "stop_reason", None)
+        if stop in ("max_tokens", "schema_enforcement_failed",
+                    "model_context_window_exceeded"):
+            raise RuntimeError(f"Claude's answer ended early ({stop})")
         calls = [b for b in resp.content if b.type == "tool_use"]
+        if stop == "refusal":
+            log.info("claude: declined %r", text[:80])
+            return "answer", {"text": DECLINED}
         if not calls:
             said = " ".join(b.text for b in resp.content if b.type == "text").strip()
             log.info("claude %.0f ms: no tool (%s): %r", (time.time() - t0) * 1000,

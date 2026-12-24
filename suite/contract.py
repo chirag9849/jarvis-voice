@@ -17,13 +17,23 @@ Optional fields added 2026-12-10 for the friend-first window (an old suite.json 
     "page": "http://127.0.0.1:8780/"            the app's own page on this PC: the dashboard's Open button
     keys may add "name" (a plain name, like "Claude API key"), "get_url" (an https page where the key is made) and
         "test" (one of KEY_TESTS: Nova checks the key with that service; a part never names its own address)
-    "inputs": [{"env": "BRAVE_EXE", "label": "Brave browser", "kind": "file|folder|text|choice",
-                "need": "optional", "why": "...", "default": "...", "choices": [...]}]
+    "inputs": [{"env": "BRAVE_EXE", "label": "Browser", "kind": "file|folder|text|choice",
+                "need": "optional", "why": "...", "default": "...", "choices": [...], "find": "browser"}]
                                                 details that are not keys (a path, a city): saved like keys, shown
     "after_install": [{"id": "voice", "label": "Set up your voice", "why": "...", "run": ["python", "-m", "x"],
                        "done": "data/voiceprint.npz"}]
                                                 the dashboard's To do list; done is a file whose presence means done
-                                                (without it, a run that ends well counts)
+                                                (without it, a run that ends well counts). A step may add "option": the
+                                                id of one of the part's own options (below); the step then shows only
+                                                while that option is on
+
+Optional fields added 2026-12-22 (one key for every app that thinks with the same service; nothing asked that can be found):
+    a key may add "shared" (one of SHARED_KEYS, like "claude"): every part that names the same shared key gets the one
+        key the person types, each under its own env name. Name, get_url and test then come from SHARED_KEYS when the
+        part leaves them out. A key called by the shared key's own env (ANTHROPIC_API_KEY) is shared without saying so.
+        A part whose own env already holds a different value keeps it (suite/keys.py, shared_rows).
+    an input may add "find" (one of FINDS, like "browser"): the part finds it by itself; Nova looks too (World.browser)
+        and asks only when it finds none.
 
 Optional field added 2026-12-10 (an add-on the person may leave out; the window shows it as one tick under the app):
     "options": [{"id": "backup_brain", "label": "Backup brain", "about": "one plain line", "size_mb": 3000,
@@ -34,6 +44,9 @@ Optional field added 2026-12-10 (an add-on the person may leave out; the window 
                                                 PC that does not match (nvidia = there is an NVIDIA graphics card).
                                                 An option is never on unless the person ticks it (default false), and
                                                 an update never adds or removes one.
+    an option may add "config_key": "section.key" (2026-12-24): a true / false setting in the app's own config.toml that
+                                                says whether the option is on, so a switch made in the app itself shows
+                                                too. Without the file or the key, Nova's own note counts.
 
 The last four of the first list are optional. source may also be the repository's address, {"github": "https://github.com/owner/repo"}. task_name (added 2026-12-02, because the agents' own suite.json files carry it) is the
 Task Scheduler name of the sign-in task: the Orchestrator finds an agent's task by the prefix "Sub-Agent NN - ", so the
@@ -90,6 +103,14 @@ MAX_OPTION_STEPS = 6
 # The services a key can be checked with. The address and header are fixed here (suite/keytest.py): a part only names
 # one, so a part can never send a key to an address of its own choosing.
 KEY_TESTS = ("anthropic", "elevenlabs", "telegram")
+# The keys several parts can share: the person types each once. "env" is the name the key is known by.
+SHARED_KEYS = {
+    "claude": {"env": "ANTHROPIC_API_KEY", "name": "Claude API key", "test": "anthropic",
+               "get_url": "https://console.anthropic.com/settings/keys",
+               "why": "These apps think with Claude. One key works for all of them."},
+}
+# What Nova can look for by itself instead of asking (an input's "find"), and the kind of input it must be.
+FINDS = {"browser": "file"}
 INPUT_KINDS = ("file", "folder", "text", "choice")
 PAGE_RE = re.compile(r"http://(?:127\.0\.0\.1|localhost):\d{1,5}(?:/[A-Za-z0-9/_.~%-]*)?")
 GET_URL_RE = re.compile(r"https://[A-Za-z0-9.-]{1,200}(?::\d{1,5})?(?:/[A-Za-z0-9/_.~%#?=&+-]*)?")
@@ -200,8 +221,9 @@ def _inputs(value, key_names: set) -> list:
     out, seen = [], set(key_names)
     for item in value:
         if not isinstance(item, dict) or not {"env", "label", "kind", "need", "why"} <= set(item) \
-                or set(item) - {"env", "label", "kind", "need", "why", "default", "choices"}:
-            raise ContractError("each input must hold env, label, kind, need and why (and may add default and choices)")
+                or set(item) - {"env", "label", "kind", "need", "why", "default", "choices", "find"}:
+            raise ContractError("each input must hold env, label, kind, need and why (and may add default, choices and "
+                                "find)")
         env = _env_name(item["env"], "input")
         if env in seen:
             raise ContractError(f"{env} is listed twice (as a key or an input)")
@@ -226,20 +248,24 @@ def _inputs(value, key_names: set) -> list:
         elif choices:
             raise ContractError(f"input {env}: only a choice has choices")
         row["choices"] = list(choices)
+        if "find" in item:
+            if item["find"] not in FINDS or FINDS[item["find"]] != item["kind"]:
+                raise ContractError(f"input {env}: find must be one of {', '.join(FINDS)} (for a file)")
+            row["find"] = item["find"]
         out.append(row)
     return out
 
 
-def _after_install(value) -> list:
+def _after_install(value, options=()) -> list:
     """The dashboard's To do list: things a person does once after the install (a sign-in, a voice setup)."""
     if not isinstance(value, list) or len(value) > MAX_TODO:
         raise ContractError(f"after_install must be a list of at most {MAX_TODO}")
     out, seen = [], set()
     for item in value:
         if not isinstance(item, dict) or not {"id", "label", "run"} <= set(item) \
-                or set(item) - {"id", "label", "why", "run", "done", "stop_first"}:
-            raise ContractError("each after_install item must hold id, label and run (and may add why, done and "
-                                "stop_first)")
+                or set(item) - {"id", "label", "why", "run", "done", "stop_first", "option"}:
+            raise ContractError("each after_install item must hold id, label and run (and may add why, done, "
+                                "stop_first and option)")
         tid = item["id"]
         if not isinstance(tid, str) or not ID_RE.fullmatch(tid) or tid in seen:
             raise ContractError("each after_install id must be a short, different id (lower case, digits, hyphens)")
@@ -256,6 +282,10 @@ def _after_install(value) -> list:
             if not isinstance(item["stop_first"], bool):
                 raise ContractError(f"to do {tid}: stop_first must be true or false")
             row["stop_first"] = item["stop_first"]       # the app is stopped while it runs, then started again
+        if "option" in item:
+            if not isinstance(item["option"], str) or item["option"] not in options:
+                raise ContractError(f"to do {tid}: option must be the id of one of this part's options")
+            row["option"] = item["option"]               # the step shows only while that option is on
         out.append(row)
     return out
 
@@ -265,18 +295,19 @@ def _options(value) -> list:
     if not isinstance(value, list) or len(value) > MAX_OPTIONS:
         raise ContractError(f"options must be a list of at most {MAX_OPTIONS}")
     out, seen = [], set()
-    allowed = {"id", "label", "about", "size_mb", "default", "show_if", "add", "remove"}
+    allowed = {"id", "label", "about", "size_mb", "default", "show_if", "config_key", "add", "remove"}
     for item in value:
         if not isinstance(item, dict) or not {"id", "label", "about", "add", "remove"} <= set(item) \
                 or set(item) - allowed:
             raise ContractError("each option must hold id, label, about, add and remove (and may add size_mb, "
-                                "default and show_if)")
+                                "default, show_if and config_key)")
         oid = item["id"]
         if not isinstance(oid, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,30}", oid) or oid in seen:
             raise ContractError("each option id must be a short, different id (lower case, digits, underscores)")
         seen.add(oid)
         row = {"id": oid, "label": _line(item["label"], f"option {oid}: label", 120),
-               "about": _line(item["about"], f"option {oid}: about"), "size_mb": 0, "default": False, "show_if": ""}
+               "about": _line(item["about"], f"option {oid}: about"), "size_mb": 0, "default": False, "show_if": "",
+               "config_key": ""}
         if "size_mb" in item:
             size = item["size_mb"]
             if isinstance(size, bool) or not isinstance(size, int) or not 0 <= size <= 200000:
@@ -290,6 +321,10 @@ def _options(value) -> list:
             if item["show_if"] not in SHOW_IFS:
                 raise ContractError(f"option {oid}: show_if must be one of {', '.join(SHOW_IFS)}")
             row["show_if"] = item["show_if"]
+        if "config_key" in item:
+            if not isinstance(item["config_key"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}\.[A-Za-z0-9_-]{1,64}", item["config_key"]):
+                raise ContractError(f"option {oid}: config_key must be section.key of the app's config.toml")
+            row["config_key"] = item["config_key"]
         for way in ("add", "remove"):
             cmds = item[way]
             if not isinstance(cmds, list) or not cmds or len(cmds) > MAX_OPTION_STEPS:
@@ -349,8 +384,8 @@ def validate(data, folder) -> Part:
     clean_keys, seen = [], set()
     for k in keys:
         if not isinstance(k, dict) or not {"env", "need", "why"} <= set(k) \
-                or set(k) - {"env", "need", "why", "name", "get_url", "test"}:
-            raise ContractError("each key must hold env, need and why (and may add name, get_url and test)")
+                or set(k) - {"env", "need", "why", "name", "get_url", "test", "shared"}:
+            raise ContractError("each key must hold env, need and why (and may add name, get_url, test and shared)")
         env, need, why = k["env"], k["need"], k["why"]
         _env_name(env, "key")
         if need not in ("required", "optional"):
@@ -370,10 +405,17 @@ def validate(data, folder) -> Part:
             if k["test"] not in KEY_TESTS:
                 raise ContractError(f"key {env}: test must be one of {', '.join(KEY_TESTS)}")
             row["test"] = k["test"]
+        shared = k.get("shared", next((n for n, s in SHARED_KEYS.items() if s["env"] == env), None))
+        if shared is not None:
+            if not isinstance(shared, str) or shared not in SHARED_KEYS:
+                raise ContractError(f"key {env}: shared must be one of {', '.join(SHARED_KEYS)}")
+            if row.get("test", SHARED_KEYS[shared]["test"]) != SHARED_KEYS[shared]["test"]:
+                raise ContractError(f"key {env}: a shared key is tested the shared way")
+            row = {**{n: v for n, v in SHARED_KEYS[shared].items() if n not in ("env", "why")}, **row, "shared": shared}
         clean_keys.append(row)
     inputs = _inputs(data.get("inputs", []), seen)
-    after = _after_install(data.get("after_install", []))
     options = _options(data.get("options", []))
+    after = _after_install(data.get("after_install", []), {o["id"] for o in options})
     icon = data.get("icon", "")
     if not isinstance(icon, str) or (icon and not icon.lower().endswith(".ico")):
         raise ContractError("icon must be the path of a .ico file inside the part's folder")

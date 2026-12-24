@@ -23,12 +23,13 @@ from typing import Callable
 
 import requests
 
+from . import timing, whichbrowser
 from .appletv import OPS as _ATV_OPS
 from .config import DATA_DIR
 from .control import ACTION_NAMES
 from .files import (AUDIO, VIDEO, FileIndex, NoDrive, direct_place, next_episode,
                     place_words, safe_to_open, split_drive)
-from .memory import Memory
+from .memory import NOT_KEPT, Memory, keeps_out
 
 log = logging.getLogger("jarvis")
 user32 = ctypes.windll.user32
@@ -102,6 +103,14 @@ class Question:
     words aren't an answer to it (then they run as a new command)."""
     text: str
     on_answer: Callable[[str], object] | None = None
+    # A routine that stopped to ask in control mode: go() does it all the same (None: his answer is for a window's own
+    # question), gone() is it closed (or done) by now?, rest(free) the steps after it. free: he said "allowed" to this
+    # question; else a step that can't be taken back asks by itself. step: such a step's own question. name: the routine.
+    go: Callable[[], object] | None = None
+    gone: Callable[[], bool] | None = None
+    rest: Callable[[bool], object] | None = None
+    step: Confirm | None = None
+    name: str = ""
 
 
 @dataclass
@@ -110,10 +119,14 @@ class Confirm:
     chat message, signing in, settings, like / subscribe, closing...) that needs his
     separate "allowed, allowed" first. The app asks `question`; on "allowed, allowed"
     it calls resume() once (which may return a message, a Question or another Confirm).
-    Anything else, silence or "terminate": nothing is done."""
+    Anything else, silence or "terminate": nothing is done. `given`: his spoken command in
+    control mode was the OK, he never said "allowed" (app._control_gives, 2026-12-22)."""
     question: str
     resume: Callable[[], object]
     kind: str = ""
+    given: bool = False
+    # What a closing closes: (hwnd, the tab's title, "" = the whole window) each; () = it isn't known.
+    closes: tuple = ()
 
 
 def _q(text: str) -> str:
@@ -578,7 +591,9 @@ def volume_app(name: str | None) -> tuple[set, str]:
     if not low or low in ("pc", "system", "computer", "laptop", "windows", "master", "all"):
         return set(), ""
     for words, exes, shown in _VOLUME_APPS:
-        if any(w in low for w in words):
+        if any(w in low for w in words) or ("brave" in words and whichbrowser.is_it(low)):
+            if "brave.exe" in exes:
+                exes = exes | {whichbrowser.exe()}
             return set(exes), shown
     word = re.sub(r"[^a-z0-9]", "", low.split()[0])
     return ({f"{word}.exe"}, name.strip().title()) if word else (set(), "")
@@ -596,8 +611,30 @@ def system_volume(level: float | None = None) -> float:
     ev = AudioUtilities.GetSpeakers().EndpointVolume
     before = float(ev.GetMasterVolumeLevelScalar())
     if level is not None:
-        ev.SetMasterVolumeLevelScalar(max(0.0, min(1.0, float(level))), None)
+        timing.effect()
+        want = max(0.0, min(1.0, float(level)))
+        ev.SetMasterVolumeLevelScalar(want, None)
+        if timing.current() is not None:
+            timing.saw(abs(float(ev.GetMasterVolumeLevelScalar()) - want) < 0.02)
     return before
+
+
+def system_unmute() -> bool:
+    """The PC's sound back on; True when it was muted. Tests patch this."""
+    import comtypes
+    try:
+        comtypes.CoInitialize()
+    except OSError:
+        pass
+    from pycaw.pycaw import AudioUtilities
+    ev = AudioUtilities.GetSpeakers().EndpointVolume
+    was = bool(ev.GetMute())
+    if was:
+        timing.effect()
+        ev.SetMute(0, None)
+        if timing.current() is not None:
+            timing.saw(not ev.GetMute())
+    return was
 
 
 def outlook_web(cfg: dict | None) -> tuple[str, str]:
@@ -622,6 +659,8 @@ def _app_exe(app: dict) -> str | None:
     aid = str(app.get("AppID") or "")
     if re.match(r"^[a-zA-Z]:\\", aid) and aid.lower().endswith(".exe"):
         return Path(aid).name.lower()
+    if not whichbrowser.is_brave() and app.get("Name") in whichbrowser.start_names():
+        return whichbrowser.exe()
     return _APP_EXES.get(str(app.get("Name") or "").lower())
 # "Play my liked songs": the owner's library, never a search for a public playlist.
 _LIKED = re.compile(r"(?:(?:my |the |all my )?liked(?: songs?| tracks?| music)?"
@@ -686,6 +725,24 @@ def site_in_query(query: str) -> tuple[str, str] | None:
     return None
 
 
+# "Open somesite.io" (his log): a web address, never a file ("setup.exe", "notes.txt").
+_ADDRESS = re.compile(r"(?:https?://)?((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com|org|net|"
+                      r"io|ai|in|co|dev|app|me|so|gg|tv|xyz|info|edu|gov|uk|us|eu|ac))/?")
+
+
+def web_address(name: str) -> str | None:
+    """The address in `name` ("notion.so"), or None when it isn't one."""
+    m = _ADDRESS.fullmatch((name or "").strip().rstrip(".").lower())
+    return m.group(1) if m else None
+
+
+_CLAUDE = re.compile(r"^(?:my )?claude(?: ai| chat| tab| website| site)?$", re.I)      # not "Claude app", "Claude Code"
+
+
+def is_claude(name: str) -> bool:
+    return _CLAUDE.match(_plain(name)) is not None
+
+
 def web_app(name: str, cfg: dict | None = None) -> tuple[str, str, str] | None:
     """(label, url, tab title) if `name` is a web service that opens in the browser."""
     key = " ".join(re.findall(r"[a-z0-9.]+", (name or "").lower()))
@@ -721,6 +778,7 @@ _TAB_SITE = {"netflix": "netflix", "prime": "prime", "prime video": "prime",
              "jiohotstar": "hotstar", "jio hotstar": "hotstar"}
 _VIDEO_WORDS = {"video", "videos", "youtube", "netflix", "prime", "hotstar", "film", "movie",
                 "show", "episode", "series", "brave", "browser"}
+whichbrowser.track(_VIDEO_WORDS)
 _PLAYER_WORDS = {"vlc", "video player", "player", "media player"}
 
 
@@ -821,7 +879,9 @@ SPECS: list[dict] = [
                     "Netflix', 'resume Spotify', 'pause the video', 'next song'.",
      "parameters": {"action": {"type": "string",
                                "enum": ["play", "pause", "play_pause", "next", "previous",
-                                        "mute"]},
+                                        "mute"],
+                               # Jarvis's own words for it, not offered to the model.
+                               "own": ["unmute"]},
                     "app": {"type": "string"}},
      "required": ["action"]},
     {"name": "volume",
@@ -1214,7 +1274,10 @@ def validate(name: str, args: dict | None) -> dict:
         value = args[key]
         if rule["type"] == "string":
             value = str(value).strip()[:int(rule.get("len", MAX_ARG))]
-            if "enum" in rule and value not in rule["enum"]:
+            if "brave" in rule.get("enum", ()):
+                value = whichbrowser.key(value)      # Claude may name the browser itself
+            if "enum" in rule and value not in rule["enum"] and \
+                    value not in rule.get("own", ()):
                 raise ToolError(f"Bad value for {key}: {value}")
         elif rule["type"] == "integer":
             try:
@@ -1263,6 +1326,9 @@ class Tools:
 
     def plan(self, name: str, args: dict | None = None) -> Plan:
         args = validate(name, args)
+        from .guided import REFUSED, refuses
+        if refuses(name, args):
+            raise ToolError(REFUSED)             # his guided mic test runs: safe list only
         monitor = args.pop("monitor", None) if name not in ("window", "window_ctl") else None
         plan = getattr(self, "_" + name)(**args)
         if name in SCREEN_FALLBACK and plan.ask is None and not getattr(plan, "on_screen",
@@ -1300,6 +1366,12 @@ class Tools:
         new tabs every time"; browser.open_page reuse): YouTube's tab Jarvis used within
         `[general] youtube_tab_reuse_min` (30), the site's one tab for the others."""
         self._browse_how(url, title, reuse=True)
+
+    @staticmethod
+    def _said_how(how) -> str | None:
+        """What open_app says after opening a page: only that an open tab was switched to,
+        never the bare word (it read as a window brought forward when none was)."""
+        return SWITCHED_NOTE if how == "switched" else None
 
     def _browse_how(self, url: str, title: str | None = None, site: str | None = None,
                     reuse: bool = False) -> str:
@@ -1344,6 +1416,8 @@ class Tools:
         import difflib
         key = name.lower().strip()
         names = {a["Name"].lower(): a for a in self._apps}
+        if key not in names and whichbrowser.is_it(key):    # "my browser", "Edge" when it's that
+            key = next((n.lower() for n in whichbrowser.start_names() if n.lower() in names), key)
         if key in names:
             return names[key]
         starts = [a for n, a in names.items() if n.startswith(key)]
@@ -1372,15 +1446,18 @@ class Tools:
                 wins = []
             if wins:
                 if bring_up(wins[0].NativeWindowHandle):
+                    timing.saw(True)                 # it is the window in front
                     log.info("open: %s is running; its window is in front", exe)
                     return
-                if exe == "brave.exe":
+                if exe == whichbrowser.exe():
                     log.info("open: Brave is running but Windows kept it behind")
                     return
         app_id = app["AppID"]
         if re.match(r"^[a-zA-Z]:\\", app_id):
+            timing.effect()
             os.startfile(app_id)
         else:
+            timing.effect()
             subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"])
         if exe == "spotify.exe":
             from . import spotify
@@ -1426,7 +1503,7 @@ class Tools:
         shown = defaults.name("email", key)
 
         def run() -> str:
-            if self.remote and self._unsendable(f"{subject} {body}"):
+            if self.remote and self.typed is None and self._unsendable(f"{subject} {body}"):
                 # From Telegram: never money details or a password in an email (it would
                 # also sit in the compose address in Brave's history; review 2026-11-22).
                 return "I never put money details, a password or a code in an email."
@@ -1454,7 +1531,10 @@ class Tools:
         if not addr:
             return (f"The email is ready in {shown}{f' for {who}' if who else ''}, but I "
                     "didn't send it: there's no email address. Add it and press Send.")
-        out = self._run_screen(f"{self.SEND_DRAFT_GOAL} to {addr}")
+        # Typed without limits: the Send of the email he asked for, and nothing else.
+        own = None if self.typed is None else [{"kind": "typed", "word": "email",
+                                                "named": "email", "said": self.typed.words}]
+        out = self._run_screen(f"{self.SEND_DRAFT_GOAL} to {addr}", None, own)
         if isinstance(out, (Confirm, Question)):
             return out
         if (self.agent_report or {}).get("done"):
@@ -1594,7 +1674,7 @@ class Tools:
         if tab:
             hit = browser.tab_named(tab)
             if hit is None:
-                raise ToolError(f"I can't find a {tab} tab in Brave.")
+                raise ToolError(whichbrowser.text("I can't find a {} tab in Brave.").format(tab))
             self._need_eyes()
             return Plan(f"▶  {nth} video  ·  {hit['title']}",
                         self._youtube_full(lambda: browser.pick_on_page(n, hit)))
@@ -1603,7 +1683,7 @@ class Tools:
         on_youtube = bool(url) and browser.is_youtube_page(url)
         if not tabs and (screen or browser.is_youtube_list(url)):
             if page is None:
-                raise ToolError("Brave isn't open.")
+                raise ToolError(whichbrowser.text("Brave isn't open."))
             if url and not on_youtube:
                 raise ToolError("That page isn't YouTube. I can only pick videos from "
                                 "YouTube pages.")
@@ -2045,19 +2125,45 @@ class Tools:
                     return Plan(f"Opening {app['Name']}", lambda: self._launch_app(app))
             if re.search(r"\b(?:new|another|separate|fresh) (?:browser )?tab\b", name.lower()):
                 # "Prime Video in a new tab": its address in a new tab, nothing reused.
-                return Plan(f"Opening {label}  ·  new tab", lambda: self._browse_how(url))
+                return Plan(f"Opening {label}  ·  new tab", lambda: self._said_how(self._browse_how(url)))
             # An open tab of that site is reused, found by the site's own title shape
             # (browser.open_page with jarvis.sites, 2026-11-21 20:49: "Open Prime Video"
             # switched to a YouTube video named "... | Prime Video").
-            return Plan(f"Opening {label}", lambda: self._browse_how(url, title))
+            return Plan(f"Opening {label}", lambda: self._said_how(self._browse_how(url, title)))
+        if is_claude(name):
+            return Plan("Opening Claude", lambda: self._open_claude(name))
         app = self.find_app(name)
         if app is None:
+            address = web_address(name)
+            if address:
+                return Plan(f"Opening {address}",
+                            lambda: self._said_how(self._browse_how(f"https://{address}")))
             raise ToolError(f"I couldn't find an app called {name}.")
         return Plan(f"Opening {app['Name']}", lambda: self._launch_app(app, self.cancel))
+
+    def _open_claude(self, name: str = "claude"):
+        """Design note: "when I ask it to open Claude, it keeps opening it in new tabs, or doesn't find the
+        open Claude tab". The tab he was in last, else an empty tab that is open, else his Claude app (2026-11-17),
+        else a new tab."""
+        app = None if self.claude_tab() else self.find_app("claude")
+        if app is not None:
+            return self._launch_app(app, self.cancel)
+        return self._said_how(self._browse_how("https://claude.ai/new", site="claude"))
+
+    @staticmethod
+    def claude_tab():
+        """The open tab Claude goes into: the Claude tab he was in last, else an empty one; None without either."""
+        from . import browser
+        try:
+            return browser.find_tab("", site="claude") or browser.empty_tab()
+        except Exception:
+            log.info("claude: the tabs couldn't be read", exc_info=True)
+            return None
 
     def _this_pc(self) -> Plan:
         """"Open this PC" / "my computer": Explorer's list of drives."""
         def run() -> None:
+            timing.effect()
             subprocess.Popen(["explorer.exe", "shell:MyComputerFolder"])
         return Plan("This PC", run)
 
@@ -2110,6 +2216,7 @@ class Tools:
         name = Path(path).name or f"{path[:1].upper()} drive"     # "F:\" -> "F drive"
 
         def run() -> None:
+            timing.effect()
             os.startfile(path)
             if is_video:
                 self.memory.set_last_video(path)
@@ -2164,8 +2271,10 @@ class Tools:
                     else "https://web.whatsapp.com"
                 self._browse_how(url, None if phone else "WhatsApp")
             elif phone:
+                timing.effect()
                 os.startfile(f"whatsapp://send?phone={phone}")
             else:
+                timing.effect()
                 self._launch_app(app) if app else os.startfile("whatsapp:")
 
         if not contact:
@@ -2175,6 +2284,17 @@ class Tools:
         def phone_digits(num: str) -> str:
             d = re.sub(r"\D", "", num)
             return self.cfg["general"].get("country_code", "91") + d if len(d) == 10 else d
+
+        chats = self._chats()
+        if chats is not None:
+            def by_name() -> object:
+                got = chats(contact, open_whatsapp,
+                            (lambda: open_whatsapp(phone_digits(number))) if number else None)
+                if not voice_note or isinstance(got, (Failed, Question)):
+                    return got
+                return Failed(f"{got or 'The chat is open.'} The voice note isn't played yet: press its play "
+                              "button.", reason="not_played")
+            return Plan(f"WhatsApp  ·  {contact}", by_name)
 
         if voice_note and web and self._screen_ready():
             # "Play the voice note from Ankit" (2026-11-18 15:19: dropped, then only the
@@ -2223,6 +2343,12 @@ class Tools:
             digits = self.cfg["general"].get("country_code", "91") + digits
         return Plan(f"WhatsApp  ·  {contact}", lambda: open_whatsapp(digits))
 
+    def _chats(self):
+        """What opens a chat by its name on the page's own controls (control_chat): while control mode works on a
+        request, where no picture of a chat may go out, so the screen agent can't. None: the usual way."""
+        from . import eyes
+        return self.chat_by_name if self.chat_by_name is not None and eyes.rule_now() is not None else None
+
     def _media(self, action: str, app: str | None = None) -> Plan:
         """Play / pause / skip exactly the app meant, through Windows' media sessions
         (jarvis.media). The global media key goes to whatever Windows picks (on this PC
@@ -2231,6 +2357,15 @@ class Tools:
                   "mute": "Mute / unmute", "play": "Play", "pause": "Pause"}
         if action == "mute":
             return Plan(labels[action], lambda: _tap(VK["mute"]))
+        if action == "unmute":
+            # The mute key only flips it: "unmute" with the sound on turned it off.
+            def unmute() -> str | None:
+                try:
+                    return None if system_unmute() else "The sound was already on."
+                except Exception:
+                    log.warning("couldn't read the PC's mute; using the key", exc_info=True)
+                    _tap(VK["mute"])
+            return Plan("Unmute", unmute)
         want = (app or "").strip()
         from . import appletv
         if appletv.names_it(want) and action in ("play", "pause", "play_pause", "next",
@@ -2528,7 +2663,8 @@ class Tools:
             def learn() -> str:
                 rule = self.memory.learn_rule(text)
                 return (f"Learned: {rule}.\nSay \"forget that rule\" to undo it."
-                        if rule else "I didn't get the rule.")
+                        if rule else NOT_KEPT if keeps_out(text) else
+                        "I didn't get the rule.")
             return Plan("Learning a rule", learn)
         table = {"contact": "contacts", "place": "places", "show": "shows",
                  "device": "devices"}.get(kind, "facts")
@@ -2563,7 +2699,8 @@ class Tools:
                             lambda: self.memory.remember("places", path, name))
 
             def save_note() -> str:
-                self.memory.remember("facts", note)
+                if self.memory.remember("facts", note) == NOT_KEPT:
+                    return NOT_KEPT
                 return f"{why}, so I saved it as a note, not as a folder."
             return Plan("Saving to memory", save_note)
         return Plan("Saving to memory", lambda: self.memory.remember(table, text, name))
@@ -2728,7 +2865,7 @@ class Tools:
 
     def _app_control(self, app: str, action: str, seconds: int | None = None,
                      keys: str | None = None) -> Plan:
-        from .control import APP_NAMES, BadKeys, app_control, describe, pick_app
+        from .control import BadKeys, app_control, app_name, describe, pick_app
         try:
             app = pick_app(app, action)
             what = describe(app, action, seconds, keys)
@@ -2751,7 +2888,7 @@ class Tools:
         if action == "like":
             # A like changes his account: the easier tier, only after "allowed, allowed"
             # (design note).
-            question = f"Like what's playing in {APP_NAMES[app]}?"
+            question = f"Like what's playing in {app_name(app)}?"
             if app == "spotify":
                 # Never an Alt key to Spotify (it hides the whole app from accessibility,
                 # "Mistakes not to repeat"): its own "Add to Liked Songs" button through
@@ -2763,9 +2900,9 @@ class Tools:
                             "already": "You already like this song.",
                             "no_spotify": "Spotify isn't open."}.get(
                         got, "I couldn't find Spotify's like button.")
-            return Plan(f"{APP_NAMES[app]}  ·  {what}",
-                        lambda: Confirm(question, run, "account"))
-        return Plan(f"{APP_NAMES[app]}  ·  {what}", run)
+            return Plan(f"{app_name(app)}  ·  {what}",
+                        lambda: Confirm(question, run, "like"))
+        return Plan(f"{app_name(app)}  ·  {what}", run)
 
     show_screens = None          # set by the app: shows each screen's number
 
@@ -2807,7 +2944,7 @@ class Tools:
                  "full_screen": "Full screen", "new_tab": "New tab"}[op]
         if op in ("navigate", "new_tab"):
             what = url or query or "page"
-        label = f"Brave  ·  {words}  ·  {what}"
+        label = f"{whichbrowser.text('Brave')}  ·  {words}  ·  {what}"
 
         def run():
             return livestate.browser_op(op, tab_id, url, query, snap,
@@ -3007,6 +3144,7 @@ class Tools:
     # this list doesn't need to get force feeded into it, and rather start solving for it")
 
     heard: str | None = None     # set by the app: his words, when one action was asked for
+    chat_by_name = None          # set by control mode: Old._open_chat (see _chats)
     screen_allowed = True        # set by the app: False after an unsure wake (a design rule)
     # Set by apphooks only for a delete request from his Telegram chat that he OK'd with
     # a typed "allowed, allowed" (design note). Never by voice.
@@ -3019,6 +3157,9 @@ class Tools:
     remote = False
     secrets_allowed = False
     email_allowed = False
+    # His typed words (agent.Typed) while a Telegram command runs without limits
+    # ([telegram_link] unrestricted, design note), else None. Set by apphooks only.
+    typed = None
     agent_report: dict | None = None   # the last screen task, for the command log
 
     def _may_delete(self, goal: str, ignore: str = "") -> bool:
@@ -3032,12 +3173,15 @@ class Tools:
         deleting (after his OK), email, entering a password or code. Never money, posts,
         chat admin, system changes. Voice: only when there is no hard part."""
         from . import agent
-        if agent.money_words(goal or ""):
+        named = agent.typed_kinds(self.typed.words, ignore)[1] if self.typed else ()
+        if agent.money_words(goal or "") and "money" not in named:
             return False                    # card / CVV / UPI / PIN / bank words: never
         kinds = agent.hard_kinds(goal, ignore=ignore, screen=True)
         if not kinds:
             return True
         for k in kinds:
+            if k in named:
+                continue                    # he typed it himself, without limits
             if k == "delete" and self.delete_allowed and not agent.DELETE_NEVER.search(
                     agent._plain(goal)):
                 continue
@@ -3047,6 +3191,10 @@ class Tools:
                 continue
             return False
         return True
+
+    def _his_goal(self, goal: str, ignore: str = "") -> str:
+        """A goal Claude worded with a hard-tier kind he didn't type: his own words instead."""
+        return goal if self.typed is None or self._hard_ok(goal, ignore) else self.typed.words
 
     _MAILISH = re.compile(r"\b(?:e-?mails?|mails?|gmail|outlook|inbox|repl(?:y|ies)|forward|"
                           r"send|draft)\b", re.I)
@@ -3064,6 +3212,10 @@ class Tools:
             out.append({"kind": "email"})
         if self.remote:
             out.append({"kind": "any"})
+        if self.typed is not None:
+            asked, named = agent.typed_kinds(self.typed.words, ignore)
+            out.append({"kind": "typed", "word": " ".join(sorted(asked)),
+                        "named": " ".join(sorted(named)), "said": self.typed.words})
         return out
 
     def _screen_ready(self) -> bool:
@@ -3080,6 +3232,7 @@ class Tools:
         goal = " ".join(str(goal).split())
         message = " ".join(str(message or "").split()) or None
         to = " ".join(str(to or "").split()) or None
+        goal = self._his_goal(goal, message or "")
         if not message and self._is_front(app) and settings_page(goal) is not None:
             app = "settings"                 # Windows Settings, not the window in front
         copied = copied_text(message)
@@ -3118,7 +3271,12 @@ class Tools:
             plan = Plan(label, lambda: None, ask="Who should I send it to?")
         elif message:
             where = self._app_label(app)
-            question = f'Send "{message}" to {to}{where}?'
+            # A saved number under a fuller name: the question says whose chat it is, so
+            # "allowed, allowed" is for that person (2026-12-22).
+            saved = self.memory.contact_name(to) if where == " on WhatsApp" else None
+            who = saved if isinstance(saved, str) and len(saved.split()) > len(to.split()) \
+                else to
+            question = f'Send "{message}" to {who}{where}?'
 
             def ask_send() -> Confirm:
                 # Bound now, as he's asked: the window in front and its page (when no
@@ -3146,6 +3304,7 @@ class Tools:
     def _open_settings(page: str) -> None:
         """Windows Settings on that page (tests replace it)."""
         try:
+            timing.effect()
             os.startfile(f"ms-settings:{page}")
             time.sleep(0.6)
         except Exception:
@@ -3159,7 +3318,8 @@ class Tools:
         kind = agent.easy_request(goal)
         grant = dict({"kind": kind}, **self._bind(app))
         return Confirm(f"{goal[:1].upper()}{goal[1:].rstrip('.?!')}?",
-                       lambda: self._run_screen(goal, app, [grant]), kind)
+                       lambda: self._run_screen(goal, app, [grant]),
+                       agent.confirm_kind(kind, goal, goal))
 
     def _bind(self, app: str | None) -> dict:
         """{"hwnd", "host"} of the window in front, read as he's asked, when the task
@@ -3200,6 +3360,11 @@ class Tools:
         app_l = str(app or "").lower()
         number = self.memory.contact(to) if to and "whatsapp" in (app_l or goal.lower()) \
             else None
+        if to and "whatsapp" in (app_l or goal.lower()) and self._chats() is not None:
+            got = self._whatsapp_open(to).run()
+            return got if isinstance(got, (Failed, Question)) else Failed(
+                f"{got or 'The chat is open.'} The message isn't written yet: type it in the message box, then send "
+                "it.", reason="not_sent")
         if number:
             self._whatsapp_open(to).run()
             if self.cancel is not None and self.cancel.wait(3.0):
@@ -3210,7 +3375,9 @@ class Tools:
             # Jarvis opened this person's chat by the saved number: proof of who it's
             # for (the agent checks it before typing and sending).
             opened = {k: v for k, v in grant.items() if k not in ("hwnd", "host")}
-            return self._run_screen(goal, window, [dict(opened, opened=True)])
+            # Not if he used the PC meanwhile (control mode): another chat may be in front.
+            from . import progress
+            return self._run_screen(goal, window, [dict(opened, opened=not progress.hold())])
         return self._run_screen(goal, app, [grant])
 
     def _run_screen(self, goal: str, app: str | None = None,
@@ -3223,18 +3390,27 @@ class Tools:
         Every way into the agent comes through here (review 2026-11-18: the fallback after
         a fixed action skipped the tiers): a hard-tier goal is refused, and an
         easier-tier one asks "allowed, allowed" first unless he already said it."""
-        from . import agent, progress, spend
+        from . import agent, guided, progress, spend
         if self.cancel is not None and self.cancel.is_set():
             return None
+        if guided.refuses("screen_task", {"goal": goal, "app": app}):
+            return guided.REFUSED               # also as another action's fallback
 
         def field(g, k, default=""):
             return getattr(g, k, default) if isinstance(g, agent.Grant) else \
                 dict(g).get(k, default)
         # A confirmed message's own words don't make the goal hard ("I'll pay later").
         typed = " ".join(str(field(g, "text")) for g in grants or [])
+        if self.typed is not None:
+            # Claude sees no password: SECRET1 stands for it in the goal and the message.
+            goal, typed = self.typed.hide(goal), self.typed.hide(typed)
+            grants = [dict(g, text=self.typed.hide(g["text"])) if isinstance(g, dict) and
+                      g.get("text") else g for g in grants or []]
+            goal = self._his_goal(goal, typed)
         hard = agent.hard_request(goal, ignore=typed, screen=True)
         if (hard or self.remote) and not self._hard_ok(goal, typed):
             log.info("screen task %r is hard tier (%s): refused", goal, hard)
+            self.agent_report = self._no_screen_task(goal, app, agent.HARD_MSG)
             return agent.HARD_MSG
         # His Telegram chat (2026-11-22): deleting after his typed "allowed, allowed",
         # his password, sending email and the easier tier, for this whole task.
@@ -3254,6 +3430,7 @@ class Tools:
                 self._open_settings(page)
         window, problem = self._screen_window(app)
         if problem:
+            self.agent_report = self._no_screen_task(goal, app, problem)
             return problem
         bound = next((int(field(g, "hwnd", 0) or 0) for g in grants or []
                       if field(g, "hwnd", 0)), 0)
@@ -3263,13 +3440,16 @@ class Tools:
         task = agent.ScreenTask(goal, window, progress.say, self.cancel,
                                 cfg=self.cfg.get("agent"), grants=grants,
                                 command=spend.current_command(), switch_apps=switches,
-                                opener=self._switch_open if switches else None)
+                                opener=self._switch_open if switches else None,
+                                **({"secrets": self.typed.secrets} if self.typed else {}))
         res = task.run()
         self.agent_report = {"goal": goal, "app": app or "", "done": res.done,
                              "message": res.message, "steps": res.steps,
                              "cost": round(res.cost, 5),
                              "tries": [f"{t.tier}: {t.status}" for t in res.tries],
                              "grants": [g.describe() for g in task.grants]}
+        if not res.confirm:
+            timing.saw(res.done)             # it looked at the screen before it said so
         if getattr(task, "switched", None):
             self.agent_report["switched"] = list(task.switched)   # program names only
         if res.confirm:
@@ -3278,9 +3458,21 @@ class Tools:
                    "label": c.get("label", ""), "hwnd": c.get("hwnd", 0) or 0,
                    "host": c.get("host", "")}
             self.agent_report["asks"] = c["question"]
-            return Confirm(c["question"], lambda: self._run_screen(goal, app, [new]),
-                           c["kind"])
+
+            def resume():
+                # Typing he didn't say "allowed" for: typed only, no Enter after it.
+                return self._run_screen(goal, app, [dict(new, enter=not (
+                    ask.given and c["kind"] == "type"))])
+            ask = Confirm(c["question"], resume, agent.confirm_kind(
+                c["kind"], c["question"], goal, new["text"]))
+            return ask
         return res.message
+
+    @staticmethod
+    def _no_screen_task(goal: str, app: str | None, why: str) -> dict:
+        """The log's report of a screen task that never started: not done."""
+        return {"goal": goal, "app": app or "", "done": False, "message": why, "steps": 0,
+                "cost": 0.0, "tries": [], "grants": []}
 
     def _switch_limit(self) -> int:
         """How many times a screen task may move to another app: only a task from his
@@ -3304,12 +3496,13 @@ class Tools:
         on the app found."""
         from . import agent
         why = agent.switch_refusal(name)
-        if why:
+        his = self.typed is not None and agent.ScreenTask._names_in(name, self.typed.words)
+        if why and not his:
             raise ToolError(why)
         site = web_app(name, self.cfg)
         if site is not None:
             label, url, title = site
-            if agent.switch_refusal(label):
+            if agent.switch_refusal(label) and not his:
                 raise ToolError(agent.switch_refusal(label))
             self._browse_how(url, title)
             return
@@ -3317,7 +3510,8 @@ class Tools:
         if app is None:
             raise ToolError(f"I couldn't find an app called {name}.")
         exe = (_app_exe(app) or "").replace("/", "\\").rsplit("\\", 1)[-1].lower()
-        if agent.switch_refusal(str(app.get("Name", ""))) or exe in agent.BLOCKED_EXES:
+        if not his and (agent.switch_refusal(str(app.get("Name", ""))) or
+                        exe in agent.BLOCKED_EXES):
             raise ToolError(agent.switch_refusal(str(app.get("Name", "")))
                             or "Jarvis never switches to a system tool.")
         self._launch_app(app, self.cancel)
@@ -3345,7 +3539,7 @@ class Tools:
             from . import appletv                 # its own window (jarvis.appletv)
             hwnd = appletv.DESKTOP.window()
             return (int(hwnd), None) if hwnd else (None, "Apple TV isn't open.")
-        if a in ("browser", "brave"):
+        if a in ("browser", "brave") or whichbrowser.is_it(a):
             return "brave", None
         if a in ("settings", "windows settings", "system settings"):
             # Windows Settings: opened if it isn't (opening it changes nothing; the
@@ -3354,6 +3548,7 @@ class Tools:
             try:
                 hwnd = find_window("settings")
                 if not hwnd:
+                    timing.effect()
                     os.startfile("ms-settings:")
                     for _ in range(15):
                         time.sleep(0.2)

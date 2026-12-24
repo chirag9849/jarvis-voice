@@ -30,15 +30,68 @@ param(
     [switch]$NoKeys,
     [switch]$SkipSetup,
     [switch]$Window,
-    [switch]$CopyOnly
+    [switch]$CopyOnly,
+    [switch]$Probe
 )
 $ErrorActionPreference = "Stop"
 
+if ($Probe) {
+    # Install-Nova.cmd asks this in its own window before it opens the hidden one: can this run here? Exit code 0 is yes.
+    # The first line also works where a rule of the PC allows only the simplest scripts.
+    $why = ""
+    if ($ExecutionContext.SessionState.LanguageMode -ne "FullLanguage") {
+        $why = "A rule of this PC does not let scripts like Nova's installer run."
+    } elseif (-not [Environment]::Is64BitOperatingSystem) {
+        $why = "Nova needs a 64-bit Windows, and this one is 32-bit."
+    } else {
+        foreach ($f in @("SuiteApp.ps1", "InstallLog.ps1", "RunStep.ps1", "ShellLink.ps1", "__main__.py")) {
+            if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot $f))) { $why = "One of Nova's files is missing: suite\" + $f }
+        }
+    }
+    if ($why) { Write-Host $why; exit 3 }
+    exit 0
+}
+
+trap {
+    # nothing ends in silence: a hidden window shows a box, a console keeps the words, and the log has them too
+    $words = "Nova's installer stopped: " + $_.Exception.Message + " (Install-Suite.ps1 line " + $_.InvocationInfo.ScriptLineNumber + ")"
+    try { Write-Log $words } catch { }
+    if ($Window) {
+        $box = $words + "`n`nRun Install-Nova.cmd again. If it stops again, send this text to the person who gave you Nova."
+        try { Tell-Person ($box + " There is a log too: " + $script:LogPlace) }
+        catch {
+            # InstallLog.ps1 itself could not be read, so Tell-Person is not there: the plainest box Windows has
+            try { (New-Object -ComObject WScript.Shell).Popup($box, 0, "Nova", 48) | Out-Null } catch { }
+        }
+        exit 1
+    }
+    Write-Host $words -ForegroundColor Yellow
+    if ($Pause) { Read-Host "Press Enter to close this window" | Out-Null }
+    exit 1
+}
+
 $pack = Split-Path -Parent $PSScriptRoot          # the folder that holds suite\, jarvis\, ...
 $script:sawStore = $false
+$script:sawNew = $false
+
+# The window's two steps write to the install log from their first moment (InstallLog.ps1 says where it is).
+$logs = Join-Path $PSScriptRoot "InstallLog.ps1"
+. $logs                                            # also Run-Program: every program whose answer is needed goes through it
+$script:logging = [bool]($Window -or $CopyOnly)
+if ($script:logging) {
+    Set-Private $env:USERPROFILE ($env:USERDOMAIN + "\" + $env:USERNAME) $env:COMPUTERNAME
+    Start-Log (Log-Path)
+    if ($Window) { Write-Log ("---- Install-Nova started. Windows " + [Environment]::OSVersion.Version + ", PowerShell " + $PSVersionTable.PSVersion + ".") }
+}
 
 function Say($text) { Write-Host $text }
 function Stop-Here($text) {
+    if ($Window) {
+        # a double-click has no console to read: without a box the person would see nothing happen at all
+        Tell-Person ($text + "`n`nIf you cannot get past this, send the log to the person who gave you Nova: " + $script:LogPlace)
+        exit 1
+    }
+    if ($script:logging) { Write-Log ("The installer stopped: " + $text) }
     Write-Host ""
     Write-Host $text -ForegroundColor Yellow
     if ($Pause) { Read-Host "Press Enter to close this window" | Out-Null }
@@ -46,8 +99,10 @@ function Stop-Here($text) {
 }
 
 function Find-Python {
-    # Python 3.12 or newer: the one we were told about, else the py launcher (the newest it knows last), else python
+    # Python 3.12, 3.13 or 3.14: the one we were told about, else the py launcher (the newest it knows last), else python
     # on the PATH, else the usual install folders (a Python just installed by winget is not on this window's PATH yet).
+    # Never a newer one: the apps' packages have no ready-made files for it (21 Dec 2026: onnxruntime has none for
+    # 3.15), so every install would stop at "its Python packages". suite\plan.py NEWEST_PYTHON says the same.
     # Python from the Microsoft Store is never used: it is a packaged app, and the files it makes under AppData (the
     # venvs, data\install.json) are moved out of sight of everything else, Task Scheduler included.
     # In the elevated half under another account (-AsSid), only the Python found for the signed-in person counts:
@@ -58,6 +113,7 @@ function Find-Python {
         # 3.12 first: it is the version every part is tested with (3.13 has fewer ready-made packages)
         $tries += ,@("py", "-3.12")
         $tries += ,@("py", "-3.13")
+        $tries += ,@("py", "-3.14")
         $tries += ,@("py", "-3")
         $tries += ,@("python")
         $dirs = @()
@@ -70,19 +126,24 @@ function Find-Python {
         }
     }
     # 64-bit only: the parts' packages (onnxruntime, PySide6...) have no 32-bit builds
-    $code = "import sys; s=chr(92); w='WindowsApps' in (sys.executable+s+sys.base_prefix).split(s); " +
-        "print('store' if w else (sys.executable if sys.version_info >= (3, 12) and sys.maxsize > 2**32 else ''))"
-    $ErrorActionPreference = "Continue"           # a Python that writes to stderr must not stop the search
+    # The answer is ASCII JSON: a pipe is written in one code page and read in another here, so a path with letters like
+    # e-acute arrived changed, and one in Hindi stopped the print, and Python "was not found" (21 Dec 2026).
+    $code = "import sys, json; s=chr(92); w='WindowsApps' in (sys.executable+s+sys.base_prefix).split(s); " +
+        "v=tuple(sys.version_info[:2]); why='store' if w else 'new' if v > (3, 14) else " +
+        "'' if (3, 12) <= v <= (3, 14) and sys.maxsize > 2**32 else 'old'; " +
+        "print(json.dumps(dict(exe='' if why else sys.executable, why=why)))"
     foreach ($t in $tries) {
         try {
-            $exe = $t[0]
             $rest = @()
-            if ($t.Count -gt 1) { $rest = $t[1..($t.Count - 1)] }
-            $out = & $exe @rest -c $code 2>$null
-            if ($LASTEXITCODE -ne 0 -or -not $out) { continue }
-            $out = ($out | Select-Object -First 1).Trim()
-            if ($out -eq "store") { $script:sawStore = $true; continue }
-            return $out
+            if ($t.Count -gt 1) { $rest = @($t[1..($t.Count - 1)]) }
+            # a launcher without this version, or the Store's stand-in, answers with an exit code and words: the next one
+            $ran = Run-Program $t[0] ($rest + @("-c", $code)) "" 60
+            if ($ran.code -ne 0 -or -not $ran.out.Trim()) { continue }
+            $got = (Last-Line $ran.out) | ConvertFrom-Json
+            if ($got.why -eq "store") { $script:sawStore = $true }
+            if ($got.why -eq "new") { $script:sawNew = $true }
+            if (-not $got.exe) { continue }
+            return [string]$got.exe
         } catch { }
     }
     return ""
@@ -96,23 +157,27 @@ function Get-Python {
         Stop-Here ("The Python found for you (" + $PythonExe + ") could not be run here. Install Python 3.12 from " +
             "python.org for all users, then run this installer again.")
     }
-    if ($Update) { Stop-Here "Python 3.12 or newer was not found, so the update could not run." }
+    if ($Update) { Stop-Here "Python 3.12, 3.13 or 3.14 was not found, so the update could not run." }
     if ($script:sawStore) { Say "Python from the Microsoft Store cannot be used here, so the python.org version is needed." }
-    Say "This needs Python 3.12 or newer, and it was not found on this PC."
+    if ($script:sawNew) { Say "The Python on this PC is too new for these apps. 3.12 can be installed next to it." }
+    Say "This needs Python 3.12, 3.13 or 3.14, and it was not found on this PC."
     $answer = Read-Host "Install it now with Windows' own installer (winget)? Type yes or no"
     if ($answer -notmatch "^(y|yes)$") { Stop-Here "Install Python 3.12 from python.org, then run this installer again." }
-    & winget.exe install -e --id Python.Python.3.12 --scope user --accept-source-agreements --accept-package-agreements
+    try {
+        & winget.exe install -e --id Python.Python.3.12 --scope user --accept-source-agreements --accept-package-agreements | Out-Host
+        if ($LASTEXITCODE -ne 0) { Say ("Windows' installer ended with code " + $LASTEXITCODE + ".") }
+    } catch { Say ("Windows' own installer (winget) is not on this PC: " + $_.Exception.Message) }
     $found = Find-Python
-    if (-not $found) { Stop-Here "Python was installed, but this window cannot see it yet. Close this window and run the installer again." }
+    if (-not $found) { Stop-Here "Python was not installed, or this window cannot see it yet. Install Python 3.12 from python.org, then run this installer again." }
     return $found
 }
 
 # ---------------------------------------------------------------- is this a pack?
 
-if (-not (Test-Path (Join-Path $pack "suite\__main__.py"))) { Stop-Here "This does not look like the unzipped Nova folder (suite\__main__.py is missing)." }
+if (-not (Test-Path -LiteralPath (Join-Path $pack "suite\__main__.py"))) { Stop-Here "This does not look like the unzipped Nova folder (suite\__main__.py is missing)." }
 # A copy of one app's own code (a clone of jarvis-voice) has suite.json at its top and no pack_version.json. Stop before
 # anything is copied: it is not a Nova pack.
-if ((Test-Path (Join-Path $pack "suite.json")) -and -not (Test-Path (Join-Path $pack "pack_version.json"))) {
+if ((Test-Path -LiteralPath (Join-Path $pack "suite.json")) -and -not (Test-Path -LiteralPath (Join-Path $pack "pack_version.json"))) {
     Stop-Here ("This folder is one app's own code, not a Nova pack, so there is nothing to install. The installer needs " +
         "a pack folder (SuitePack, or the unzipped SuitePack-windows.zip) with a suite folder and one folder per app. " +
         "suite\README.md, `"Make a pack from this repository`", shows how to make one. To run this " +
@@ -177,7 +242,8 @@ if (-not $Target) {
 $script:py = ""
 
 function Suite {
-    # Runs one "python -m suite" command against the install folder. Output goes to the screen.
+    # Runs one "python -m suite" command against the install folder, in this console: it may ask questions.
+    $ErrorActionPreference = "Continue"
     $acct = $script:acct
     & $script:py -u -E -s -m suite --root $Target @acct @args | Out-Host
     return $LASTEXITCODE
@@ -222,19 +288,25 @@ function Copy-Pack {
     $skipFiles = @("config.toml", "config.json")
     # /R:2 /W:1: a file a running part holds is tried twice, a second apart, never for hours (robocopy's own default
     # is a million tries, 30 seconds apart, and the output is hidden).
-    & robocopy.exe $pack $Target /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NP /XD @skipDirs /XF @skipFiles | Out-Null
-    if ($LASTEXITCODE -ge 8) {
-        Stop-Here ("Copying Nova files did not work (robocopy code $LASTEXITCODE). A running part may be holding " +
-            "one of its files: stop the parts in the Nova window, or sign out and in again, then run this again.")
+    $ran = Run-Program "robocopy.exe" (@($pack, $Target, "/E", "/R:2", "/W:1", "/NFL", "/NDL", "/NJH", "/NJS", "/NP", "/XD") + $skipDirs + @("/XF") + $skipFiles)
+    if ($ran.code -lt 0 -or $ran.code -ge 8) {
+        $said = @($ran.out.Split("`n") | Where-Object { $_ -match "0x[0-9A-Fa-f]{8}" } | Select-Object -First 1) -join ""
+        if (-not $said) { $said = Last-Line ($ran.out + "`n" + $ran.err) }
+        if ($script:logging) { Write-Log ("robocopy ended with code " + $ran.code + ": " + $ran.out.Trim() + " " + $ran.err.Trim()) }
+        $free = Free-MB $Target
+        if ($said -match "0x00000070" -or ($free -ge 0 -and $free -lt 100)) { Stop-Here "The disk is full. Free some space (Jarvis needs about 3 GB), then try again." }
+        if ($ran.code -lt 0) { Stop-Here ("Windows did not start its own copy program (robocopy): " + $ran.err) }
+        Stop-Here ("Copying the files did not work (robocopy code " + $ran.code + "). A running app or an antivirus may be holding " +
+            "one of them: close the app, or sign out and in again, then try again. Windows says: " + $said.Trim())
     }
     # a settings file that is not there yet comes from the pack once
     foreach ($f in $skipFiles) {
-        Get-ChildItem -Path $pack -Recurse -Filter $f -File -ErrorAction SilentlyContinue | ForEach-Object {
+        Get-ChildItem -LiteralPath $pack -Recurse -Filter $f -File -ErrorAction SilentlyContinue | ForEach-Object {
             $rel = $_.FullName.Substring($pack.Length).TrimStart("\")
             $dest = Join-Path $Target $rel
-            if (-not (Test-Path $dest)) {
+            if (-not (Test-Path -LiteralPath $dest)) {
                 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dest) | Out-Null
-                Copy-Item $_.FullName $dest
+                Copy-Item -LiteralPath $_.FullName -Destination $dest
             }
         }
     }
@@ -278,15 +350,13 @@ function Ask-Parts($parts) {
 function Ask-Keys($chosen) {
     # Each key the chosen parts want: typed into a hidden prompt and sent to Nova on standard input.
     # The key is never shown, never written to a file by this script and never put on a command line.
-    $rows = Suite-Json keys --json
-    $parts = Suite-Json parts --json
-    $wanted = @{}
-    foreach ($p in $parts.parts) { if ($chosen -contains $p.id) { foreach ($k in $p.keys) { $wanted[$k.env] = $true } } }
+    # One question per key, the needed ones first: a key several parts share is asked once and saved for each of them.
+    $ids = @($chosen) -join ","
+    $rows = Suite-Json keys --json --parts $ids
     foreach ($r in $rows) {
-        if (-not $wanted.ContainsKey($r.env)) { continue }
-        if ($r.saved) { Say ("{0} is already saved." -f $r.env); continue }
+        if ($r.saved) { Say ("{0} is already saved." -f $r.name); continue }
         Say ""
-        Say ("{0} ({1})" -f $r.env, $r.need)
+        Say ("{0} ({1})" -f $r.name, $r.need)
         Say ("  " + $r.why)
         $prompt = "Paste it and press Enter"
         if ($r.need -ne "required") { $prompt += ", or press Enter to skip" }
@@ -299,7 +369,7 @@ function Ask-Keys($chosen) {
             continue
         }
         $acct = $script:acct
-        $plain | & $script:py -u -E -s -m suite --root $Target @acct set-key $r.env | Out-Host
+        $plain | & $script:py -u -E -s -m suite --root $Target @acct set-key $r.env --parts $ids | Out-Host
         $plain = $null
     }
 }
@@ -312,7 +382,7 @@ function Make-Shortcuts {
     $code = Suite shortcuts --desktop $desk --programs $progs
     if (-not $Trial) { Suite register-uninstall | Out-Null }
     if ($code -eq 0) { return }
-    $shell = New-Object -ComObject WScript.Shell
+    . (Join-Path $PSScriptRoot "ShellLink.ps1")
     $app = Join-Path $Target "suite\SuiteApp.ps1"
     $name = "Nova.lnk"
     if ($Trial) { $name = "Nova Trial.lnk" }
@@ -323,7 +393,7 @@ function Make-Shortcuts {
     foreach ($lnk in $targets) {
         # recorded first, so "python -m suite remove" deletes exactly the shortcuts this installer made
         Suite note-shortcut $lnk | Out-Null
-        $s = $shell.CreateShortcut($lnk)
+        $s = Get-SuiteLink $lnk
         $s.TargetPath = "powershell.exe"
         $s.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$app`" -Root `"$Target`" -Python `"$script:py`""
         $s.WorkingDirectory = $Target
@@ -346,26 +416,34 @@ if ($Window) {
     Add-Type -AssemblyName PresentationFramework | Out-Null
     if ($Trial) { Stop-Here "A trial is installed with Install-Nova-Trial.cmd." }
     $script:py = Find-Python
+    if ($script:logging) { Write-Log ("Python: " + $script:py + ". Store Python seen: " + $script:sawStore + ". Too new seen: " + $script:sawNew + ".") }
     if (-not $script:py) {
-        $q = "Nova needs Python 3.12 or newer, and it was not found on this PC."
+        $q = "Nova needs Python 3.12, 3.13 or 3.14, and it was not found on this PC."
+        if ($script:sawNew) { $q += " The Python that is here is too new for these apps. 3.12 goes next to it and changes nothing else." }
         if ($script:sawStore) { $q += " Python from the Microsoft Store cannot be used here." }
         $q += " Install it now with Windows' own installer (winget)? It takes a minute or two and needs no administrator."
         $yes = [System.Windows.MessageBox]::Show($q, "Nova", "YesNo", "Question")
         if ($yes -ne "Yes") {
-            [System.Windows.MessageBox]::Show("Install Python 3.12 from python.org, then double-click Install-Nova.cmd again.", "Nova") | Out-Null
+            Tell-Person "Nothing was installed. Install Python 3.12 from python.org, then double-click Install-Nova.cmd again."
             exit 1
         }
+        $said = ""
         try {
             $w = Start-Process -FilePath "winget.exe" -Wait -PassThru -ArgumentList @("install", "-e", "--id",
                 "Python.Python.3.12", "--scope", "user", "--accept-source-agreements", "--accept-package-agreements")
-        } catch { $w = $null }
+            if ($w.ExitCode -ne 0) { $said = " Windows' installer ended with code " + $w.ExitCode + "." }
+        } catch { $said = " Windows' own installer (winget) could not be started: " + $_.Exception.GetBaseException().Message }
+        Write-Log ("Python was asked for with winget." + $said)
         $script:py = Find-Python
         if (-not $script:py) {
-            [System.Windows.MessageBox]::Show("Python could not be installed or found. Install Python 3.12 from python.org, then double-click Install-Nova.cmd again.", "Nova") | Out-Null
-            exit 1
+            Stop-Here ("Python could not be installed or found." + $said + " Install Python 3.12 from python.org, then double-click Install-Nova.cmd again.")
         }
     }
-    & (Join-Path $PSScriptRoot "SuiteApp.ps1") -Pack $pack -Target $Target -Python $script:py
+    try {
+        & (Join-Path $PSScriptRoot "SuiteApp.ps1") -Pack $pack -Target $Target -Python $script:py
+    } catch {
+        Stop-Here ("The Nova window could not open: " + $_.Exception.Message)
+    }
     exit 0
 }
 
@@ -383,7 +461,7 @@ Say ("Python: " + $script:py)
 if ($Trial -and $Update) { Stop-Here "A trial is never updated. Remove it (python -m suite remove) and make a new one." }
 
 if ($Update) {
-    $state = Get-Content -Raw -Path (Join-Path $Target "data\install.json") -ErrorAction SilentlyContinue
+    $state = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $Target "data\install.json") -ErrorAction SilentlyContinue
     $chosen = @()
     if ($state) {
         $old = ConvertFrom-Json $state
@@ -427,7 +505,7 @@ if (-not $Update) {
 }
 
 Say ""
-Say "Setting up (the first time takes a while: it downloads Python packages and models)..."
+Say "Setting up (the first time takes a while: it downloads the parts the apps run on)..."
 $applyArgs = @()
 if ($Trial) { $applyArgs += "--trial" }
 if ($SkipSetup) { $applyArgs += "--skip-setup" }
@@ -437,7 +515,7 @@ $code = Suite apply @applyArgs
 Make-Shortcuts
 Say ""
 if ($code -eq 0) { Say "Done. Open Nova from your desktop or Start menu." }
-else { Say "Done, but some steps need attention. Open Nova and use Fix in the setup list." }
+else { Say "Done, but some steps need attention. Open Nova and press Fix under Setup checks." }
 if ($Pause) { Read-Host "Press Enter to close this window" | Out-Null }
 exit $code
 } catch {

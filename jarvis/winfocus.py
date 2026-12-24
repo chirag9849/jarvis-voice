@@ -11,6 +11,8 @@ import ctypes
 
 import psutil
 
+from . import timing
+
 user32 = ctypes.windll.user32
 
 
@@ -26,9 +28,11 @@ def bring_to_front(hwnd: int, force: bool = False) -> bool:
     if not hwnd:
         return False
     if user32.IsIconic(hwnd):
+        timing.effect()
         user32.ShowWindow(hwnd, SW_RESTORE)
     if user32.GetForegroundWindow() == hwnd:
         return True
+    timing.effect()
     user32.SwitchToThisWindow(hwnd, True)
     if user32.GetForegroundWindow() != hwnd:
         fg_thread = user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), None)

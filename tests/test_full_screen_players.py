@@ -226,6 +226,19 @@ class YouTubeFullScreenTest(unittest.TestCase):
 
 
 class PlayerFullScreenTest(unittest.TestCase):
+    def setUp(self):
+        p = mock.patch.dict(control._full_key, clear=True)      # what a player took last time
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_the_key_that_worked_is_tried_first_next_time(self):
+        exe = "potplayermini64.exe"
+        self.run_player({exe: [Win(9, "Rick S02E05")]}, Screen(takes_on=2), front=9)
+        screen = Screen(takes_on=1)
+        out, _ = self.run_player({exe: [Win(9, "Rick S02E05")]}, screen, front=9)
+        self.assertTrue(out)
+        self.assertEqual(self.keys(screen), [(("alt",), "enter")])
+
     def run_player(self, windows, screen, front, exes=None, inner=None, name="Rick S02E05",
                    wait_s=10.0, comes_front=True, press_error=None):
         """The real control.full_screen_when_open. windows: exe -> [Win]; exes: hwnd ->

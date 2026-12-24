@@ -256,6 +256,7 @@ class LiveCall:
         self.error: Exception | None = None
         self.ms: float | None = None           # end of speech -> committed text
         self.partial = ""                      # its latest interim text (logs only)
+        self.partials: list[tuple[float, str]] = []   # when each came (jarvis.timing)
         self.terms: list[str] = []
         # His whole name dictionary (jarvis.vocab), sent as Scribe v3 Live's
         # keyterm_library in the first audio message of each socket (design note
@@ -488,6 +489,8 @@ class LiveCall:
                     sock.started.set()
                 elif kind == "partial_transcript":
                     self.partial = str(m.get("text", "")).strip()
+                    if self.partial and len(self.partials) < 200:
+                        self.partials.append((time.monotonic(), self.partial))
                 elif kind == "committed_transcript":
                     self._committed(str(m.get("text", "")).strip())
                 elif kind == "insufficient_audio_activity":

@@ -10,7 +10,7 @@ anything that doesn't know it still shows it as a message). `app._second_try` th
 checks as any command (`brain.sanity_check` via `combine_steps`, `Tools.plan` validation,
 the screen agent's safety tiers and confirmations). At most one retry per request.
 
-Model: Claude Sonnet 5.5 with adaptive thinking at medium effort, not Haiku. A failure is
+Model: Claude Sonnet 5.6 with adaptive thinking at medium effort, not Haiku. A failure is
 rare (a few a day at most), so the price difference is cents ($2 / $10 per million
 tokens against Haiku's $0.10 / $0.50, about $0.02 a retry with the ~5k-token prompt that
 isn't cached for this model), while the retry is exactly where reasoning pays: knowing
@@ -24,11 +24,11 @@ import json
 import logging
 import time
 
-from . import credit, spend
+from . import credit, spend, titlemask
 
 log = logging.getLogger("jarvis")
 
-MODEL = "claude-sonnet-5-5"
+MODEL = "claude-sonnet-5-6"
 EFFORT = "medium"
 TIMEOUT_S = 25.0              # a retry may think for a while; the box says "Thinking..."
 MAX_TOKENS = 3000              # thinking counts in it: room to think and still answer
@@ -41,9 +41,8 @@ What was tried and how it failed:
 {tried}
 What the box said: {said}
 
-Think about why it failed, then choose ONE different approach that could work and call
-the tool for it (a single tool call). It must not be the same tool with the same
-arguments. Ideas, only where they fit:
+Choose ONE different approach that could work and call the tool for it (a single tool
+call). It must not be the same tool with the same arguments. Ideas, only where they fit:
 - A search that used the user's whole sentence as the query: search just the core name
   (the artist, the show, the channel, the song) instead.
 - An artist's best-known songs ("top 10 songs"): spotify_play with kind top_songs, query
@@ -56,13 +55,13 @@ If nothing different is likely to work, call no tool and say in one short senten
 
 def describe(failed) -> str:
     """The "what was tried" lines of a Failed, for the prompt."""
-    lines = [f"- {t}" for t in getattr(failed, "tried", []) or []]
+    lines = [f"- {titlemask.line(str(t))}" for t in getattr(failed, "tried", []) or []]
     return "\n".join(lines) or "- the action ran and reported the failure below"
 
 
 def build_prompt(text: str, tool: str, args: dict, failed) -> str:
     return PROMPT.format(text=text, tool=tool, args=json.dumps(args, ensure_ascii=False),
-                         tried=describe(failed), said=str(failed))
+                         tried=describe(failed), said=titlemask.line(str(failed)))
 
 
 def _same(a: tuple[str, dict], b: tuple[str, dict]) -> bool:
@@ -77,9 +76,12 @@ def ask_claude(brain, prompt: str, model: str = MODEL) -> list[dict]:
     t0 = time.time()
     resp = brain.client.messages.create(tool_choice={"type": "auto"}, **req)
     credit.charge(resp.usage, model=model, purpose="second try")
-    calls = [b for b in resp.content if getattr(b, "type", "") == "tool_use"]
+    stop = getattr(resp, "stop_reason", None)
+    # Only a finished tool turn: a refusal or a cut-off answer can hold half a call.
+    calls = [b for b in resp.content if getattr(b, "type", "") == "tool_use"] \
+        if stop == "tool_use" else []
     log.info("second try (%s) %.0f ms: %s", model, (time.time() - t0) * 1000,
-             [c.name for c in calls] or "no tool")
+             [c.name for c in calls] or f"no tool ({stop})")
     return [{"tool": c.name, "args": dict(c.input or {})} for c in calls]
 
 

@@ -24,6 +24,18 @@ class State:
             data["selected"] = []
         return data
 
+    def damaged(self) -> bool:
+        """install.json is there and cannot be read (a PC that lost power while it was written)."""
+        return self.path.exists() and not isinstance(read_json(self.path), dict)
+
+    def rehearsal(self) -> bool:
+        """A trial that may run the window's own install, to check that install on a PC of the author's.
+        Nothing in Nova writes this mark. Three things must agree, so no install becomes one by accident: a readable
+        record, "trial" and "rehearsal" both true, and a SuiteTrial folder."""
+        data = self.read()
+        return (data.get("trial") is True and data.get("rehearsal") is True
+                and self.path.parent.parent.name.startswith("SuiteTrial"))
+
     def save(self, data: dict) -> None:
         write_json(self.path, data)
 

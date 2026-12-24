@@ -372,7 +372,7 @@ class WindowOpTest(Base):
         self.assertIn(("move", 400, 3), self.ls.did)
         self.assertIn("Which screen", livestate.window_op("move", "w4", None, snap=s.id))
 
-    def test_close_confirms_and_refuses_explorer_and_games(self):
+    def test_close_confirms_and_refuses_games(self):
         s = self.snap()
         got = livestate.window_op("close", "w2", snap=s.id)
         self.assertIsInstance(got, tools.Confirm)
@@ -380,7 +380,8 @@ class WindowOpTest(Base):
         self.assertEqual(self.wc.closed, [])
         self.assertEqual(got.resume(), "Closed Spotify.")
         self.assertEqual(self.wc.closed, [300])
-        self.assertEqual(livestate.window_op("close", "w5", snap=s.id), wincontrol.NO_EXPLORER)
+        folder = livestate.window_op("close", "w5", snap=s.id)     # 2026-12-22
+        self.assertIsInstance(folder, tools.Confirm)
         self.assertIn("all its tabs", livestate.window_op("close", "w1", snap=s.id).question)
         self.wc.game = "Cities: Skylines II"
         self.wc.add_app(1200, 30, "cities2.exe", "Cities: Skylines II")

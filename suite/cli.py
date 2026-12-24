@@ -8,15 +8,17 @@ from __future__ import annotations
 import argparse
 import contextlib
 import getpass
+import io
 import json
 import sys
+import traceback
 from pathlib import Path
 
 from . import addagent, friend, guard, keys, keytest, manage, site, status, updates, usage
 from .context import make_ctx
 from .contract import ContractError, no_parts_hint
-from .layout import Layout, ModeError, read_json
-from .plan import PlanError, apply_plan, build_plan
+from .layout import Layout, ModeError, install_lock, install_working
+from .plan import PlanError, apply_plan, build_plan, why_it_failed
 from .state import State
 from .world import RealWorld, check_account
 
@@ -59,6 +61,8 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("part")
     s = add("stop")
     s.add_argument("part")
+    s = add("start-apps", flags=("--json",), kw={"help": "start these installed apps and say for each one whether it runs"})
+    s.add_argument("--parts", default="", help="part ids, comma separated")
     add("activate", flags=("--json",), kw={"help": "with --json: the PIN is one line on standard input, the answer "
                                                     "is JSON (the window)"})
     add("check", flags=("--quiet",))
@@ -87,7 +91,9 @@ def _parser() -> argparse.ArgumentParser:
     s = add("install", flags=("--progress-json", "--skip-setup"),
             kw={"help": "install these apps (adding to the ones installed), one JSON line per step"})
     s.add_argument("--parts", default="")
-    s.add_argument("--options", default="", help="the add-ons ticked, as part.option ids, comma separated "
+    # nargs "?": Windows PowerShell 5.1 leaves an empty argument out, and "--options" with nothing after it ended the
+    # whole install before its first line (a friend's PC, 22 Dec 2026)
+    s.add_argument("--options", nargs="?", const="", default="", help="the add-ons ticked, as part.option ids, comma separated "
                    "(none = none: an update never adds or removes one)")
     s.add_argument("--desktop", default="", help="also make the shortcuts: the Desktop folder")
     s.add_argument("--programs", default="", help="also make the shortcuts: the Start menu Programs folder")
@@ -108,9 +114,11 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--desktop", required=True)
     s.add_argument("--programs", required=True)
     add("register-uninstall", flags=("--json",))
-    add("keys", flags=("--json",))
+    s = add("keys", flags=("--json",))
+    s.add_argument("--parts", default="", help="only the keys these parts want (ids with commas between them)")
     s = add("set-key")
     s.add_argument("env")
+    s.add_argument("--parts", default="", help="also save it for these parts when they share this key")
     s = add("note-shortcut", kw={"help": "record a shortcut the installer made, so remove deletes it"})
     s.add_argument("path")
     return p
@@ -122,9 +130,21 @@ class _Io:
     def __init__(self, stdin):
         self.stdin = stdin
 
+    def line(self) -> str:
+        """The next line, without the mark (a UTF-8 byte order mark) that Windows' own programs put in front of the first
+        one on a PC set to "UTF-8 worldwide": a key or a PIN with it was never right, and JSON could not be read."""
+        line = self.stdin.readline()
+        try:
+            raw = line.encode(getattr(self.stdin, "encoding", None) or "utf-8")
+            if raw.startswith(b"\xef\xbb\xbf"):          # read in the PC's own code page: three odd letters
+                line = raw[3:].decode(getattr(self.stdin, "encoding", None) or "utf-8")
+        except (UnicodeError, LookupError):
+            pass
+        return line.lstrip("\ufeff")
+
     def ask(self, prompt: str):
         print(prompt, flush=True)
-        line = self.stdin.readline()
+        line = self.line()
         return line.rstrip("\r\n") if line else None
 
     def secret(self, prompt: str):
@@ -146,36 +166,114 @@ def _never_crash_on_print() -> None:
             pass
 
 
+class _BadCommand(Exception):
+    """The command line could not be read (argparse's own last line says what)."""
+
+
+def _answer_path(argv) -> str:
+    """The --answer-file on this command line, found before the command line is read: a command line that cannot be read
+    must say so in that file too."""
+    for i, arg in enumerate(argv):
+        if arg == "--answer-file" and i + 1 < len(argv):
+            return argv[i + 1]
+        if arg.startswith("--answer-file="):
+            return arg.split("=", 1)[1]
+    return ""
+
+
+def _parse(argv, answering):
+    if not answering:
+        return _parser().parse_args(argv)
+    said = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(said):
+            return _parser().parse_args(argv)
+    except SystemExit:
+        text = said.getvalue().strip()
+        print(text, file=sys.stderr)
+        raise _BadCommand(text.splitlines()[-1] if text else "") from None
+
+
 def main(argv=None, world=None, stdin=None, root=None, suite_dir=None) -> int:
     _never_crash_on_print()
-    args = _parser().parse_args(argv)
+    argv = list(sys.argv[1:] if argv is None else argv)
+    path = _answer_path(argv)
+    if path:
+        return _to_file(path, lambda: _main(argv, world, stdin, root, suite_dir, True), "install" in argv)
+    return _main(argv, world, stdin, root, suite_dir, False)
+
+
+def _main(argv, world, stdin, root, suite_dir, answering) -> int:
+    args = _parse(argv, answering)
     if world is None:
         try:
             world = RealWorld(*check_account(args.user, args.sid))
         except ValueError as err:
             print(str(err))
             return 2
-    io = _Io(stdin or sys.stdin)
+    typed = _Io(stdin or sys.stdin)
     base = args.root or root or str(Path(__file__).resolve().parent.parent)
-    if args.answer_file:
-        return _to_file(args.answer_file, lambda: _main_ctx(args, base, world, io, suite_dir))
-    return _main_ctx(args, base, world, io, suite_dir)
+    return _main_ctx(args, base, world, typed, suite_dir)
 
 
-def _to_file(path: str, run) -> int:
-    """Run with everything printed going to this file, line by line, so the window can read it while it runs."""
+class _Lines:
+    """The answer file, remembering the last whole line written to it."""
+
+    def __init__(self, out):
+        self.out, self.rest, self.last = out, "", ""
+
+    def write(self, text):
+        *lines, self.rest = (self.rest + text).split("\n")
+        for line in lines:
+            if line.strip():
+                self.last = line.strip()
+        return self.out.write(text)
+
+    def flush(self):
+        self.out.flush()
+
+
+def _is_done(line: str) -> bool:
     try:
-        out = open(path, "w", encoding="utf-8", errors="backslashreplace", buffering=1, newline="\n")
+        got = json.loads(line)
+    except ValueError:
+        return False
+    return isinstance(got, dict) and got.get("event") == "done"
+
+
+def _done(words: str, code: str) -> str:
+    return status.as_json({"event": "done", "ok": False, "results": {}, "code": code, "words": words})
+
+
+def _why(told: str) -> str:
+    why = why_it_failed(told)
+    return f". {why}" if why else ""
+
+
+def _to_file(path: str, run, installing=False) -> int:
+    """Run with everything printed going to this file, line by line, so the window can read it while it runs. Added to
+    what is there: RunStep.ps1 writes its first line before Python starts. An install always ends with a "done" line."""
+    try:
+        out = open(path, "a", encoding="utf-8", errors="backslashreplace", buffering=1, newline="\n")
     except OSError as err:
         print(f"The answer file could not be written: {err}")
         return 2
-    with out, contextlib.redirect_stdout(out):
+    lines = _Lines(out)
+    with out, contextlib.redirect_stdout(lines):
         try:
-            return run()
-        except Exception as err:            # the window must always get an end line, never a silent file
-            print(status.as_json({"event": "done", "ok": False, "results": {},
-                                  "words": f"Nova stopped: {type(err).__name__}: {err}"}))
+            code = run()
+        except _BadCommand as err:
+            print(_done(f"Nova could not read its own command: {err}", manage.BAD_COMMAND))
             return 2
+        except (Exception, SystemExit, KeyboardInterrupt) as err:   # always an end line, never a silent file
+            traceback.print_exc()           # to standard error: RunStep.ps1 puts its last lines in the log
+            told = f"{type(err).__name__}: {err}"
+            with contextlib.suppress(OSError):          # a full disk: RunStep.ps1 then writes the end line
+                print(_done(f"Nova stopped: {told}" + _why(told), manage.CRASHED))
+            return 2
+        if installing and not _is_done(lines.last):     # plain words (a damaged copy, a part that is not there)
+            print(_done(lines.last or "Nova stopped without saying why.", manage.DAMAGED if code == 2 else manage.REFUSED))
+        return code
 
 
 def _main_ctx(args, base, world, io, suite_dir) -> int:
@@ -223,12 +321,15 @@ TRIAL_REFUSAL = ("This is a trial install: Activate, Update, My agent website an
 def _run(args, ctx, world, io) -> int:
     cmd = args.cmd
     say = print
-    if ctx.trial and cmd in TRIAL_REFUSES and not (cmd == "update" and args.status):
+    if ctx.trial and cmd in TRIAL_REFUSES and not (cmd == "update" and args.status) \
+            and not (cmd == "install" and ctx.rehearsal):
+        words = manage.DAMAGED_RECORD.format(path=ctx.state.path) if ctx.state.damaged() else TRIAL_REFUSAL
         if cmd == "install" or getattr(args, "json", False):
-            print(status.as_json({"event": "done", "ok": False, "results": {}, "words": TRIAL_REFUSAL}
-                                 if cmd == "install" else {"ok": False, "words": TRIAL_REFUSAL}))
+            print(status.as_json({"event": "done", "ok": False, "results": {}, "words": words,
+                                  "code": manage.REFUSED}
+                                 if cmd == "install" else {"ok": False, "words": words}))
         else:
-            say(TRIAL_REFUSAL)
+            say(words)
         return 1
     if cmd in WINDOW_COMMANDS and not (cmd == "remove" and not args.part):
         return _window_command(args, ctx, world, io)
@@ -296,7 +397,13 @@ def _run(args, ctx, world, io) -> int:
             ctx.state.set_flag("trial", True)      # sticky: written first, so a cut-short trial stays a trial
         if ctx.mode == "friend":
             ctx.state.set_flag("mode", "friend")    # make_ctx refuses this folder if its PIN files go missing later
-        results = apply_plan(world, plan, ctx.layout, ctx.parts, say, force=args.force)
+        if not trial:
+            manage.fill_shared_keys(ctx, [p for p in ctx.parts if p.id in plan.selected])
+        with install_lock(ctx.layout.data) as free:
+            if not free:
+                say(manage.WORKING)
+                return 1
+            results = apply_plan(world, plan, ctx.layout, ctx.parts, say, force=args.force)
         ctx.state.record_install(plat, plan.selected, world.python_exe(), world.now())
         status.drop_left_out(ctx, plan.selected, say)
         bad = {k: v for k, v in results.items() if v != "ok"}
@@ -407,7 +514,8 @@ def _run(args, ctx, world, io) -> int:
         return status.remove(ctx, say)
 
     if cmd == "keys":
-        rows = keys.key_rows(ctx.parts, world)
+        chosen = [p for p in ctx.parts if p.id in args.parts.split(",")] if args.parts else ctx.parts
+        rows = keys.key_rows(chosen, world, ctx.parts)
         if args.json:
             print(status.as_json(rows))
         else:
@@ -416,9 +524,10 @@ def _run(args, ctx, world, io) -> int:
         return 0
 
     if cmd == "set-key":
-        value = io.stdin.readline().rstrip("\r\n")
+        value = io.line().rstrip("\r\n")
         try:
-            keys.save_key(world, ctx.parts, args.env, value, trial=ctx.trial)
+            wanted = [p for p in ctx.parts if p.id in args.parts.split(",")] if args.parts else ctx.selected()
+            keys.save_key(world, ctx.parts, args.env, value, trial=ctx.trial, share_with=wanted)
         except keys.KeyProblem as err:
             say(str(err))
             return 1
@@ -434,7 +543,7 @@ def _run(args, ctx, world, io) -> int:
     return 1
 
 
-WINDOW_COMMANDS = ("needs", "test-key", "save-keys", "install", "dashboard", "todo", "open", "icons", "shortcuts",
+WINDOW_COMMANDS = ("needs", "test-key", "save-keys", "install", "start-apps", "dashboard", "todo", "open", "icons", "shortcuts",
                    "register-uninstall", "remove", "remove-all", "option")
 
 
@@ -462,7 +571,7 @@ def _activate_json(ctx, io) -> int:
         out.update(status=state, words=ctx.access.message_for(state), retry=True)
         print(status.as_json(out))
         return 1
-    line = io.stdin.readline().strip()
+    line = io.line().strip()
     if not line:
         out.update(status=state, words="Type your PIN first.", retry=True)
         print(status.as_json(out))
@@ -487,7 +596,8 @@ def _window_command(args, ctx, world, io) -> int:
     js = status.as_json
     if cmd == "needs":
         access = friend.Access(Layout(args.into), world, ctx.access.policy) if args.into else None
-        print(js(manage.needs(ctx, _ids(args.parts, ctx), access=access)))
+        state = State(Layout(args.into)) if args.into else ctx.state
+        print(js(manage.needs(ctx, _ids(args.parts, ctx), access=access, rehearsal=state.rehearsal())))
         return 0
     if cmd == "test-key":
         row = next((k for p in ctx.parts for k in p.keys if k["env"] == args.env), None)
@@ -496,16 +606,18 @@ def _window_command(args, ctx, world, io) -> int:
             return 1
         kind = next((k.get("test", "") for p in ctx.parts for k in p.keys if k["env"] == args.env and k.get("test")),
                     "")
-        got = keytest.check_key(world, kind, io.stdin.readline().rstrip("\r\n"))
+        got = keytest.check_key(world, kind, io.line().rstrip("\r\n"))
         print(js({"env": args.env, **got}))
         return 0 if got["usable"] else 1
     if cmd == "save-keys":
-        line = io.stdin.readline()
+        line = io.line()
         try:
             payload = json.loads(line) if line.strip() else None
         except ValueError:
             payload = None
         got = manage.save_entries(ctx, payload)
+        # words that belong to no box: never under an empty name, which Windows PowerShell 5.1 cannot read from JSON
+        got["words"] = got["problems"].pop("", "")
         print(js(got))
         return 0 if got["ok"] else 1
     if cmd == "install":
@@ -514,6 +626,10 @@ def _window_command(args, ctx, world, io) -> int:
         return manage.install(ctx, _ids(args.parts, ctx), emit, skip_setup=args.skip_setup, desktop=args.desktop,
                               programs=args.programs,
                               options=[o.strip() for o in args.options.split(",") if o.strip()])
+    if cmd == "start-apps":
+        got = manage.start_apps(ctx, [i.strip() for i in args.parts.split(",") if i.strip()])
+        print(js(got) if args.json else got["words"])
+        return 0 if got["ok"] else 1
     if cmd == "dashboard":
         data = manage.dashboard(ctx, quick=args.quick)
         if args.json:
@@ -523,7 +639,8 @@ def _window_command(args, ctx, world, io) -> int:
                 print(f"{c['title']}: {c['status']}. {c['why']}")
             for c in data["cards"]:
                 for o in c.get("options", []):
-                    print(f"  {c['title']}: {o['label']}: " + ("added" if o["installed"] else "not added"))
+                    on, off = ("on", "off") if o["switch"] else ("added", "not added")
+                    print(f"  {c['title']}: {o['label']}: " + (on if o["installed"] else off))
             for t in data["todo"]:
                 print(f"To do ({t['part_title']}): {t['label']}" + (" (done)" if t["done"] else ""))
         return 0
@@ -561,6 +678,10 @@ def _window_command(args, ctx, world, io) -> int:
         got = manage.register_uninstall(ctx)
         print(js(got) if args.json else (got["why"] or "Nova is in Windows Settings, Apps."))
         return 0 if got["ok"] else 1
+    if cmd in ("remove", "remove-all") and not args.plan and install_working(ctx.layout.data):
+        got = {"ok": False, "words": manage.WORKING}
+        print(js(got) if args.json else got["words"])
+        return 1
     if cmd in ("remove", "remove-all"):
         try:
             if args.plan:
@@ -597,14 +718,17 @@ def _preflight(args, ctx, say) -> int:
     ahead; 1 = one plain line saying why not, and nothing was changed."""
     state = State(Layout(args.into)) if args.into else ctx.state
     recorded = state.read()
-    unreadable = state.path.exists() and not isinstance(read_json(state.path), dict)
+    unreadable = state.damaged()
     if args.trial:
         if unreadable or (recorded.get("selected") and recorded.get("trial") is not True):
             say("This folder already has a normal install, so it cannot become a trial. Use a new, empty folder "
                 "for a trial.")
             return 1
         return 0
-    if unreadable or recorded.get("trial") is True:
+    if unreadable:
+        say(manage.DAMAGED_RECORD.format(path=state.path))
+        return 1
+    if recorded.get("trial") is True and not state.rehearsal():
         say("This folder holds a trial install. Run Install-Nova-Trial.cmd again, or use a new, empty folder for a "
             "normal install.")
         return 1
@@ -613,11 +737,35 @@ def _preflight(args, ctx, say) -> int:
         ids = plan.selected
     except PlanError:
         ids = _pick(ctx, args.select)
-    why = guard.other_install(ctx, ids, state=state)
+    why = manage.not_now(ctx, args.into or None) or guard.other_install(ctx, ids, state=state)
     if why:
         say(why)
         return 1
     return 0
+
+
+def _install_over(ctx, say, installer=updates.run_installer):
+    """The update's install step: the apps that run are closed first and started again afterwards. Without this an app
+    kept running its old code until the next sign-in, with its files and packages replaced under it."""
+    def run(world, pack, target):
+        running = [p for p in ctx.selected() if status.is_running(ctx, p)]
+        stopped = []
+        for part in running:
+            ok, words = status.stop_part(ctx, part)
+            say(words)
+            if ok:
+                stopped.append(part.id)
+        try:
+            return installer(world, pack, target)
+        finally:
+            fresh = ctx
+            with contextlib.suppress(ModeError, ContractError, OSError):
+                fresh = make_ctx(ctx.layout.root, world, ctx.layout.suite_dir)     # the new version's own start command
+            for pid in stopped:
+                part = fresh.part(pid)
+                if part is not None:
+                    say(status.start_part(fresh, part)[1])
+    return run
 
 
 def _update(args, ctx, world, say) -> int:
@@ -630,7 +778,8 @@ def _update(args, ctx, world, say) -> int:
             data = updates.friend_status(ctx.layout, ctx.access, ask=not args.offline)
             print(status.as_json(data) if args.json else f"Version {data['version']}; newer: {data['newer'] or 'none'}")
             return 0
-        return updates.run_friend_update(ctx.layout, world, ctx.access, again=args.again, say=say)
+        return updates.run_friend_update(ctx.layout, world, ctx.access, again=args.again, say=say,
+                                         installer=_install_over(ctx, say))
     # open mode: each part that names a GitHub repository updates from its newest release
     if args.status:
         rows = updates.open_status(ctx.layout, world, ctx.parts, ctx.state.part, ask=not args.offline)

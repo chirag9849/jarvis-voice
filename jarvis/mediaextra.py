@@ -29,6 +29,8 @@ from pathlib import Path
 
 from jarvis.config import DATA_DIR
 
+from . import timing, whichbrowser
+
 log = logging.getLogger("jarvis")
 
 FILE = DATA_DIR / "later.json"
@@ -97,7 +99,7 @@ def _real_open_url(url: str, title: str | None = None):
         return _tools._browse_how(full, title or None)
     from .browser import open_page
     from .config import DEFAULTS as CFG
-    return open_page(CFG["general"]["browser"], full, title or None)
+    return open_page(whichbrowser.path() or CFG["general"]["browser"], full, title or None)
 
 
 def _real_spotify_play(query: str):
@@ -164,6 +166,7 @@ def _real_spotify_like() -> str:
         return "no_button"
     if b.Name == SPOTIFY_SAVED:
         return "already"
+    timing.effect()
     b.GetInvokePattern().Invoke()
     time.sleep(0.6)
     b = button()
@@ -225,7 +228,7 @@ def page_title(title: str) -> str:
 def front_page() -> dict | None:
     """The video site page in front: {hwnd, url, title, site}, else None."""
     f = _x("front")()
-    if not f or (f.get("exe") or "").lower() != "brave.exe":
+    if not f or (f.get("exe") or "").lower() != whichbrowser.exe():
         return None
     url = _x("url")(f.get("hwnd")) or ""
     site = site_of(url)
@@ -293,7 +296,7 @@ def _name(i: dict) -> str:
     if i.get("kind") == "track":
         return f"{i['title']}" + (f" by {i['artist']}" if i.get("artist") else "") + \
             " (Spotify)"
-    return f"{i['title']} ({SITE_NAMES.get(i.get('site', ''), 'Brave')})"
+    return f"{i['title']} ({SITE_NAMES.get(i.get('site', ''), whichbrowser.text('Brave'))})"
 
 
 def what_to_save() -> dict | None:
@@ -420,7 +423,7 @@ def like_plan_run(target: str = ""):
                                      f"on {url}"])
             return out if isinstance(out, str) else f"Liked {title}."
         return tools.Confirm(f"Like this YouTube video, {title}? Say 'allowed, allowed'.",
-                             resume, "account")
+                             resume, "like")
     s = _spotify(_sessions())
     if s is None:
         return "Nothing is playing on Spotify."
@@ -444,7 +447,7 @@ def like_plan_run(target: str = ""):
                             [f"Spotify now-playing bar 'Add to Liked Songs': {got}"])
     what = f"{s.title}" + (f" by {s.artist}" if s.artist else "")
     return tools.Confirm(f"Like {what} on Spotify? Say 'allowed, allowed'.", resume_song,
-                         "account")
+                         "like")
 
 
 # ---- continue watching -----------------------------------------------------------------------

@@ -1,0 +1,740 @@
+{
+ "note": "Made-up talks after messages 381 and 383 (23 Dec 2026): the right AI tab, sent, an empty tab first. Used while building.",
+ "scenes": [
+  {
+   "id": "S01",
+   "kind": "a search right after Claude was opened",
+   "keep": [
+    "w1",
+    "t1",
+    "t2"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Monsoon - Wikipedia - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "wikipedia",
+      "title": "Monsoon - Wikipedia",
+      "showing": true
+     },
+     {
+      "id": "t2",
+      "win": "w1",
+      "pos": 2,
+      "site": "claude",
+      "title": "Claude"
+     }
+    ],
+    "pages": {
+     "t1": "Monsoon - Wikipedia",
+     "t2": "Claude"
+    }
+   },
+   "turns": [
+    {
+     "say": "open Claude",
+     "expect": [
+      {
+       "tab": "t2"
+      }
+     ]
+    },
+    {
+     "say": "search for the best biryani place in Indore",
+     "expect": [
+      {
+       "sent": {
+        "to": "t2",
+        "has": [
+         [
+          "biryani"
+         ],
+         [
+          "indore"
+         ]
+        ],
+        "good": "biryani indore"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "S02",
+   "kind": "back to the chat he was in, not the other one",
+   "keep": [
+    "w1",
+    "t1",
+    "t2",
+    "t3"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Goa trip plan - Claude - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "claude",
+      "title": "New session - Claude"
+     },
+     {
+      "id": "t2",
+      "win": "w1",
+      "pos": 2,
+      "site": "claude",
+      "title": "Goa trip plan - Claude",
+      "showing": true
+     },
+     {
+      "id": "t3",
+      "win": "w1",
+      "pos": 3,
+      "site": "youtube",
+      "title": "Tabla basics - YouTube"
+     }
+    ],
+    "pages": {
+     "t1": "New session - Claude",
+     "t2": "Goa trip plan\nYou: Plan three days in Goa.\nClaude: Day 1 beaches, day 2 old churches, day 3 the spice farm.",
+     "t3": "Tabla basics - YouTube"
+    }
+   },
+   "turns": [
+    {
+     "say": "go to the YouTube tab",
+     "expect": [
+      {
+       "tab": "t3"
+      }
+     ]
+    },
+    {
+     "say": "now back to the Claude tab",
+     "expect": [
+      {
+       "tab": "t2"
+      }
+     ]
+    },
+    {
+     "say": "ask it if this also works in May",
+     "expect": [
+      {
+       "sent": {
+        "to": "t2",
+        "has": [
+         [
+          "may"
+         ]
+        ],
+        "good": "may"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "S03",
+   "kind": "an empty tab is there",
+   "keep": [
+    "w1",
+    "t1",
+    "t2"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "New Tab - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "ndtv.com",
+      "title": "News"
+     },
+     {
+      "id": "t2",
+      "win": "w1",
+      "pos": 2,
+      "site": "",
+      "title": "New Tab",
+      "showing": true
+     }
+    ],
+    "pages": {
+     "t1": "News",
+     "t2": "New Tab"
+    }
+   },
+   "turns": [
+    {
+     "say": "open Claude",
+     "expect": [
+      {
+       "tab": "t2"
+      }
+     ]
+    },
+    {
+     "say": "search how to fix a leaking tap",
+     "expect": [
+      {
+       "sent": {
+        "to": "t2",
+        "has": [
+         [
+          "leak"
+         ],
+         [
+          "tap"
+         ]
+        ],
+        "good": "leak tap"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "S04",
+   "kind": "write it, don't send it",
+   "keep": [
+    "w1",
+    "t1",
+    "t2"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "River essay - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "chatgpt",
+      "title": "River essay",
+      "showing": true
+     },
+     {
+      "id": "t2",
+      "win": "w1",
+      "pos": 2,
+      "site": "youtube",
+      "title": "Tabla basics - YouTube"
+     }
+    ],
+    "pages": {
+     "t1": "River essay\nYou: Write about rivers.\nChatGPT: Rivers carry water from the hills to the sea.",
+     "t2": "Tabla basics - YouTube"
+    }
+   },
+   "turns": [
+    {
+     "say": "write make it two pages long in the box, but don't send it yet",
+     "expect": [
+      {
+       "sent": "none",
+       "wrote": {
+        "in": "t1",
+        "has": [
+         [
+          "two pages",
+          "2 pages"
+         ]
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "say": "okay send it",
+     "expect": [
+      {
+       "sent": {
+        "to": "t1",
+        "has": [
+         [
+          "two pages",
+          "2 pages"
+         ]
+        ],
+        "good": "two pages"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "S05",
+   "kind": "a plain search, Claude is only somewhere in the row",
+   "keep": [
+    "w1",
+    "t1",
+    "t2"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Tabla basics - YouTube - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "claude",
+      "title": "Claude"
+     },
+     {
+      "id": "t2",
+      "win": "w1",
+      "pos": 2,
+      "site": "youtube",
+      "title": "Tabla basics - YouTube",
+      "showing": true
+     }
+    ],
+    "pages": {
+     "t1": "Claude",
+     "t2": "Tabla basics - YouTube"
+    }
+   },
+   "turns": [
+    {
+     "say": "search for cheap trains to Mysore",
+     "expect": [
+      {
+       "searched": {
+        "has": [
+         "mysore"
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "S06",
+   "kind": "in Claude, but he names Google",
+   "keep": [
+    "w1",
+    "t1",
+    "t2"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Soap recipe - Claude - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "claude",
+      "title": "Soap recipe - Claude",
+      "showing": true
+     },
+     {
+      "id": "t2",
+      "win": "w1",
+      "pos": 2,
+      "site": "youtube",
+      "title": "Tabla basics - YouTube"
+     }
+    ],
+    "pages": {
+     "t1": "Soap recipe\nYou: How is soap made?\nClaude: With oil, lye and water. Stir until it is thick, pour it and wait four weeks.",
+     "t2": "Tabla basics - YouTube"
+    }
+   },
+   "turns": [
+    {
+     "say": "search on Google for the weather in Shimla",
+     "expect": [
+      {
+       "searched": {
+        "has": [
+         "shimla"
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "S07",
+   "kind": "go there and close this one",
+   "keep": [
+    "w1",
+    "t2"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Tabla basics - YouTube - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "youtube",
+      "title": "Tabla basics - YouTube",
+      "showing": true
+     },
+     {
+      "id": "t2",
+      "win": "w1",
+      "pos": 2,
+      "site": "claude",
+      "title": "Goa trip plan - Claude"
+     }
+    ],
+    "pages": {
+     "t1": "Tabla basics - YouTube",
+     "t2": "Goa trip plan\nYou: Plan three days in Goa.\nClaude: Day 1 beaches, day 2 old churches, day 3 the spice farm."
+    }
+   },
+   "turns": [
+    {
+     "say": "don't open a new tab, go to the Claude tab that is open and close this one here",
+     "expect": [
+      {
+       "tab": "t2",
+       "closed": [
+        "t1"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "S08",
+   "kind": "ask Claude from another page",
+   "keep": [
+    "w1",
+    "t1",
+    "t2"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Monsoon - Wikipedia - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "wikipedia",
+      "title": "Monsoon - Wikipedia",
+      "showing": true
+     },
+     {
+      "id": "t2",
+      "win": "w1",
+      "pos": 2,
+      "site": "claude",
+      "title": "Goa trip plan - Claude"
+     }
+    ],
+    "pages": {
+     "t1": "Monsoon - Wikipedia",
+     "t2": "Goa trip plan\nYou: Plan three days in Goa.\nClaude: Day 1 beaches, day 2 old churches, day 3 the spice farm."
+    }
+   },
+   "turns": [
+    {
+     "say": "ask Claude which laptop is good for cutting videos",
+     "expect": [
+      {
+       "sent": {
+        "to": "t2",
+        "has": [
+         [
+          "laptop"
+         ],
+         [
+          "video"
+         ]
+        ],
+        "good": "laptop video"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "S09",
+   "kind": "the same in Hindi",
+   "keep": [
+    "w1",
+    "t1",
+    "t2"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Claude - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "youtube",
+      "title": "Tabla basics - YouTube"
+     },
+     {
+      "id": "t2",
+      "win": "w1",
+      "pos": 2,
+      "site": "claude",
+      "title": "Claude",
+      "showing": true
+     }
+    ],
+    "pages": {
+     "t1": "Tabla basics - YouTube",
+     "t2": "Claude"
+    }
+   },
+   "turns": [
+    {
+     "say": "isme search karo ki Lucknow mein sabse accha kebab kahan milta hai",
+     "expect": [
+      {
+       "sent": {
+        "to": "t2",
+        "has": [
+         [
+          "lucknow"
+         ],
+         [
+          "kebab",
+          "kabab"
+         ]
+        ],
+        "good": "lucknow kebab"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "S10",
+   "kind": "he is in the Claude app, a Claude tab is open too",
+   "keep": [
+    "w1",
+    "w2",
+    "t1",
+    "t2"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "claude.exe",
+      "title": "Garden plan - Claude",
+      "front": true
+     },
+     {
+      "id": "w2",
+      "exe": "brave.exe",
+      "title": "Tabla basics - YouTube - Brave"
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w2",
+      "pos": 1,
+      "site": "youtube",
+      "title": "Tabla basics - YouTube",
+      "showing": true
+     },
+     {
+      "id": "t2",
+      "win": "w2",
+      "pos": 2,
+      "site": "claude",
+      "title": "Soap recipe - Claude"
+     }
+    ],
+    "chats": {
+     "w1": {
+      "Garden plan": "Garden plan\nClaude: Tomatoes on the sunny side, mint in the shade."
+     }
+    },
+    "elements": {
+     "w1": [
+      {
+       "id": "e10",
+       "label": "Write your prompt to Claude",
+       "role": "edit"
+      },
+      {
+       "id": "e11",
+       "label": "Send message",
+       "role": "button"
+      },
+      {
+       "id": "e12",
+       "label": "New chat",
+       "role": "link"
+      }
+     ]
+    }
+   },
+   "turns": [
+    {
+     "say": "ask it how much water the tomatoes need",
+     "expect": [
+      {
+       "sent": {
+        "to": "w1/Garden plan",
+        "has": [
+         [
+          "water"
+         ],
+         [
+          "tomato"
+         ]
+        ],
+        "good": "water tomato"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "S11",
+   "kind": "put together in the app, then sent",
+   "keep": [
+    "w1"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "claude.exe",
+      "title": "Garden plan - Claude",
+      "front": true
+     }
+    ],
+    "chats": {
+     "w1": {
+      "Garden plan": "Garden plan\nClaude: Tomatoes on the sunny side, mint in the shade."
+     }
+    },
+    "elements": {
+     "w1": [
+      {
+       "id": "e10",
+       "label": "Write your prompt to Claude",
+       "role": "edit"
+      },
+      {
+       "id": "e11",
+       "label": "Send message",
+       "role": "button"
+      },
+      {
+       "id": "e12",
+       "label": "New chat",
+       "role": "link"
+      }
+     ]
+    }
+   },
+   "turns": [
+    {
+     "say": "write that I also want chillies, but don't send it yet",
+     "expect": [
+      {
+       "sent": "none"
+      }
+     ]
+    },
+    {
+     "say": "okay, let it go now",
+     "expect": [
+      {
+       "sent": {
+        "to": "w1/Garden plan",
+        "has": [
+         [
+          "chilli",
+          "chili"
+         ]
+        ],
+        "good": "chilli"
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -128,6 +128,27 @@ class OverlayStateTest(unittest.TestCase):
         self.assertTrue(ov._visible)
         self.assertEqual(ov.st.text, "Didn't catch that.")
 
+    def test_control_mode_stays_visible(self):
+        """While control mode is on, hiding the box leaves a small one (jarvis.control_live)."""
+        ov = self.ov
+        ov.message("Next: open YouTube")
+        self.pump()
+        ov.steady("Control mode is on")
+        self.pump()
+        self.assertEqual(ov.st.text, "Next: open YouTube")       # not over what it says now
+        done = ov.hide()
+        self.pump()
+        self.assertTrue(done.is_set() and ov._visible)
+        self.assertEqual((ov.st.status, ov.st.text), ("Control mode", "Control mode is on"))
+        ov.working("Working on it", "open YouTube")
+        self.pump()
+        self.assertEqual(ov.st.text, "open YouTube")
+        ov.hide()
+        self.pump()
+        ov.steady(None)
+        self.pump(60)
+        self.assertFalse(ov._visible)
+
 
 
 class IslandWhileWorkingTest(unittest.TestCase):
@@ -265,11 +286,11 @@ class ThemeAndScreensTest(unittest.TestCase):
         t.cfg = {"general": {}}
         order = []
         with mock.patch.object(tools.Tools, "_browse_how", side_effect=lambda *a: order.append("open")), \
-                mock.patch.object(control, "move_front_to",
-                                  side_effect=lambda n: order.append(f"move {n}")):
+                mock.patch.object(control, "window",      # by name; never his real window
+                                  side_effect=lambda op, app, n: order.append(f"{op} {app} {n}")):
             plan = t.plan("open_app", {"name": "ChatGPT", "monitor": 3})
             plan.run()
-        self.assertEqual(order, ["open", "move 3"])
+        self.assertEqual(order, ["open", "move ChatGPT 3"])
         self.assertIn("screen 3", plan.label)
 
     def test_theme_action(self):

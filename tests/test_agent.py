@@ -1,6 +1,7 @@
 """The screen agent (jarvis.agent), offline: a fake desktop, a fake Claude with scripted
 computer-use calls, a fake clock. Nothing here touches the owner's real mouse, keyboard,
 windows or Claude credit (rule 26, rule 30: deterministic, no real waits)."""
+import copy
 import ctypes
 import tempfile
 import threading
@@ -317,7 +318,7 @@ class SonnetRetryTest(Base):
         self.assertEqual(client.models(), [H, H, S, S])
         self.assertEqual(len(d.clicks), 2)
         sonnet = client.sent[2]
-        self.assertEqual(sonnet["thinking"], {"type": "adaptive"})
+        self.assertEqual(sonnet["thinking"], {"type": "adaptive", "display": "updates"})
         self.assertEqual(sonnet["output_config"], {"effort": "medium"})
         self.assertEqual(len(sonnet["messages"]), 1)              # a fresh conversation
         intro = sonnet["messages"][0]["content"][0]["text"]
@@ -333,14 +334,64 @@ class SonnetRetryTest(Base):
             cfg={"haiku_thinking": "disabled", "sonnet_thinking": "disabled",
                  "sonnet_effort": "xhigh"})
         self.assertEqual(client.sent[0]["thinking"], {"type": "disabled"})
-        self.assertEqual(client.sent[1]["thinking"], {"type": "between_tools"})
-        self.assertEqual(client.sent[1]["output_config"], {"effort": "high"})
+        # Sonnet 5.6 answers "disabled" and "between_tools" with a 400.
+        self.assertEqual(client.sent[1]["thinking"], {"type": "adaptive", "display": "updates"})
+        self.assertEqual(client.sent[1]["output_config"], {"effort": "low"})
+
+    def test_a_try_only_ever_appends(self):
+        # The API answers 400 when a thinking block comes back after the system prompt,
+        # the tools or an earlier message changed.
+        think = block("thinking", thinking="", signature="sig")
+        turns = [[think, text("Trying"), click(10 * i, 10)] for i in range(1, 4)]
+        sent = []
+        client = FakeClient({H: [[text("CANT: no")]], S: turns + [[text("Hm")],
+                                                                 [text("DONE: ok")]]},
+                            on_create=lambda r: sent.append(copy.deepcopy(r)))
+        res = agent.ScreenTask("x", None, lambda *a: None, None, client=client,
+                               desktop=FakeDesktop(), sleep=lambda s: None).run()
+        self.assertTrue(res.done, res.message)
+        tries = [r for r in sent if r["model"] == S]
+        self.assertEqual(len(tries), 5)
+        for a, b in zip(tries, tries[1:]):
+            for k in ("system", "tools", "thinking", "output_config"):
+                self.assertEqual(a[k], b[k], k)
+            self.assertEqual(b["messages"][:len(a["messages"])], a["messages"])
+        # An empty thinking block goes back as it came.
+        self.assertEqual(tries[1]["messages"][1]["content"][0],
+                         {"type": "thinking", "thinking": "", "signature": "sig"})
+
+    def test_calls_of_an_unfinished_answer_never_run(self):
+        for stop in ("schema_enforcement_failed", "model_context_window_exceeded"):
+            cut = SimpleNamespace(content=[click(10, 10)], stop_reason=stop,
+                                  usage=SimpleNamespace(**USAGE))
+            res, client, d, _ = self.run_task({H: [cut], S: [cut]})
+            self.assertFalse(res.done)
+            self.assertEqual(d.clicks, [])
+            self.assertEqual(client.models(), [H, S])
 
     def test_both_give_up(self):
         res, client, *_ = self.run_task({H: [[text("CANT: no button")]],
                                          S: [[text("CANT: This video has no English track.")]]})
         self.assertEqual(res.as_tuple(),
                          (False, "I couldn't do that: This video has no English track."))
+
+    def test_sonnets_progress_note_is_read_before_the_click(self):
+        # On Sonnet 5.6 a longer note comes back as a thinking block, empty unless asked
+        # for: the click on an unnamed icon it calls Delete went through (2026-12-21).
+        note = ("The list is open now and the old entry is the third one. The bin icon on "
+                "its right is what I want.\nI'll click the Delete button next to it.")
+        _, c, d, _ = self.run_task(
+            {H: [[text("CANT: no idea")]],
+             S: [[block("thinking", thinking="", signature="a"),
+                  block("thinking", thinking=note, signature="b"), click(50, 50)],
+                 [text("CANT: not allowed")]]})
+        self.assertEqual(d.clicks, [])
+        haiku, sonnet = c.sent[0], c.sent[1]
+        self.assertNotIn("extra_headers", haiku)
+        self.assertEqual(sonnet["thinking"], {"type": "adaptive", "display": "updates"})
+        self.assertIn(agent.UPDATES_BETA, sonnet["extra_headers"]["anthropic-beta"])
+        back = c.sent[2]["messages"][1]["content"]         # passed back unchanged
+        self.assertEqual([b.get("thinking") for b in back[:2]], ["", note])
 
     def test_no_sonnet_when_switched_off(self):
         res, client, *_ = self.run_task({H: [[text("CANT: no")]]},
@@ -634,6 +685,128 @@ class CancelTest(Base):
         self.assertEqual((res.message, len(d.clicks)), ("Stopped.", 1))
 
 
+class ConfirmKindTest(unittest.TestCase):
+    """What control mode may do without "allowed, allowed" (design note)."""
+
+    def test_which_steps_need_no_question_there(self):
+        free = [("close", "Close this tab"), ("settings", "Turn on dark mode"),
+                ("account", 'Click "Like" in youtube.com?'),
+                ("account", "Like this video"), ("account", "Subscribe to this channel"),
+                ("account", 'Click "Subscribe" on YouTube?'),
+                ("signin", "Sign in to Netflix"), ("signin", 'Click "Continue as Rohan"?'),
+                ("type", 'Type "Rohan" into "Name" in example.com?')]
+        asks = [("close", "Close all tabs"), ("signin", "Sign out of Netflix"),
+                ("signin", "Switch account"), ("signin", 'Click "Create account"?'),
+                ("account", "Follow him"), ("account", "Unsubscribe from this channel"),
+                ("account", 'Click "Subscribe" in news.example?'),
+                ("account", 'Click "Save" in youtube.com?'),
+                ("consent", 'Click "I agree"?'), ("submit", 'Press Enter in "Name"?'),
+                ("send", 'Send "hi" to Mom?')]
+        for kind, what in free:
+            self.assertIn(agent.confirm_kind(kind, what), agent.CONTROL_OK, what)
+        for kind, what in asks:
+            self.assertNotIn(agent.confirm_kind(kind, what), agent.CONTROL_OK, what)
+
+    def test_a_goal_that_also_does_something_else_asks(self):
+        for goal in ("close this tab and message Rohan hi", "turn on dark mode and buy it",
+                     "like this video and post a comment", "sign in and delete the file",
+                     "type hello in the box and press enter",
+                     "close this window then sign out of Google"):
+            for kind in ("close", "settings", "type"):
+                self.assertNotIn(agent.confirm_kind(kind, "Close it?", goal),
+                                 agent.CONTROL_OK, goal)
+        # A step his words never asked for.
+        self.assertEqual(agent.confirm_kind("account", 'Click "Like" in youtube.com?',
+                                            "play the next video"), "mixed")
+        self.assertIn(agent.confirm_kind("type", "Type it?", 'type "please send the '
+                                         'report" in the notes box',
+                                         text="please send the report"), agent.CONTROL_OK)
+
+
+    def test_only_named_harmless_settings_are_ordinary(self):
+        for goal in ("turn Bluetooth on", "dark mode on", "turn off the wifi",
+                     "set the video quality to 1080p", "turn off airplane mode",
+                     "open settings and turn on dark mode", "set the brightness to 40",
+                     "turn on night light", "change the display resolution to 4k"):
+            self.assertIn(agent.confirm_kind("settings", goal, goal), agent.CONTROL_OK, goal)
+        # A step in Settings, for a goal easy_request has no word for.
+        for step, goal in (("Do not disturb", "turn on do not disturb"),
+                           ("Battery saver", "turn the battery saver on"),
+                           ("Dark", "turn on dark mode")):
+            self.assertIn(agent.confirm_kind("settings", f'Change "{step}" in Settings?', goal),
+                          agent.CONTROL_OK, goal)
+        for goal in ("turn on remote desktop in settings", "turn on file sharing in settings",
+                     "turn off the proxy in settings", "turn off the firewall in settings",
+                     "turn off the lock screen in settings", "pause updates in settings",
+                     "turn off safe browsing in settings", "reset network settings",
+                     "turn off login alerts in settings", "turn off login alerts notifications",
+                     "turn off login alerts", "turn off notifications", "turn on the hotspot",
+                     "turn on dark mode and remote desktop", "reset the wifi settings",
+                     "turn on dark mode and the mouse trails in settings"):
+            kind = agent.easy_request(goal) or "settings"
+            self.assertNotIn(agent.confirm_kind(kind, goal, goal), agent.CONTROL_OK, goal)
+        self.assertNotIn(agent.confirm_kind("settings", 'Change "Remote Desktop" in Settings?',
+                                            "turn on dark mode"), agent.CONTROL_OK)
+        self.assertNotIn(agent.confirm_kind("settings", "Change 'Proxy' on Settings?"),
+                         agent.CONTROL_OK)
+
+    def test_losing_work_is_never_an_ordinary_close(self):
+        for goal in ("quit without saving", "close this window without saving",
+                     "quit and don't save", "quit, do not save", "force quit the app"):
+            self.assertNotIn(agent.confirm_kind("close", goal, goal), agent.CONTROL_OK, goal)
+        for name in ("Don't Save", "Close without saving", "Close anyway", "Leave site",
+                     "Leave page", "Exit anyway", "No", "&No"):
+            self.assertIsNotNone(agent._asks_label(name, "ButtonControl"), name)
+        for name in ("No ads", "Notes", "Cancel", "Next"):
+            self.assertIsNone(agent._asks_label(name, "ButtonControl"), name)
+
+    def test_his_words_name_what_is_done(self):
+        yes = [("settings", "turn Bluetooth on", "Turn on Bluetooth?"),
+               ("settings", "dark mode on", 'Change "Dark" in Settings?'),
+               ("settings", "brightness up", 'Press right on "Brightness" in Settings?'),
+               ("settings", "set it to 1080p", "Set the video quality to 1080p?"),
+               ("like", "like this video", "Like this YouTube video, How to Unlike?"),
+               ("like", "add this to my liked songs", "Like Kesariya on Spotify?"),
+               ("like", "unlike this", 'Click "Like" on YouTube?'),
+               ("signin", "log in to Netflix", 'Sign in or out: click "Continue"?'),
+               ("close", "close Notepad", "Close Notepad?"),
+               ("type", "type hello", 'Type "hello" into the box?')]
+        no = [("settings", "turn the lights off", "Turn off Bluetooth?"),
+              ("settings", "turn the wifi off", "Turn off Bluetooth?"),
+              ("settings", "dark mode on", "Change 'Proxy' on Settings?"),
+              ("like", "play the next video", 'Click "Like" on YouTube?'),
+              ("like", "like this video", 'Click "Dislike" on YouTube?'),
+              ("like", "like this video", "Subscribe to this channel?"),
+              ("signin", "open Netflix", 'Click "Continue as Rohan"?'),
+              ("signin", "turn off login alerts", "Turn off login alerts?"),
+              ("signin", "press enter", "Press Enter on this signin page in Netflix?"),
+              ("signin", "sign in to Netflix", "Press enter on the sign-in page in Brave?"),
+              ("settings", "press enter", "Press Enter on this settings page in Settings?"),
+              ("settings", "press enter on bluetooth",
+               "Press Enter on this settings page in Settings?"),
+              ("close", "close Notepad without saving", "Close Notepad?"),
+              ("close", "close Notepad and don\u2019t save", "Close Notepad?")]
+        for kind, said, question in yes:
+            self.assertTrue(agent.words_fit(kind, said, question), (said, question))
+        for kind, said, question in no:
+            self.assertFalse(agent.words_fit(kind, said, question), (said, question))
+
+
+class TypeWithoutEnterTest(Base):
+    def test_enter_was_not_asked_for(self):
+        """Typing he didn't say "allowed" for (control mode) never submits the box."""
+        for enter in (True, False):
+            d = FakeDesktop()
+            d.focus = {"type": "EditControl", "name": "Playlist name", "hwnd": HWND}
+            _, _, d, _ = self.run_task(
+                {H: [[call("type", text="english")], [key("Return")], [text("DONE: ok")]]},
+                desktop=d, goal="type english in the playlist name", grants=[
+                    {"kind": "type", "text": "english", "label": "Playlist name",
+                     "enter": enter}])
+            self.assertEqual((d.typed, any("enter" in str(k) for k in d.presses)),
+                             (["english"], enter))
+
+
 # ---- limits --------------------------------------------------------------------------------
 
 class LimitsTest(Base):
@@ -709,6 +882,17 @@ class WindowTest(Base):
                                           window="netflix")
         self.assertTrue(res.done)
         self.assertEqual(d.brought, [HWND])
+
+    def test_a_program_is_found_by_its_program_never_by_a_word_in_a_title(self):
+        d = FakeDesktop(exe="brave.exe", title="Download Google Chrome - Brave")
+        d.found["chrome"] = d.found["google chrome"] = HWND
+        d.found["netflix"] = HWND
+        task = agent.ScreenTask("x", progress=lambda *a: None, desktop=d)
+        self.assertIsNone(task._find_app("chrome"))            # a Brave tab, not Chrome
+        self.assertIsNone(task._find_app("google chrome"))
+        self.assertEqual(task._find_app("netflix"), HWND)      # a site: by its title, as before
+        d.exe_name = "chrome.exe"
+        self.assertEqual(task._find_app("chrome"), HWND)
 
     def test_a_missing_window(self):
         res, client, *_ = self.run_task({H: [[text("DONE: ok")]]}, window="vlc")
@@ -884,6 +1068,34 @@ class TierTest(Base):
         self.assertIn("only acts to send a message", self.results(client, 7)[0]["content"])
         self.assertTrue(res.done)
         self.assertEqual(res.message, "Sent.")
+
+    def test_the_chat_is_checked_again_after_he_used_the_pc(self):
+        """Control mode: he may have opened another chat while the task was paused."""
+        from jarvis import progress
+        d = FakeDesktop(title="WhatsApp - Brave", url="web.whatsapp.com/")
+        grant = {"kind": "send", "text": "on my way", "to": "Rohan", "opened": True}
+        holds = iter([False, True])
+        progress.set_hold(lambda: next(holds, False))
+        self.addCleanup(progress.set_hold, None)
+        res, client, d, _ = self.run_task(
+            {H: [[call("type", text="on my way")], [call("type", text="on my way")],
+                 [text("CANT: not his chat")]]}, goal="tell Rohan on my way", desktop=d,
+            grants=[grant], cfg={"sonnet_retry": False})
+        self.assertEqual(d.typed, [])
+
+    def test_the_opened_chat_is_no_proof_once_he_used_the_pc(self):
+        from jarvis import progress, tools
+        for used in (False, True):
+            t = tools.Tools.__new__(tools.Tools)
+            t.memory = SimpleNamespace(contact=lambda to: "1")
+            t.cancel = None
+            t._whatsapp_open = lambda to: SimpleNamespace(run=lambda: None)
+            t._run_screen = mock.Mock()
+            progress.set_hold(lambda: used)
+            self.addCleanup(progress.set_hold, None)
+            t._send_message("tell Rohan on my way", "whatsapp", "on my way", "Rohan",
+                            {"kind": "send", "text": "on my way", "to": "Rohan"})
+            self.assertEqual(t._run_screen.call_args.args[2][0]["opened"], not used)
 
     def test_the_send_button_needs_the_typed_message(self):
         d = FakeDesktop(title="WhatsApp - Brave", url="web.whatsapp.com/")
@@ -1094,6 +1306,11 @@ class RulesTest(unittest.TestCase):
         self.assertTrue(agent.INTENT.search("I'll press 'Delete'"))
         self.assertFalse(agent.INTENT.search("Click the video to remove the overlay"))
         self.assertFalse(agent.INTENT.search("Clicking Like a Rolling Stone"))
+        # The dangerous one counts, wherever it stands in a longer note.
+        self.assertEqual(agent.find_intent("I'll press Save, then click Delete").group("w"),
+                         "Delete")
+        self.assertEqual(agent.find_intent("I'll press Save").group("w"), "Save")
+        self.assertIsNone(agent.find_intent(""))
 
     def test_step_text_is_short(self):
         # Haiku's real words on 2026-11-18 00:49, in a plan-only try.
@@ -1115,7 +1332,8 @@ class RulesTest(unittest.TestCase):
                          ("CANT", "no English track"))
         self.assertEqual(agent.parse_final("STUCK"), ("CANT", ""))
         self.assertEqual(agent.parse_final("it's done now"), (None, ""))
-        self.assertEqual(agent.thinking_for(S, "disabled"), {"type": "between_tools"})
+        for m in (S, "claude-sonnet-5-5", "claude-opus-5-6"):
+            self.assertEqual(agent.thinking_for(m, "disabled"), {"type": "adaptive"})
         self.assertEqual(agent.thinking_for(H, "between_tools"), {"type": "disabled"})
         self.assertEqual(agent.thinking_for(S, "adaptive"), {"type": "adaptive"})
 

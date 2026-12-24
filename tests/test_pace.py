@@ -26,13 +26,23 @@ class TimingTest(unittest.TestCase):
         for tool, args in [("screen_task", {"goal": "x"}), ("audio_output", {"device": "x"}),
                            ("wifi_connect", {"network": "x"}), ("dictate", {}),
                            ("app_control", {"app": "brave", "action": "other",
-                                            "keys": "ctrl+t"}), ("unknown_tool", {})]:
+                                            "keys": "ctrl+w"}), ("unknown_tool", {})]:
             with self.subTest(tool=tool):
                 self.assertEqual(pace.timing(tool, args, base=0.9), (0.9, 0.0))
+        self.assertEqual(pace.timing("app_control", {"app": "brave", "action": "other",
+                                                     "keys": "ctrl+t"}, base=0.9)[0], 0.0)
 
     def test_unsure_wake_keeps_the_full_wait(self):
         self.assertEqual(pace.timing("media", {"action": "pause"}, {"unsure": True}),
                          (0.9, 0.0))
+
+    def test_control_mode_acts_at_once(self):
+        # Design note: "It is supposed to do things extremely fast."
+        for tool in ("open_app", "clock", "confirmed", "video"):
+            self.assertEqual(pace.timing(tool, {}, {"control": []})[0], 0.0, tool)
+        for tool in ("screen_task", "wifi_connect", "audio_output", "dictate", "type_text"):
+            self.assertEqual(pace.timing(tool, {}, {"control": []}), pace.timing(tool, {}), tool)
+        self.assertEqual(pace.timing("clock", {}, {"control": [], "unsure": True}), (0.9, 0.0))
 
     def test_steps_take_the_longest(self):
         steps = [{"tool": "window", "args": {"action": "move"}},

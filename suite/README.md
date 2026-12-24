@@ -10,6 +10,7 @@ You tick the apps you want. The installer sets each one up in its own Python env
 Python packages, so the apps never clash). The window shows what is running and lets you start, stop and update each
 app.
 
+<!-- repository only -->
 You do not need Nova to use Jarvis alone. The README at the top of this repository explains how to run Jarvis
 from its own folder.
 
@@ -39,32 +40,43 @@ Second Brain and the agents come from their own repositories; put each in its ow
 the installer reads the `suite.json` in each). This way of installing has been checked on Linux only (the folder
 check above), not yet run end to end on Windows.
 
+<!-- end -->
 ## What you need
 
 - Windows 11 and an internet connection.
-- Python 3.12 or newer from python.org. The installer looks for it and offers to install Python 3.12 if it finds
+- Python 3.12, 3.13 or 3.14 (64-bit) from python.org. The installer looks for it and offers to install Python 3.12 if it finds
   none. Python from the Microsoft Store is not used: Windows hides the files it makes from other programs.
-- Your own API keys. Most apps think with Claude and need an Anthropic key (console.anthropic.com). Other keys are
-  optional. The installer says which key each app wants and what it is for. You pay for your own keys.
+- Your own Claude API key (console.anthropic.com, paid by use). One key covers every app. Jarvis, Second Brain and
+  Equity Intelligence cannot run without it; the Orchestrator and the Outlook and Tasks Guardian work without it and
+  do more with it. All other keys are optional: you can set them up later.
 - Disk space and time. Jarvis alone downloads about 1 GB of speech and wake word models plus its Python packages,
   and the first install takes a while, most of it downloads. The optional backup brain adds about 3 GB. Each app's own README (in the `jarvis`, `second-brain` and `agents` folders of
   the pack) lists what it needs.
 
 ## Install
 
-1. Right-click `SuitePack-windows.zip` and choose **Extract All**.
+1. Right-click the zip you downloaded and choose **Extract All**.
 2. Open the new folder, then the `SuitePack` folder inside it, then the `suite` folder. Double-click
-   `Install-Nova.cmd`. If Windows says it protected your PC, choose **More info**, then **Run anyway**.
-3. One window opens. If Python is missing, it first offers to install it.
+   `Install-Nova.cmd` (Windows may show it as `Install-Nova`). If Windows warns, choose **Run**, or **More info**,
+   then **Run anyway**.
+3. One window, called Nova, opens. If Python is missing, it first offers to install it.
 4. **Choose your apps.** Each app has its picture, one line about it and a tick. An app that needs another one ticks
    that one too and says so.
-5. **Your keys and details.** One row per key, even when several apps use it. Each row says what it is for, whether it
-   is required, and has a **Get one** link and a **Test** button. Details such as where Brave is are asked here too.
-   A friend copy asks for its PIN on this page. **Install** stays off until every required row is filled and tested.
+5. **Your keys.** What an app cannot run without is on top, under **Needed**. The Claude key is asked once and saved for
+   every app that uses it. Everything else is folded under **Optional**: you can set it up later (open Nova, then
+   **Change keys**). Each row says what it is for and has a **Get one** link and a **Test** button. A friend copy asks
+   for its PIN on this page. **Install** stays off until everything under Needed is filled and tested.
 6. **Installing.** One row per app with its steps in plain words. Windows asks once for permission when an app starts
    at sign-in (the window says so on the page before). If one app fails, the others carry on, and that app has a
    **Retry** button.
-7. Press **Open the dashboard**. Next time, open **Nova** from your desktop or Start menu.
+7. **All set.** Leave **Start ... now** ticked and press **Open the dashboard**: the apps start, and the dashboard shows
+   them running or says why one does not. Then do the **To do** steps. Jarvis and the agents that start at sign-in also
+   start the next time you sign in; Second Brain starts when you press Start. Next time, open **Nova** from your
+   desktop or Start menu.
+
+**Over an earlier or unfinished install:** download the newest zip, extract it to a new folder and run its
+`Install-Nova.cmd`. Do not delete anything first. Saved keys and your data are kept (leave a saved key's box
+empty). A friend copy asks for the PIN only if it is not activated on this PC, or could not check for 3 days.
 
 The apps are installed in `%LOCALAPPDATA%\Suite` (on most PCs, `C:\Users\<you>\AppData\Local\Suite`). Keys are saved
 as user settings on your PC (user environment variables). They are never shown, never written into a file by the
@@ -89,6 +101,12 @@ argument keeps the console).
   started again). Without it Jarvis runs with `[llm] backup = "off"` and never looks for the model. An update never
   adds or removes it. From a console: `py -m suite option jarvis backup_brain add` (or `remove`; `--plan` shows what
   it would do; `--json` for scripts).
+- **Control mode** (under Jarvis, off until you turn it on; optional, can be set up later): say "Hey Jarvis, open control
+  mode" and keep telling Jarvis what to do while it clicks, types and opens things; "exit control mode" ends it. The first
+  time a card says what it does and costs with your Claude key. It is one unticked tick on the choose page, and **Turn on** /
+  **Turn off** on Jarvis's card. Saying the words twice turns it on too, and the card shows it. From a console:
+  `py -m suite option jarvis control_mode add` (or `remove`). The To do step **Your voice for payments** belongs to it:
+  it shows only while control mode is on, and comes after **Set up your voice**.
 - **Add apps** and **Change keys** open the install pages again.
 - **Setup checks.** Anything not finished shows NOT YET with a Fix button.
 - **Update.** Looks for a newer version and shows it next to the button.
@@ -98,6 +116,19 @@ argument keeps the console).
 - **Add an agent.** Makes a new agent from the template and shows it in the window. Shown only when the agents are
   installed.
 
+## If an install stops
+
+The window says what happened, at which step, a code (NOVA-10 to NOVA-36) and what to do next, with three buttons:
+**Try again** (goes on where it stopped), **Copy the details** and **Open the log**. The log is one file,
+`%TEMP%\Nova\install-log.txt`. Keys, PINs, your account name and your PC's name are taken out before a line is
+written. A step that takes long shows its minutes, so a slow download does not look stopped. When Windows asks for
+permission and you see no question, look for a flashing shield on the taskbar.
+
+**Open the dashboard** then shows the apps you chose, how far each one got, and **Go on with the install**.
+Your choices and saved keys are kept, also after the window was closed: open **Nova** from the desktop, or run
+`Install-Nova.cmd` again (the same apps are ticked).
+
+<!-- open pack only -->
 ## For app makers: options in suite.json
 
     "options": [{"id": "backup_brain", "label": "Backup brain", "about": "one plain line", "size_mb": 3000,
@@ -110,12 +141,15 @@ argument keeps the console).
 `nvidia-smi`). The choice is saved in `data/install.json` (`parts.<id>.options`). The window knows nothing about
 Jarvis: it draws whatever the options say.
 
+<!-- end -->
 ## Updates
 
+<!-- open pack only -->
 - **Public download:** download the newest `SuitePack-windows.zip`, extract it and run `Install-Nova.cmd` again.
   Tick the same apps: an app you untick is stopped and no longer starts at sign-in (its files stay). Your keys,
   settings and data are kept, and keys that are already saved are not asked again. An app whose `suite.json` names
   its public GitHub repository can also update from that repository's newest release with **Update** in the window.
+<!-- end -->
 - **From a friend:** press **Update** in the window. The newest pack comes from the invite service and is checked
   against a signature before anything is installed. No new PIN is needed.
 
@@ -129,6 +163,7 @@ Jarvis: it draws whatever the options say.
 - Removing a sign-in task needs Windows' permission once. Nothing else does.
 - From a console: `py -m suite remove <app>` or `py -m suite remove-all` in the install folder.
 
+<!-- open pack only -->
 ## Try it without changing anything
 
 A trial install sets everything up in its own folder and starts nothing. Use it on a PC that already runs some of
@@ -140,16 +175,21 @@ the unzipped pack and run:
 - That launcher can only make a trial: it adds `-Trial -NoKeys -SkipSetup` itself and refuses an elevated window.
 - Files go to `%LOCALAPPDATA%\SuiteTrial` (or the folder after `-Target`), never to the `Suite` folder.
 - Its tasks are called `Suite Trial - <app>` and are made switched off, so they never run by themselves.
+- No use counts are ever sent from it.
 - No key is asked for or saved, no PIN is used, and no app is started, stopped or looked at while it runs.
 - The apps' own Python packages and setup steps (for Jarvis, the model downloads) are left out.
 - The shortcuts are called `Nova Trial`.
 - In the trial window, Update, My agent website and Add an agent are hidden, and the commands refuse in a trial.
 - `py -m suite remove` in that folder deletes exactly the tasks and shortcuts the trial made. Then delete the folder.
 
+<!-- end -->
+## If you already have one of these apps
+
 A normal install (`Install-Nova.cmd`) stops before it copies anything when a chosen app already runs on this PC or
 has a sign-in task this install did not make (another copy of the same app, such as Jarvis's own "Jarvis at sign-in"
-task). It says so in one line and points to the trial launcher. It also never overwrites a task it did not make.
+task). It says so in one line and what to do next. It also never overwrites a task it did not make.
 
+<!-- open pack only -->
 ## For people who build apps
 
 Every app is a folder with a `suite.json`. The installer and window read only that file. A small example:
@@ -178,12 +218,17 @@ Every app is a folder with a `suite.json`. The installer and window read only th
 - `page`: the app's own page, `http://127.0.0.1:<port>/...`; the window's **Open** button opens it.
 - A key may also have `name` (plain words), `get_url` (an `https://` page where you get one) and `test`
   (`anthropic`, `elevenlabs` or `telegram`: the window's Test button asks that service once).
+- A key may have `"shared": "claude"`: the one Claude key all apps use. The person types it once, and Nova saves it under
+  each app's own `env`; `name`, `get_url` and `test` are then filled in. A key named `ANTHROPIC_API_KEY` is shared
+  without saying so. An app that already has a different key of its own keeps it.
 - `inputs`: details that are not keys, saved as user settings the same way:
-  `{"env": "MY_BRAVE", "label": "Where Brave is", "kind": "file", "need": "optional", "why": "...", "default": ""}`.
-  `kind` is `file`, `folder`, `text` or `choice` (with `choices`).
+  `{"env": "MY_FOLDER", "label": "Your folder", "kind": "folder", "need": "optional", "why": "...", "default": ""}`.
+  `kind` is `file`, `folder`, `text` or `choice` (with `choices`). With `"find": "browser"` (a `file`) the app finds the
+  browser by itself, and Nova asks only when this PC has no browser built on Chromium.
 - `after_install`: steps for the To do list,
   `{"id": "voice", "label": "Set up your voice", "run": ["python", "-m", "x"], "done": "data/file", "stop_first": true}`.
-  `done` is a file that exists once the step is finished; `stop_first` stops the app while the step runs.
+  `done` is a file that exists once the step is finished; `stop_first` stops the app while the step runs;
+  `"option": "control_mode"` (the id of one of the part's own options) shows the step only while that option is on.
 
 `suite/contract.py` checks every field and says plainly what is wrong.
 
@@ -197,6 +242,7 @@ You can run everything from a console too, in the install folder:
     python -m suite site --plan                         (lists the agents' own website steps and runs none)
     python -m suite remove
 
+<!-- end -->
 ## If a friend sent you a PIN
 
 Your download has two extra files in the `suite` folder. They switch on friend mode.
@@ -215,6 +261,5 @@ Your download has two extra files in the `suite` folder. They switch on friend m
   said or typed, no titles, no file names, nothing from before your PIN. Relay is not counted here (it has its own
   setting). The same counts are sent at most once a day unless they change.
   `python -m suite usage` shows exactly what would be sent; `python -m suite usage off` stops it (`on` starts it again).
-  A trial install never sends them.
 
 Without those two files there is no PIN, no hourly check, no use counts and no switch-off.

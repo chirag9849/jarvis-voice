@@ -71,6 +71,8 @@ from ctypes import wintypes
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import whichbrowser
+
 log = logging.getLogger("jarvis")
 user32 = ctypes.windll.user32
 
@@ -685,7 +687,7 @@ class Desktop:
     def is_brave(self, hwnd) -> bool:
         from .control import _exe
         try:
-            return _exe(hwnd) == "brave.exe"
+            return _exe(hwnd) == whichbrowser.exe()
         except Exception:
             return False
 
@@ -704,7 +706,7 @@ class Desktop:
         while True:
             hwnd = user32.GetForegroundWindow()
             try:
-                if _exe(hwnd) == "brave.exe" and _title_site(self.title(hwnd)) == site:
+                if _exe(hwnd) == whichbrowser.exe() and _title_site(self.title(hwnd)) == site:
                     return hwnd
             except Exception:
                 pass

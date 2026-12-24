@@ -627,11 +627,45 @@ SITE_NAMES = {"youtube": "YouTube", "netflix": "Netflix", "spotify": "Spotify",
               "chatgpt": "ChatGPT", "behance": "Behance", "x": "X", "twitter": "X"}
 
 
+# The addresses these sites really have. Nothing is guessed from a name inside an address: amazon.shop,
+# amazon-pay.com, amazon.evil.com and github.io (anybody's pages) are not theirs (2026-12-22).
+_COUNTRIES = {
+    "google": "ae at be bg ca ch cl cz de dk es fi fr gr hr hu ie it lk lt lu lv nl no pl pt ro rs ru se si sk",
+    "amazon": "ae ca cn de eg es fr ie in it nl pl sa se sg"}
+SITE_HOSTS = {
+    **{f"{k}.com": n for k, n in SITE_NAMES.items() if k != "behance"},
+    "behance.net": "Behance",
+    **{f"{k}.{c}": SITE_NAMES[k] for k, ends in _COUNTRIES.items() for c in ends.split()}}
+# Real subdomains with pages that anybody can make: the address says more than the name.
+_ANYBODYS = ("sites.google.com", "script.google.com", "forms.google.com")
+
+
+def _own(host: str, domain: str) -> bool:
+    return host == domain or host.endswith("." + domain)
+
+
+def site_name(host: str) -> str:
+    """"Amazon" for amazon.in and its real subdomains, "" for any other address."""
+    host = (host or "").strip().lower().rstrip(".")
+    if any(_own(host, x) for x in _ANYBODYS):
+        return ""
+    return next((n for d, n in SITE_HOSTS.items() if _own(host, d)), "")
+
+
+def plain_host(host: str) -> str:
+    """An address as he can read it: letters of another alphabet, which may look just like
+    ours, show as xn--..."""
+    out = []
+    for x in (host or "").split("."):
+        out.append(x if x.isascii() else "xn--" + x.encode("punycode").decode("ascii"))
+    return ".".join(out)
+
+
 def place_name(exe: str, host: str, title: str = "") -> str:
+    """What the box calls the place: a site's friendly name only at its own address, else the
+    address itself; without an address the app."""
     if host:
-        parts = host.split(".")
-        core = parts[-2] if len(parts) >= 2 else parts[0]
-        return SITE_NAMES.get(core, host)
+        return site_name(host) or plain_host(host)
     stem = re.sub(r"\.exe$", "", (exe or "").lower())
     return SITE_NAMES.get(stem, stem.title() if stem else (title[:30] or "this window"))
 
@@ -1169,7 +1203,8 @@ class Labels:
 
             def resume():
                 return self._resume(sc, t, host)
-            return tools.Confirm(question, resume, kind=v.kind)
+            return tools.Confirm(question, resume,
+                                 kind=agent.confirm_kind(v.kind, question))
         if not d.still_there(t, under):
             self.hide("page changed")
             return PAGE_CHANGED

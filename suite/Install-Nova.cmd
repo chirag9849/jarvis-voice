@@ -15,13 +15,27 @@ if not exist "%HERE%Install-Suite.ps1" (
     pause
     exit /b 1
 )
+set "BLOCKED="
 if "%~1"=="" (
+    rem First a look, in this window, that Windows lets the installer run at all: the next line is hidden, so a refusal
+    rem ^(a rule of a work or school PC, an antivirus that took a file^) would show nothing.
+    echo Opening Nova...
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%HERE%Install-Suite.ps1" -Probe || set "BLOCKED=1"
+    if defined BLOCKED (
+        echo.
+        echo Nova could not start on this PC. The lines above say why.
+        echo If they speak of scripts, signing or a policy: this is a rule of the PC. Ask the person who looks after it.
+        echo If a file is missing: look in your antivirus history, allow Nova, then extract the whole zip again.
+        echo.
+        pause
+        exit /b 1
+    )
     start "" powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%HERE%Install-Suite.ps1" -Window
     exit /b 0
 )
 fltmc >nul 2>&1
 if errorlevel 1 (
-    echo The Nova installer needs your permission to make its sign-in tasks. Windows will ask once.
+    echo Nova needs your permission so its apps can start when you sign in. Windows will ask once.
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%HERE%Install-Suite.ps1" -Elevate %*
     echo.
     pause

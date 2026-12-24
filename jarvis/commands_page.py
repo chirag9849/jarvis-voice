@@ -20,7 +20,7 @@ import re
 from pathlib import Path
 from typing import Callable
 
-from . import catalog
+from . import catalog, titlemask, whichbrowser
 from .config import DATA_DIR
 
 log = logging.getLogger("jarvis.commands_page")
@@ -534,11 +534,12 @@ def starters() -> list[tuple[str, str]]:
     """STARTERS whose link is on, topped up from FILL_STARTERS to the same count."""
     shown = [s for s in STARTERS if _link_on(s[0])]
     fill = [f for f in FILL_STARTERS if f[0] not in {p for p, _w in shown}]
-    return shown + fill[:len(STARTERS) - len(shown)]
+    return [(whichbrowser.text(p), whichbrowser.text(w))
+            for p, w in shown + fill[:len(STARTERS) - len(shown)]]
 
 
 def cool_ones() -> list[tuple[str, str, str]]:
-    return [c for c in COOL if _link_on(c[1])]
+    return [tuple(whichbrowser.text(x) for x in c) for c in COOL if _link_on(c[1])]
 
 
 # Three examples on each area's tile (all on the page; tests check).
@@ -593,7 +594,7 @@ def _mine(path: Path | None = None) -> list[tuple[str, int]]:
                         "done"):
                     continue
                 said = " ".join(str(r.get("heard") or "").split()).strip(" .,!?")
-                if not said or len(said.split()) > 8:
+                if not said or len(said.split()) > 8 or titlemask.hid(said):
                     continue
                 key = said.lower()
                 counts[key] = counts.get(key, 0) + 1
@@ -660,7 +661,7 @@ def render(modules: dict | None = None) -> str:
     for g, title, desc, _bs in GROUPS:
         bs = grouped[g]
         entries = [e for b in bs for e in by[b]]
-        samples = "".join(f'<span class="q">{_esc(x)}</span>' for x in SAMPLES.get(g, ()))
+        samples = "".join(f'<span class="q">{_esc(whichbrowser.text(x))}</span>' for x in SAMPLES.get(g, ()))
         parts = " · ".join(catalog.short_title(b) for b in bs)
         areas.append(f'<a class="area" href="#{_esc(g)}" data-go="{_esc(g)}"><h3>'
                      f'{_esc(title)}<span>{len(entries)}</span></h3><p>{_esc(desc)}</p>'

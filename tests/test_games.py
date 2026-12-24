@@ -135,6 +135,14 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(d.classify("Racer.exe", None)[1], "racer")
         self.assertIsNone(d.classify("cs2.exe", r"C:\SteamLibrary\steamapps\common\CS\cs2.exe"))
 
+    def test_app_passes_the_whole_config(self):
+        """2026-12-14: app.py passed cfg["games"], but configure() reads cfg["games"] itself,
+        so `[games] extra` in config.toml was ignored (rekordbox never counted)."""
+        cfg = {"games": dict(DEFAULTS["games"], extra=["rekordbox.exe"])}
+        self.assertIn("rekordbox.exe", games.Settings.from_config(cfg).known)
+        app = Path(games.__file__).with_name("app.py").read_text(encoding="utf-8")
+        self.assertTrue("games.configure(self.cfg)" in app)
+
     def test_steam_library_uses_the_manifest_name(self):
         self.assertEqual(self.game("FC26_Trial.exe",
                                    r"D:\Steam\steamapps\common\FC 26\FC26_Trial.exe"),

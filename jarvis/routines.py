@@ -47,7 +47,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
-from . import timers
+from . import timers, whichbrowser
 from .config import DATA_DIR
 
 log = logging.getLogger("jarvis.routines")
@@ -779,18 +779,19 @@ def _cancelled() -> bool:
         return False
 
 
-def run(name: str, pre_allowed: bool = False) -> object:
-    """Run a saved routine, step by step through the normal pipeline."""
+def run(name: str, pre_allowed: bool = False, done: int = 0, oks: int = 0, free: bool = True, steps: list | None = None) -> object:
+    """Run a saved routine, step by step through the normal pipeline. done, oks, steps: it goes on after these, as it was
+    when he started it. free False: what can't be taken back asks by itself, his "allowed" isn't for it any more."""
     from .agent import hard_request, is_refusal
     from .tools import Confirm, Question
-    steps = steps_of(name)
+    steps = steps_of(name) if steps is None else steps
     if not steps:
         return f"There's no routine called {name}."
     if _hooks is None:
         return "Routines can't run right now."
-    oks, most = 0, int(_cfg.get("allowed_max", 4))
+    most = int(_cfg.get("allowed_max", 4))
     lines = [f"{_title(name)}:"]
-    for i, step in enumerate(steps, 1):
+    for i, step in enumerate(steps[done:], done + 1):
         if _cancelled():
             lines.append("Stopped.")
             break
@@ -805,8 +806,17 @@ def run(name: str, pre_allowed: bool = False) -> object:
         while isinstance(r, Confirm):
             if pre_allowed and oks < most:
                 oks += 1
+                if not free and not r.kind.startswith("close") and r.kind != "task":
+                    did, c = [], r
+                    return Question(c.question, name=_title(name), step=c, go=lambda c=c, did=did: (did.append(1), c.resume())[1],
+                                    gone=lambda did=did: bool(did), rest=lambda _=False, i=i, oks=oks: run(name, True, i, oks, False, steps))
                 try:
-                    r = r.resume()
+                    closing = getattr(_hooks, "closing", None) if r.kind.startswith("close") else None
+                    r = closing(r) if closing else r.resume()
+                    if closing and isinstance(r, Question):      # his "allowed" was for the closing, not for the loss
+                        if steps[i:]:
+                            r.name, r.rest = _title(name), lambda free=False, i=i, oks=oks: run(name, True, i, oks, free, steps)
+                        return r
                 except Exception as e:
                     r = f"failed ({str(e).strip() or 'error'})"
             else:
@@ -865,7 +875,7 @@ def distracting(title: str) -> bool:
     t = (title or "").strip()
     if not t:
         return False
-    if _BROWSER_TITLE.search(t):
+    if _BROWSER_TITLE.search(t) or whichbrowser.bare(t) != t:
         return bool(_DISTRACT.search(t))
     return bool(re.fullmatch(r"(?:netflix|prime video|jiohotstar|hotstar|youtube)", t, re.I))
 

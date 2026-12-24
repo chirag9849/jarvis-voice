@@ -2,6 +2,8 @@
 real windows, Brave, keyboard or games."""
 from __future__ import annotations
 
+import time
+import threading
 import unittest
 from unittest import mock
 
@@ -52,6 +54,9 @@ class FakeWorld:
 
     def hwnd_of(self, win):
         return win.NativeWindowHandle
+
+    def tab_id(self, tab):
+        return (id(tab),)
 
     def foreground(self):
         return self.fg
@@ -161,6 +166,10 @@ class On(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         self.addCleanup(wc.disable)
+        self.w = FakeWorld()                # never the real window list
+        p = mock.patch.object(wc, "WORLD", self.w)
+        p.start()
+        self.addCleanup(p.stop)
 
 
 class Phrases(On):
@@ -213,6 +222,26 @@ class Phrases(On):
         "close the video player": ("close_thing", {"what": "app", "app": "video player"}),
         "close the claude app": ("close_thing", {"what": "app", "app": "claude"}),
         "close netflix": ("close_thing", {"what": "tab", "app": "netflix"}),
+        "close it": ("close_thing", {"what": "it", "app": ""}),
+        "close that": ("close_thing", {"what": "it", "app": ""}),
+        "close the other one": ("close_thing", {"what": "other", "app": ""}),
+        "close downloads folder": ("close_thing", {"what": "folder", "app": "downloads"}),
+        "Close the Downloads folder.": ("close_thing", {"what": "folder",
+                                                        "app": "downloads"}),
+        "close downloads": ("close_thing", {"what": "folder", "app": "downloads"}),
+        "close the folder": ("close_thing", {"what": "folder", "app": ""}),
+        "close file explorer": ("close_thing", {"what": "folder", "app": ""}),
+        "close all folders": ("close_thing", {"what": "folders", "app": ""}),
+        "close all the open folders": ("close_thing", {"what": "folders", "app": ""}),
+        "close everything": ("close_thing", {"what": "all", "app": "windows"}),
+        "close all windows": ("close_thing", {"what": "all", "app": "windows"}),
+        "close all my tabs": ("close_thing", {"what": "all", "app": "tabs"}),
+        "close Notepad and Calculator": ("close_thing", {
+            "what": "several", "app": "",
+            "things": [["app", "notepad"], ["app", "calculator"]]}),
+        "close Notepad and close the Downloads folder": ("close_thing", {
+            "what": "several", "app": "",
+            "things": [["app", "notepad"], ["folder", "downloads"]]}),
         "press f": ("press_key", {"key": "f", "times": 1}),
         "Press F.": ("press_key", {"key": "f", "times": 1}),
         "press space": ("press_key", {"key": "space", "times": 1}),
@@ -260,10 +289,10 @@ class Phrases(On):
     NO = [
         "I closed the tab", "the tab is open", "press release", "switch to the next tab",
         "go to the previous tab", "open a new tab", "open youtube in a new tab",
-        "youtube naye tab mein kholo", "show me my tabs", "close all tabs",
-        "close the other tabs", "close the last tab", "close the door", "close my eyes",
+        "youtube naye tab mein kholo", "show me my tabs", "close the other tabs", "close the last tab", "close the door", "close my eyes",
         "close full screen", "exit full screen", "shut down", "shut up", "close numbers",
-        "close it", "close that", "quit my job", "awaaz band karo", "numbers band karo",
+        "quit my job", "quit it", "close control mode", "exit control mode",
+        "close everything but Spotify", "close Notepad and open Spotify", "close the deal", "awaaz band karo", "numbers band karo",
         "press play", "hit play", "press pause", "press next", "press the button",
         "press the like button", "press the home button", "press number 5", "hit me",
         "the escape key is broken", "I pressed f", "open the tab I was watching",
@@ -282,6 +311,40 @@ class Phrases(On):
     def test_no(self):
         for text in self.NO:
             self.assertIsNone(wc.match(text), text)
+
+    def test_a_name_he_has_open(self):
+        """Not in the list of known apps: local only while its window is open."""
+        self.assertIsNone(wc.match("close OneNote"))
+        self.w.add_app(1, 11, "onenote.exe", "Notes")
+        self.w.add_app(2, 12, "explorer.exe", "Case comp - File Explorer",
+                       cls="CabinetWClass")
+        self.assertEqual(wc.match("close OneNote"),
+                         ("close_thing", {"what": "app", "app": "onenote"}))
+        self.assertEqual(wc.match("close case comp"),
+                         ("close_thing", {"what": "folder", "app": "case comp"}))
+        self.assertIsNone(wc.match("close notes"))          # a title is not its app
+
+    def test_room_talk_closes_no_app_by_half_its_name(self):
+        for i, (exe, title) in enumerate((("windowsterminal.exe", "Terminal"),
+                                          ("powershell.exe", "PowerShell"),
+                                          ("postman.exe", "Postman"),
+                                          ("applicationframehost.exe", "Clock and Alarms"),
+                                          ("applicationframehost.exe", "Sticky Notes"))):
+            self.w.add_app(50 + i, 500 + i, exe, title)
+        for said in ("close the windows", "close the power", "close the post",
+                     "close the power window", "close the clock", "close the post window"):
+            self.assertIsNone(wc.match(said), said)
+        for said, app in (("close Windows Terminal", "windows terminal"),
+                          ("close PowerShell", "powershell"), ("close Postman", "postman"),
+                          ("close the Postman window", "postman"),
+                          ("close Sticky Notes", "sticky notes"),
+                          ("close calculator", "calculator"), ("close Spotify", "spotify")):
+            self.assertEqual(wc.match(said), ("close_thing", {"what": "app", "app": app}), said)
+        # Every app name he can say keeps its own windows.
+        for name, exes in wc.APP_EXES.items():
+            self.w.wins = []
+            self.w.add_app(1, 11, sorted(exes)[0], "x", cls="CabinetWClass")
+            self.assertTrue(wc.find_app(name, self.w), name)
 
     def test_contract_keys(self):
         _, a = wc.match("go to the jiyein kyu tab")
@@ -555,11 +618,34 @@ class CloseApp(unittest.TestCase):
 
     def test_brave_says_all_its_tabs(self):
         c = wc.close("app", "brave", world=self.w)
-        self.assertIn("all its tabs", c.question)
+        self.assertIn("with all 4 tabs", c.question)
+
+    def test_close_the_window_with_brave_in_front_asks_with_the_tab_count(self):
+        c = wc.close("app", "", world=self.w)               # "close the window" / "close this window"
+        self.assertEqual(c.question, "Close Brave with all 4 tabs?")
+        self.assertEqual(self.w.closed, [])
+        c = wc.close("tab", "", world=self.w)               # "close this tab": the showing tab only
+        self.assertIn("tab in Brave", c.question)
+        c.resume()
+        self.assertEqual((self.w.closed, self.w.pressed), ([], [(100, ("ctrl",), "w", 1)]))
+
+    def test_unreadable_brave_tabs_still_ask_with_all_its_tabs(self):
+        def boom():
+            raise OSError("tabs unreadable")
+        self.w.tabs = boom
+        for what, app in (("app", ""), ("app", "brave")):
+            c = wc.close(what, app, world=self.w)
+            self.assertEqual(c.question, "Close Brave with all its tabs?", (what, app))
+        self.assertEqual(self.w.closed, [])
+
+    def test_quit_it_is_talk_not_a_close(self):
+        for said in ("quit it", "quit this", "please quit that"):
+            self.assertFalse(wc.bare_close(said), said)
+        self.assertTrue(wc.bare_close("quit this app"))
+        self.assertEqual(wc._parse_close("quit paint")[1]["app"], "paint")
 
     def test_refusals(self):
-        self.assertEqual(wc.close("app", "file explorer", world=self.w), wc.NO_EXPLORER)
-        for hwnd, want in ((400, wc.NO_EXPLORER), (600, wc.NO_JARVIS), (700, wc.NO_JARVIS),
+        for hwnd, want in ((600, wc.NO_JARVIS), (700, wc.NO_JARVIS),
                            (800, wc.NO_NAME)):
             self.w.fg = hwnd
             self.assertEqual(wc.close("app", "", world=self.w), want, hwnd)
@@ -572,6 +658,18 @@ class CloseApp(unittest.TestCase):
         self.w.fg = 0
         self.assertIn("no window", wc.close("app", "", world=self.w))
 
+    def test_the_process_explorer_is_never_asked_to_close(self):
+        """Its other windows (the desktop's own, a dialog) are not folders."""
+        self.w.add_app(1000, 40, "explorer.exe", "Program Manager", cls="Progman")
+        self.w.add_app(1001, 40, "explorer.exe", "Run", cls="#32770")
+        for hwnd in (1000, 1001):
+            self.w.fg = hwnd
+            self.assertEqual(wc.close("app", "", world=self.w), wc.NO_EXPLORER)
+        wc.close("folders", world=self.w).resume()
+        self.assertEqual(self.w.closed, [400])
+        self.assertEqual(wc.close("app", "file explorer", world=self.w),
+                         "I don't see a folder open.")
+
     def test_never_a_game(self):
         self.w.game = "Cities: Skylines II"
         self.w.fg = 500
@@ -580,6 +678,395 @@ class CloseApp(unittest.TestCase):
                          wc.NO_GAME)
         # A known app still closes while a game runs.
         self.assertIsInstance(wc.close("app", "spotify", world=self.w), tools.Confirm)
+
+    def test_a_folder(self):
+        for args in (("folder", "downloads"), ("folder", ""), ("app", "file explorer")):
+            c = wc.close(*args, world=self.w)
+            self.assertEqual((c.question, c.kind), ("Close the Downloads folder?", "close"))
+        self.w.fg = 400
+        self.assertEqual(wc.close("app", "", world=self.w).question,
+                         "Close the Downloads folder?")
+        self.assertEqual(c.resume(), "Closed the Downloads folder.")
+        self.assertEqual(self.w.closed, [400])
+        self.assertEqual(wc.close("folder", "downloads", world=self.w),
+                         "I don't see the Downloads folder open.")
+
+    def test_several_folders(self):
+        self.w.add_app(401, 40, "explorer.exe", "Pictures", cls="CabinetWClass")
+        q = wc.close("folder", "", world=self.w)
+        self.assertIsInstance(q, tools.Question)
+        self.assertEqual(q.text, "Which one: Downloads, Pictures?")
+        self.assertEqual(q.on_answer("the pictures one").question,
+                         "Close the Pictures folder?")
+        self.assertIsNone(q.on_answer("play some music"))
+        self.w.fg = 401                                    # the one in front
+        self.assertEqual(wc.close("folder", "", world=self.w).question,
+                         "Close the Pictures folder?")
+        c = wc.close("folders", world=self.w)
+        self.assertEqual(c.kind, "close")
+        self.assertEqual(c.resume(), "Closed 2 windows.")
+        self.assertEqual(self.w.closed, [400, 401])
+
+    def test_two_windows_of_an_app(self):
+        self.w.add_app(301, 31, "notepad.exe", "todo.txt - Notepad")
+        self.w.add_app(302, 31, "notepad.exe", "cv.txt - Notepad")
+        q = wc.close("app", "notepad", world=self.w)
+        self.assertEqual(q.text, "Which one: todo.txt, cv.txt?")
+        self.assertEqual(q.on_answer("cv").resume(), "Closed Notepad.")
+        self.assertEqual(self.w.closed, [302])
+        self.w.add_app(302, 31, "notepad.exe", "cv.txt - Notepad")
+        self.w.fg = 302
+        wc.close("app", "notepad", world=self.w).resume()
+        self.assertEqual(self.w.closed, [302, 302])
+
+    def test_it(self):
+        self.w.fg = 300
+        self.assertEqual(wc.close("it", world=self.w).question, "Close Spotify, Spotify Premium?")
+        self.w.fg = 100                 # Brave: the tab he looks at, never all of them
+        self.assertIn("tab in Brave?", wc.close("it", world=self.w).question)
+
+    def test_the_other_one(self):
+        self.w.add_app(301, 31, "notepad.exe", "todo.txt - Notepad")
+        self.w.add_app(302, 31, "notepad.exe", "cv.txt - Notepad")
+        self.w.fg = 302
+        c = wc.close("other", world=self.w)
+        c.resume()
+        self.assertEqual(self.w.closed, [301])
+        # Right after closing one of two folders, the other folder, whatever is in front.
+        self.w.add_app(401, 40, "explorer.exe", "Pictures", cls="CabinetWClass")
+        wc.close("folder", "downloads", world=self.w).resume()
+        self.assertEqual(wc.close("other", world=self.w).question,
+                         "Close the Pictures folder?")
+        self.w.fg = 100
+        self.w.t += 1000
+        self.assertIsInstance(wc.close("other", world=self.w), tools.Question)
+
+    def test_everything_asks_with_its_own_kind(self):
+        self.w.wins = [x for x in self.w.wins if x[0] != 900]
+        c = wc.close("all", "windows", world=self.w)
+        self.assertEqual(c.kind, "close_all")
+        self.assertEqual(c.question, "Close all 5 windows (Brave, Spotify, the "
+                                     "Downloads folder, game-win64-shipping)?")
+        c.resume()                              # never Jarvis or a window it can't name
+        self.assertEqual(self.w.closed, [100, 200, 300, 400, 500])
+
+    def test_all_tabs(self):
+        c = wc.close("all", "tabs", world=self.w)
+        self.assertEqual((c.kind, c.question), ("close_all", "Close all 6 tabs in Brave?"))
+        c.resume()
+        self.assertEqual(self.w.closed, [100, 200])
+
+    def test_a_stop_signal_ends_it_between_two_windows(self):
+        """Control mode's "terminate". Without a signal, as normal Jarvis calls it, all go."""
+        self.w.wins = [x for x in self.w.wins if x[0] != 900]
+        stop, real = threading.Event(), self.w.post_close
+
+        def close(h):
+            real(h)
+            if len(self.w.closed) == 2:
+                stop.set()
+        self.w.post_close = close
+        said = wc.close("all", "windows", world=self.w).resume(cancel=stop)
+        self.assertEqual(self.w.closed, [100, 200])
+        self.assertIn("Closed 2 windows.", said)
+        self.assertIn("Left alone:", said)
+        c = wc.close("several", world=self.w, things=[["folder", "downloads"], ["app", "spotify"]])
+        n = len(self.w.closed)
+        c.resume(cancel=stop)
+        self.assertEqual(len(self.w.closed), n)          # it was set before the first one
+        self.w.post_close = real
+        c.resume()
+        self.assertGreater(len(self.w.closed), n)
+
+    def test_closes_all(self):
+        for said in ("close everything", "close all my tabs", "quit all apps",
+                     "sab band karo"):
+            self.assertTrue(wc.closes_all(said), said)
+        for said in ("close Spotify", "close all folders", "play all songs"):
+            self.assertFalse(wc.closes_all(said), said)
+
+    def test_a_close_that_names_nothing(self):
+        for said in ("close it", "close this", "close that", "close the window",
+                     "close window", "quit this app", "shut the window please", "band karo",
+                     "yeh window band karo", "yeah, close it down", "close the windows",
+                     "close this and open Spotify", "close the other window", "kill it"):
+            self.assertTrue(wc.bare_close(said), said)
+        for said in ("close calculator", "close the downloads folder", "close Spotify",
+                     "close this tab", "close this calculator window", "Notepad close karo",
+                     "close Notepad and open it again", "open the window", ""):
+            self.assertFalse(wc.bare_close(said), said)
+
+    def go(self, w, tool, args, change=None):
+        """The open command starts, the world changes, it ends."""
+        wc.note_start(tool, args, w)
+        if change:
+            change()
+        wc.note_done(tool, args, w)
+
+    def fresh(self):
+        self.addCleanup(setattr, wc, "_start", None)
+        wc._start = None
+
+    def test_no_open_command_lately_the_front_window_goes_without_a_question(self):
+        w = self.w
+        self.fresh()
+        w.add_app(301, 31, "notepad.exe", "todo.txt - Notepad")
+        w.fg = 301
+        self.assertTrue(wc.is_his_last(w))
+        w.fg = 0
+        self.assertFalse(wc.is_his_last(w))              # nothing in front
+
+    def test_after_an_open_command_only_what_is_new_goes(self):
+        w = self.w
+        self.fresh()
+        w.add_app(301, 31, "notepad.exe", "todo.txt - Notepad")
+        w.add_app(302, 32, "excel.exe", "Marks.xlsx - Excel")
+        w.fg = 302
+        self.go(w, "open_app", {"name": "Notepad"})      # nothing new yet: ask
+        self.assertFalse(wc.is_his_last(w))
+        w.fg = 301                                        # an old window in front
+        self.assertFalse(wc.is_his_last(w))
+        w.add_app(303, 33, "calc.exe", "Calculator")      # a new one comes up in front
+        w.fg = 303
+        self.assertTrue(wc.is_his_last(w))
+        w.t += 31                                         # 30 s on: back to the plain rule
+        w.fg = 301
+        self.assertTrue(wc.is_his_last(w))
+
+    def test_still_running_counts_as_lately(self):
+        w = self.w
+        self.fresh()
+        w.add_app(301, 31, "notepad.exe", "todo.txt - Notepad")
+        w.fg = 301
+        wc.note_start("open_app", {"name": "Excel"}, w)
+        w.t += 100                                        # long ago, but it never ended
+        self.assertFalse(wc.is_his_last(w))
+        wc.note_done("open_app", {"name": "Excel"}, w)
+        w.t += 31
+        self.assertTrue(wc.is_his_last(w))
+
+    def test_a_failed_open_changes_nothing(self):
+        w = self.w
+        self.fresh()
+        w.add_app(301, 31, "notepad.exe", "todo.txt - Notepad")
+        w.fg = 301
+        wc.note_start("open_app", {"name": "Calculator"}, w)
+        wc.note_done("open_app", {"name": "Calculator"}, w, ok=False)
+        self.assertTrue(wc.is_his_last(w))
+
+    def test_other_tools_are_not_open_commands(self):
+        w = self.w
+        self.fresh()
+        w.add_app(301, 31, "notepad.exe", "todo.txt - Notepad")
+        w.fg = 301
+        for tool, args in (("volume", {}), ("media", {}), ("window", {"action": "minimize"})):
+            wc.note_start(tool, args, w)
+            self.assertIsNone(wc._start, tool)
+        wc.note_start("steps", {"steps": [{"tool": "volume", "args": {}},
+                                          {"tool": "open_app", "args": {"name": "x"}}]}, w)
+        self.assertIsNotNone(wc._start)
+
+    def test_unreadable_list_asks(self):
+        w = self.w
+        self.fresh()
+        w.add_app(301, 31, "notepad.exe", "todo.txt - Notepad")
+        w.fg = 301
+        w.windows = lambda: (_ for _ in ()).throw(RuntimeError("no"))
+        wc.note_start("open_app", {"name": "Calculator"}, w)
+        del w.windows
+        w.add_app(303, 33, "calc.exe", "Calculator")
+        w.fg = 303
+        self.assertFalse(wc.is_his_last(w))              # even a new window: unreadable
+
+    def test_a_tab_is_new_by_its_id_not_its_title(self):
+        w = self.w
+        self.fresh()
+        win = FakeWin(303, "Exam form - Brave")
+        w._tabs = [entry(win, "Exam form", showing=True), entry(win, "Lofi - YouTube")]
+        w.add_app(303, 33, "brave.exe", "Exam form - Brave")
+        w.fg = 303
+        self.go(w, "youtube_play", {"query": "lofi"}, lambda: w.select(w._tabs[1]["tab"]))
+        self.assertFalse(wc.is_his_last(w))              # the Lofi tab was there before
+        w._tabs.append(entry(win, "Brand new", showing=False))
+        w.select(w._tabs[2]["tab"])
+        self.assertTrue(wc.is_his_last(w))               # a tab with a new id
+        w._tabs[2]["tab"].Name = "Renamed"
+        w._tabs[2]["name"] = w._tabs[2]["title"] = "Renamed"
+        self.assertTrue(wc.is_his_last(w))               # still that tab
+        w.select(w._tabs[0]["tab"])
+        w._tabs[0]["name"] = w._tabs[0]["title"] = "Exam form (2)"
+        self.assertFalse(wc.is_his_last(w))              # a changed title is not a new tab
+
+    def test_no_tab_ids_means_ask(self):
+        w = self.w
+        self.fresh()
+        win = FakeWin(303, "x - Brave")
+        w._tabs = [entry(win, "Exam form", showing=True)]
+        w.add_app(303, 33, "brave.exe", "x - Brave")
+        w.fg = 303
+        w.tab_id = lambda tab: None
+        self.go(w, "youtube_play", {"query": "lofi"})
+        w._tabs.append(entry(win, "Lofi - YouTube"))
+        w.select(w._tabs[1]["tab"])
+        self.assertFalse(wc.is_his_last(w))
+
+    def test_an_empty_tab_list_is_unreadable(self):
+        w = self.w
+        self.fresh()
+        win = FakeWin(303, "x - Brave")
+        w._tabs = []                                      # brave_tabs swallows errors: empty
+        w.add_app(303, 33, "brave.exe", "x - Brave")
+        w.fg = 303
+        self.go(w, "youtube_play", {"query": "lofi"})
+        w._tabs.append(entry(win, "Lofi - YouTube", showing=True))
+        self.assertFalse(wc.is_his_last(w))              # the snapshot could not be trusted
+        w.tabs = lambda: (_ for _ in ()).throw(RuntimeError("no"))
+        self.assertFalse(wc.is_his_last(w))              # unreadable now too
+        rec = wc.front_start(w)
+        time.sleep(0.3)
+        self.assertFalse(rec["ok"])                       # no record: the close reads it later
+
+    def test_front_start_and_front_moved(self):
+        w = self.w
+        w.add_app(301, 31, "notepad.exe", "todo.txt - Notepad")
+        w.add_app(302, 32, "excel.exe", "Marks.xlsx - Excel")
+        w.fg = 301
+        rec = wc.front_start(w)
+        for _ in range(100):
+            if rec["ok"]:
+                break
+            time.sleep(0.01)
+        self.assertEqual((rec["ok"], rec["hwnd"], rec["exe"]), (True, 301, "notepad.exe"))
+        self.assertEqual(wc.front_moved(rec, w), "")                 # unchanged
+        w.fg = 302
+        self.assertEqual(wc.front_moved(rec, w), "Marks.xlsx - Excel")
+        self.assertEqual(wc.front_moved({"ok": False}, w), "")       # no record: no opinion
+        self.assertEqual(wc.front_moved(None, w), "")
+        w.fg = 0
+        self.assertEqual(wc.front_moved(rec, w), "another window")   # unreadable now: ask
+
+    def test_front_record_failed(self):
+        w = self.w
+        w.fg = 0
+        rec = wc.front_start(w)
+        time.sleep(0.1)
+        self.assertFalse(rec["ok"])
+
+    def test_brave_tab_changed_since_the_start_asks(self):
+        w = self.w
+        win = FakeWin(303, "Exam form - Brave")
+        w._tabs = [entry(win, "Exam form", showing=True), entry(win, "Lofi - YouTube")]
+        w.add_app(303, 33, "brave.exe", "Exam form - Brave")
+        w.fg = 303
+        rec = dict(wc._read_front(w), ok=True)
+        self.assertIsNotNone(rec["tab"])
+        self.assertEqual(wc.front_moved(rec, w), "")
+        w.select(w._tabs[1]["tab"])
+        self.assertNotEqual(wc.front_moved(rec, w), "")              # same window, other tab
+        w.tab_id = lambda tab: None
+        with self.assertRaises(ValueError):                          # no tab ids: no record
+            wc._read_front(w)
+
+    def test_a_vague_close_asks_for_a_browser_a_terminal_or_a_game(self):
+        w = self.w
+        self.fresh()
+        win = FakeWin(303, "x - Brave")
+        w._tabs = [entry(win, "Exam form", showing=True)]
+        w.add_app(303, 33, "brave.exe", "x - Brave")
+        w.add_app(304, 34, "windowsterminal.exe", "PowerShell")
+        w.add_app(305, 35, "notepad.exe", "todo.txt - Notepad")
+        for hwnd in (303, 304):
+            w.fg = hwnd
+            for said in ("close it", "close this", "band karo"):
+                self.assertFalse(wc.is_his_last(w, said), (hwnd, said))
+            for said in ("close this tab", "close this window", ""):
+                self.assertTrue(wc.is_his_last(w, said), (hwnd, said))
+        w.fg = 305
+        self.assertTrue(wc.is_his_last(w, "close it"))
+        w.game = "Elden Ring"
+        self.assertFalse(wc.is_his_last(w, "close it"))
+        self.assertTrue(wc.is_his_last(w, "close this window"))
+
+    def test_vague_close_words(self):
+        for said in ("close it", "close this", "close that", "band karo", "kill it"):
+            self.assertTrue(wc.vague_close(said), said)
+        for said in ("close this tab", "close the window", "yeh window band karo",
+                     "close notepad", "close this app"):
+            self.assertFalse(wc.vague_close(said), said)
+
+    def test_never_the_desktop_the_taskbar_or_second_brain(self):
+        w = self.w
+        w.add_app(501, 51, "explorer.exe", "Program Manager", cls="Progman")
+        w.add_app(502, 52, "explorer.exe", "", cls="Shell_TrayWnd")
+        w.add_app(503, 53, "pythonw.exe", "Second Brain")
+        w.add_app(504, 54, "electron.exe", "Second Brain - notes")
+        for hwnd in (501, 502, 503, 504):
+            w.fg = hwnd
+            out = wc.close("it", "", world=w)
+            self.assertIsInstance(out, str, hwnd)         # said, not asked
+        self.assertIn("Second Brain", wc.close("it", "", world=w))
+        self.assertEqual(w.closed, [])
+
+    def test_the_recheck_is_the_window_and_tab_decided_on(self):
+        w = self.w
+        win = FakeWin(303, "Exam form - Brave")
+        w._tabs = [entry(win, "Exam form", showing=True), entry(win, "Lofi - YouTube")]
+        w.add_app(303, 33, "brave.exe", "Exam form - Brave")
+        w.add_app(304, 34, "notepad.exe", "todo.txt - Notepad")
+        w.fg = 303
+        c = wc.close("it", "", world=w)
+        self.assertTrue(c.recheck())
+        w.select(w._tabs[1]["tab"])
+        self.assertFalse(c.recheck())                     # another tab
+        w.select(w._tabs[0]["tab"])
+        self.assertTrue(c.recheck())
+        w.fg = 304
+        self.assertFalse(c.recheck())                     # another window
+
+    def test_the_old_names_still_work(self):
+        wc.note_front(self.w)
+        wc.note_failed("open_app", {"name": "x"}, self.w)
+        wc.note_done("volume", {}, self.w)
+
+    def test_the_other_one_right_after_a_close(self):
+        w = self.w
+        w.add_app(401, 40, "explorer.exe", "Pictures", cls="CabinetWClass")
+        with mock.patch.object(wc, "WORLD", w):
+            wc.close("folder", "downloads").resume()
+            self.assertFalse(wc.bare_close("close the other one"))
+            w.t += 1000
+            self.assertTrue(wc.bare_close("close the other one"))
+
+    def test_what_ends_a_call(self):
+        for app, question in (("Zoom", "Close this Zoom window?"),
+                              ("ms-teams", "Close Teams?"),
+                              ("WhatsApp.Root", "Close Notepad and WhatsApp?"),
+                              ("msedgewebview2", "Close WhatsApp?"),
+                              ("brave", 'Close the "Meet" tab in Brave?'),
+                              ("brave", "Close this tab?"), ("Zoom", "Close this window?")):
+            self.assertTrue(wc.ends_call(app, question), (app, question))
+        for app, question in (("Zoom", "Close Calculator?"),
+                              ("Zoom", 'Close the "News" tab in Brave?'),
+                              ("msedgewebview2", "Close the Downloads folder?"),
+                              (None, "Close Zoom?")):
+            self.assertFalse(wc.ends_call(app, question), (app, question))
+
+    def test_several_things(self):
+        self.w.add_app(301, 31, "notepad.exe", "todo.txt - Notepad")
+        c = wc.close("several", things=[["app", "notepad"], ["folder", "downloads"],
+                                        ["app", "discord"]], world=self.w)
+        self.assertEqual((c.kind, c.question),
+                         ("close", "Close Notepad and the Downloads folder?"))
+        self.assertEqual(c.resume(), "Closed Notepad. Closed the Downloads folder. "
+                                     "I don't see Discord open.")
+
+    def test_unsaved_work_is_left_to_the_app(self):
+        """Its own "Save changes?" stays up: one WM_CLOSE, no key, nothing else."""
+        self.w.add_app(301, 31, "notepad.exe", "todo.txt - Notepad")
+        self.w.close_works = False
+        self.assertIn("asking you something",
+                      wc.close("app", "notepad", world=self.w).resume())
+        self.assertEqual((self.w.closed, self.w.pressed), ([301], []))
 
     def test_this_window(self):
         self.w.fg = 300

@@ -19,6 +19,8 @@ import threading
 import time
 from collections import deque
 
+from . import whichbrowser
+
 log = logging.getLogger("jarvis")
 
 
@@ -26,6 +28,7 @@ log = logging.getLogger("jarvis")
 MEDIA_APPS = {"brave.exe", "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe",
               "spotify.exe", "vlc.exe", "wmplayer.exe", "music.ui.exe", "applemusic.exe",
               "potplayermini64.exe", "mpc-hc64.exe", "mpc-be64.exe", "netflix.exe"}
+whichbrowser.programs(MEDIA_APPS)
 # Apps that pass the mic on to others rather than listen to the owner themselves.
 MIC_MIDDLEMEN = {"nvidia broadcast.exe", "nvcontainer.exe", "audiodg.exe", "svchost.exe",
                  "system idle process", ""}

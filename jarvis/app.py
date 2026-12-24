@@ -18,7 +18,7 @@ import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from . import commands, pace
+from . import commands, pace, realtime, timing, titlemask, whichbrowser
 from .config import DATA_DIR, ROOT, load_config
 from .memory import Memory
 from .overlay import Overlay
@@ -31,7 +31,7 @@ def _setup_logging() -> None:
     DATA_DIR.mkdir(exist_ok=True)
     handler = RotatingFileHandler(DATA_DIR / "jarvis.log", maxBytes=1_000_000, backupCount=2,
                                   encoding="utf-8")
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    handler.setFormatter(titlemask.Lines("%(asctime)s %(levelname)s %(message)s"))
     log.addHandler(handler)
     log.setLevel(logging.INFO)
     # pythonw has no console: without this, a crash in a background thread vanishes
@@ -177,7 +177,7 @@ class Jarvis:
             # No answer to "... Say 'allowed, allowed'": nothing is done, and the box
             # says so (design note).
             log.info("no confirmation came for %r: nothing done",
-                     pending["confirm"].question)
+                     titlemask.line(pending["confirm"].question))
             try:
                 self._log_command({"t": time.strftime("%Y-%m-%d %H:%M:%S"),
                                    "heard": "(no answer)", "answering": pending["question"],
@@ -211,6 +211,8 @@ class Jarvis:
     _learn_dirty = False
     _media_checks = False
 
+    control = None       # jarvis.control_live.ControlLive while control mode is on
+
     _gen = 0             # the listener's generation: bumped by each second "Hey Jarvis"
     _cmd_gen = None      # the generation of the command in `handle` right now
 
@@ -227,6 +229,7 @@ class Jarvis:
             self.overlay = _BoxGate(self.overlay, self)
         if self._busy.locked():
             self._cancel.set()
+            timing.mark("stop")
         self._cut_event().set()      # the old command's message on screen goes now (_flash)
         pending, self._pending = self._pending, None
         self.follow_up = None
@@ -235,7 +238,7 @@ class Jarvis:
             # says so (review 2026-11-18: it vanished without a trace).
             self._answer_window(None)
             log.info("a second \"Hey Jarvis\": %r not confirmed, nothing done",
-                     pending["confirm"].question)
+                     titlemask.line(pending["confirm"].question))
             self._log_command({"t": time.strftime("%Y-%m-%d %H:%M:%S"),
                                "heard": "(a second Hey Jarvis)",
                                "answering": pending["question"], "confirmed": False,
@@ -243,7 +246,11 @@ class Jarvis:
         return self._duck is not None
 
     def _superseded(self) -> bool:
-        """The command in progress was replaced by a second "Hey Jarvis"."""
+        """The command in progress was replaced by a second "Hey Jarvis" (in control mode:
+        it was stopped or changed; its gen is then the run itself)."""
+        dropped = getattr(self._cmd_gen, "dropped", None)
+        if dropped is not None:
+            return bool(dropped)
         return self._cmd_gen is not None and self._cmd_gen < self._gen
 
     # ---- "terminate" from the end of speech on (stress test 2026-11-18) ----------------
@@ -346,7 +353,8 @@ class Jarvis:
     def handle(self, text: str, meta: dict | None = None) -> None:
         """meta (from the listener): the wake word's scores, the PC sound check, and the
         second speech recogniser's hearing ("alt")."""
-        text = text.replace("﻿", "").strip()
+        from . import passwords
+        text, meta = passwords.guard(text.replace("﻿", "").strip(), meta)
         if not text or self._stopping:
             self.command_dropped((meta or {}).get("gen"))   # nothing to run: not in flight
             return
@@ -368,7 +376,8 @@ class Jarvis:
                 if stop_box:
                     if self.follow_up and not self._superseded():
                         # It came as a question went up: the stop wins (a design rule).
-                        log.info("stop word: dropping the question %r", self.follow_up)
+                        log.info("stop word: dropping the question %r",
+                                 titlemask.line(str(self.follow_up)))
                         self.cancel_follow_up()
                     self.overlay.hide()
                 self._cmd_gen = None             # no command in progress (_superseded)
@@ -421,10 +430,13 @@ class Jarvis:
     def request_stop(self) -> None:
         """The owner said the stop word: cancel the command in progress, if any, also one
         still being turned into text (in flight)."""
+        if self.control is not None:
+            return self.control.stop_word()
         with self._stop_lock:
             if self._flight is not None:
                 self._flight["stop"] = True
             self._cancel.set()
+        timing.mark("stop")
 
     def prefetch_context(self) -> None:
         """Called when the listener starts listening: read which YouTube videos are open
@@ -476,7 +488,10 @@ class Jarvis:
         if box is None:
             self.prefetch_context()
             box = self._ctx
+        t0, times = time.monotonic(), timing.current()
         box["done"].wait(1.5)
+        if times is not None:
+            times.add("context_wait", (time.monotonic() - t0) * 1000)
         self._ctx = None
         return box["text"]
 
@@ -490,7 +505,7 @@ class Jarvis:
             from .voicelog import rotate_if_big
             rotate_if_big(path)                  # over ~20 MB: kept as .1, a new one starts
             from .redact import scrub            # a password typed from Telegram: dots
-            clean = scrub(entry)
+            clean = titlemask.said(scrub(entry))  # a code, password or card number he said
             with open(path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(clean, ensure_ascii=False) + "\n")
             from . import patterns               # "what he usually does next" (2026-11-24)
@@ -513,7 +528,8 @@ class Jarvis:
         entry["outcome"] = "stopped"
         self._pending = None
         self.follow_up = None
-        self.memory.note(text, "stopped")
+        if not getattr(self._cmd_gen, "dropped", False):     # control mode: maybe only talk
+            self.memory.note(text, "stopped")
         self._flash("Stopped.")
 
     # ---- the pipeline after speech-to-text --------------------------------
@@ -525,9 +541,11 @@ class Jarvis:
                 time.monotonic() - pending["at"] > self.ANSWER_WITHIN_S:
             # A question nobody answered must not turn a much later wake into its
             # "answer" (review 2026-11-17: it could stay pending for hours).
-            log.info("dropping the old question %r", pending.get("question"))
+            log.info("dropping the old question %r", titlemask.line(pending.get("question") or ""))
             pending = None
         meta = meta or {}
+        timing.run(meta.get("times"))
+        realtime.run(meta.get("way"))
         entry = {"t": time.strftime("%Y-%m-%d %H:%M:%S"), "heard": text,
                  "answering": pending["question"] if pending else None}
         if meta.get("alt"):
@@ -578,20 +596,63 @@ class Jarvis:
             replaced = self._superseded()
             if replaced:
                 # The new listen owns the turned-down sound and any question now.
-                entry["replaced"] = "a second Hey Jarvis"
+                entry["replaced"] = "stopped or changed in control mode" \
+                    if "control" in meta else "a second Hey Jarvis"
                 self._pending = None
                 self.follow_up = None
-            elif self._duck is not None and self._pending is None:
+            elif self._duck is not None and self._pending is None and \
+                    not (self.control is not None and self.control.hearing_him()):
                 # Done (not waiting for an answer): the turned-down sound comes back.
                 self.end_duck(pause=False)
-            self._log_command(entry)
-            self._learn_after(entry)
-            if not pending:
+            times = meta.get("times")
+            timing.over(times)
+            if meta.get("early") is not None:
+                meta["early"].drop()             # what nobody confirmed is undone, counted
+            # Only the log's word for it: a screen task that didn't get there is "failed".
+            logged = self._honest(entry)
+            if "control" in meta:
+                entry["mode"] = logged["mode"] = "control"
+            if not (entry.get("outcome") == "halted" or meta.get("no_wake") and (      # (a long job: one row, at its end)
+                    "tool" not in entry or
+                    str(entry.get("outcome", "ignored")).startswith("ignored"))):
+                # Control mode, no "Hey Jarvis": talk that only sounded like a request, or
+                # that was dropped before anything was decided, is not kept.
+                self._log_command(logged)
+                self._learn_after(entry)
+            if "control" in meta:
+                meta["control"].append(entry)
+            self._work_out(times)
+            timing.finish(times, logged)
+            if not pending and "control" not in meta:
                 self._learn(entry)
             if not replaced:
                 self._credit_note(entry)
                 self._phrase_note(entry)
                 self._learn_note(entry)
+
+    @staticmethod
+    def _honest(entry: dict) -> dict:
+        """The entry for the log. A screen task answers in plain words also when it failed,
+        so its outcome read "done: I couldn't ..." and was counted and learnt from as a
+        success (2026-12-21). What Jarvis does next is not changed by this: no second try,
+        no more spend."""
+        out = str(entry.get("outcome") or "")
+        reps = [r for r in entry.get("agent") or [] if isinstance(r, dict)]
+        if out.startswith("done") and any(not r.get("done") and not r.get("asks")
+                                          for r in reps):
+            return dict(entry, outcome="failed" + out[4:])
+        return entry
+
+    def _work_out(self, times) -> None:
+        """For the timing record, after the command: when his last word ended, and from
+        which live text on the local lanes would have chosen the same (nothing runs)."""
+        if times is None:
+            return
+        mode = self.cfg["commands"].get("mode", "model")
+        try:
+            times.work_out(lambda t: timing.lane_choice(t, mode))
+        except Exception:
+            log.debug("timing: couldn't work out the hearing", exc_info=True)
 
     def _learn_note(self, entry: dict) -> None:
         """After a command that did something: the nightly review's line ("Learnt 3 fixes
@@ -636,6 +697,8 @@ class Jarvis:
             return False
         if getattr(self, "_held_box", False) or self.is_away():
             return True              # a held box (timer) or away mode waits for him
+        if self.control is not None:
+            return self.control.can_pause()      # his click pauses the task, once
         running = self._busy.locked() and not self._handle_done
         if not (running or lis.state != "idle" or self.follow_up):
             return False
@@ -657,6 +720,11 @@ class Jarvis:
                          else "pressed a key")
             except Exception:
                 log.exception("turning away mode off")
+        if self.control is not None:
+            if held and not away:
+                self.overlay.hide()
+            self.control.touched()
+            return
         running = self._busy.locked() and not self._handle_done
         if (held or away) and not (running or (lis is not None and lis.state != "idle")
                                    or self.follow_up):
@@ -677,6 +745,8 @@ class Jarvis:
         Also while the command is still being turned into text (in flight). Not once
         handle() is past its last box: "Stopping" would open the box with nothing left
         to stop and nothing to hide it (stress test 2026-11-18)."""
+        if self.control is not None:
+            return self.control.stop_word()
         with self._stop_lock:
             flight = self._flight
             if flight is not None:
@@ -787,24 +857,124 @@ class Jarvis:
                        on_answer=pending.get("on_answer"))
         return True
 
+    def _open_control(self, text: str, meta: dict, entry: dict) -> bool:
+        """"Hey Jarvis, open control mode", only with [control_mode] enabled = true."""
+        from . import control_mode
+        if self.control is not None or self.listener is None:
+            return False
+        rest = ""
+        if not control_mode.opens(text, meta.get("alt")):
+            # "open control mode and open calculator", or a gap too short to split them:
+            # the mode opens, the rest is his first request (never from an unsure wake).
+            if meta.get("unsure"):
+                return False
+            words = str(text or "").split()
+            for k in range(3, min(len(words), 6)):
+                head = " ".join(words[:k])
+                if control_mode.in_full(head) and control_mode.meaning(head)[0] == "start":
+                    rest = re.sub(r"^(?:and|then|also)\b[ ,]*", "", " ".join(words[k:]).lstrip(" ,."),
+                                  flags=re.I).strip()
+                    break
+            if not rest:
+                return False
+        elif meta.get("unsure") and not control_mode.in_full(text):
+            return False                         # maybe talk: only the whole phrase counts
+        from . import control_start
+        if control_start.comes_first(self.cfg):  # nobody has switched it on here yet
+            if meta.get("unsure"):
+                return False
+            said = control_start.first(self)
+            if said:
+                self._ctx = None
+                entry.update(tool="control_mode", source="rule", outcome="told what control mode is")
+                self._flash(said, reading=True, full=True, hold=None if said == control_start.KEY else control_start.READ_S)
+                return True
+        from .control_live import ControlLive
+        self._ctx = None
+        entry.update(tool="control_mode", source="rule", outcome="done")
+        if not isinstance(self.overlay, _BoxGate):
+            self.overlay = _BoxGate(self.overlay, self)      # a stopped task's box goes nowhere
+        ControlLive(self, self.listener).start()
+        # Not _flash: that kept the listener deaf for the 4.5 s it showed (22 Dec 2026).
+        talk = getattr(self.control, "talk", None)
+        if talk is not None:
+            from . import control_voice
+            talk.voiceless = control_start.VOICE if control_voice.missing() else ""
+        self.control.note("Control mode is on. Say \"exit control mode\" or hold Esc to end it.")
+        if rest:
+            c, now = self.control, time.monotonic()
+            c._uid += 1
+            c._do(c.session.hear(control_mode.Heard(rest, now, now, uid=c._uid, wake=True)))
+        return True
+
+    def _control_order(self, text: str, meta: dict, entry: dict) -> bool:
+        """"Set the control mode limit to 300", "turn control mode off for good" (jarvis.control_start)."""
+        if "control mode" not in str(text).lower() or meta.get("unsure") or meta.get("no_wake") or self.listener is None:
+            return False
+        from . import control_start
+        what = control_start.order(text)
+        if what is None or what[0] == "off" and self.control is not None:
+            return False
+        said = control_start.carry_out(self, what)
+        entry.update(tool="control_mode", source="rule", outcome="done")
+        if self.control is not None:
+            self.control.note(said)
+        else:
+            self._flash(said, reading=True, full=True)
+        return True
+
+    def _give_way(self, name: str) -> bool:
+        """Control mode, right before the action `name`: wait here while he uses the PC.
+        True: the task was stopped or changed meanwhile. Outside the mode always False."""
+        if self.control is None:
+            return False
+        self.control.before_action(name)
+        return self._cancel.is_set()
+
     def _decide_and_act(self, text: str, hold: float, pending: dict | None,
                         entry: dict, meta: dict | None = None) -> None:
         meta = meta or {}
+        if meta.get("job") is not None:          # control mode: a long job goes on where it stood
+            self.control.talk.handle(text, None, entry, meta)
+            return
         if commands.stop_in_request(text, self.cfg["general"].get("stop_word", "terminate")):
             self._ctx = None
             return self._stopped(text, entry)
+        mode = self.cfg.get("control_mode") or {}
+        if (mode.get("enabled") or mode.get("offer")) and self._open_control(text, meta, entry):
+            return
+        if self._control_order(text, meta, entry):
+            return
         from .agent import allowed_ahead
         rest = allowed_ahead(text)
         if rest:
             # "..., allowed allowed" in the command itself: his OK for this command,
-            # asked for nothing again (design note). Never from an unsure wake.
+            # asked for nothing again (design note). Never from an unsure wake,
+            # nor from talk in control mode without "Hey Jarvis".
             text = rest
             alt_rest = allowed_ahead(meta.get("alt"))
             meta = dict(meta, alt=alt_rest or meta.get("alt"))
-            if not meta.get("unsure"):
+            if "control" in meta:
+                meta["said_allowed"] = True      # control mode weighs it itself
+            if not meta.get("unsure") and not meta.get("no_wake"):
                 meta["pre_allowed"] = True
                 entry["pre_allowed"] = True
                 log.info("allowed in the command itself: %r", text)
+        talk = getattr(self.control, "talk", None) if "control" in meta else None
+        if talk is not None:
+            left = talk.handle(text, pending, entry, meta)
+            if left is True:
+                return                           # control mode's conversation took it
+            if left:                             # it did the rest: only this is still to do
+                text, meta["alt"] = left, None
+        early = meta.get("early")
+        if early is not None:
+            # Already done from the live text (jarvis.early): kept only when the final
+            # words ask for exactly that, else undone here, before anything else.
+            kept = early.settle(text, meta.get("alt"))
+            if kept is not None:
+                return self._already_done(text, *kept, entry, meta)
+        timing.mark("lanes")
         mode = self.cfg["commands"].get("mode", "model")
         decided = commands.match(text, mode)
         if decided is None and meta.get("alt"):
@@ -833,7 +1003,7 @@ class Jarvis:
             # fills the request it came from, "the one that's already open" plays it.
             from . import answers
             if answers.is_cancel(text, meta.get("alt")):
-                log.info("%r: never mind to %r", text, pending.get("question"))
+                log.info("%r: never mind to %r", text, titlemask.line(pending.get("question") or ""))
                 entry.update(tool="answer_cancel", source="answer",
                              outcome="cancelled by his answer")
                 self.memory.note(pending.get("request") or text, "he said never mind")
@@ -875,7 +1045,7 @@ class Jarvis:
                     if said:
                         merged = {"kind": "option", "text": said, "alt": said}
             if merged:
-                log.info("answer %r to %r read as %r (%s)", text, pending.get("question"),
+                log.info("answer %r to %r read as %r (%s)", text, titlemask.line(pending.get("question") or ""),
                          merged["text"], merged["kind"])
                 entry["followup"] = {"kind": merged["kind"], "said": merged["text"]}
                 meta2 = dict(meta, alt=merged.get("alt"))
@@ -983,7 +1153,17 @@ class Jarvis:
                     self._ctx = None
                     decided, source = got, "split"
         if decided is None:
+            if pending and talk is not None and self.road is None:
+                # Not plainly an answer to a lane's question: Claude in control mode reads both.
+                left = talk.handle(text, None, entry, dict(meta, asked=pending))
+                if left is True:
+                    return
+                text = left or text
+        if decided is None:
+            timing.mark("lanes_done")            # no local lane took it
             notes = [self._context_now()]
+            if self.control is not None and "control" in (meta or {}):
+                notes.append(self.control.recent())
             if pending:
                 notes.append(f'Earlier the user said: "{pending["request"]}". You asked: '
                              f'"{pending["question"]}". The request below is their answer; '
@@ -1116,11 +1296,21 @@ class Jarvis:
                     entry["model_said"] = list(decided)
                     entry["unsure_drop"] = True
                     decided = kept
+        timing.mark("decided")
         name, args = decided
+        if talk is not None and self.road is None and self._weighed(name, args, entry):
+            # Control mode: an answer to a lane's question never starts what its table wouldn't.
+            log.info("control mode: %s isn't one to do at once", name)
+            left = talk.handle(text, None, entry, dict(meta, asked=pending)) if pending else False
+            if left is not True:
+                entry["outcome"] = "failed: not done this way"
+                self._flash(self.road() if self.road else "I didn't do that. Say it another way.",
+                            error=True, heard=text)
+            return
         # For the tools: his words (a fixed action that fails tries them on screen) and
         # whether the screen agent may run for this command at all.
         self.tools.heard = text if name != "steps" else None
-        self.tools.screen_allowed = not meta.get("unsure")
+        self.tools.screen_allowed = not meta.get("unsure") and self.road is None
         self.tools.agent_report = None
         entry.update(tool=name, args=args, source=source)
         log.info("heard %r -> %s %s (%s)", text, name, args, source)
@@ -1187,7 +1377,7 @@ class Jarvis:
                 self._pending = dict(pending, kept=True)
                 self.follow_up = pending["question"]
                 entry["outcome"] = "ignored (question kept)"
-                log.info("not an answer; still waiting for one to %r", pending["question"])
+                log.info("not an answer; still waiting for one to %r", titlemask.line(pending["question"]))
                 self.overlay.message(pending["question"], status="Jarvis asks")
                 return
             if entry.get("unsure_drop"):
@@ -1202,9 +1392,11 @@ class Jarvis:
                 self.overlay.message("Didn't catch that.", status="Jarvis")
                 time.sleep(0.9)
             # Not sure it was him at all (a show, other people): just go away quietly.
-            self.overlay.hide().wait(1.0)
+            if self.control is None or not self.control.noting():   # a limit note stays up
+                self.overlay.hide().wait(1.0)
             return
 
+        timing.mark("usable")                # validated and past the checks
         if plan.ask:
             return self._ask_back(text, plan.ask, pending, entry, plan.before_ask)
 
@@ -1236,6 +1428,7 @@ class Jarvis:
             return self._stopped(text, entry)
         if prefetch:
             prefetch.join(timeout=4)
+        self._give_way(name)
         if self._cancel.is_set():
             return self._stopped(text, entry)
 
@@ -1251,6 +1444,7 @@ class Jarvis:
             self.end_duck(pause=True, wait=True)
         elif name == "screen_task":
             self._before_screen_task(args, entry)
+        self._note_start(name, args)
         t_act = time.monotonic()
         result = self._run_plan(plan, text, linger=linger, shown_at=shown)
         # How long the action itself took, for the next speed pass (2026-11-24: the log
@@ -1279,7 +1473,8 @@ class Jarvis:
         entry["outcome"] = "done" + (f": {result}" if isinstance(result, str) and result else "")
         if self._resume_after(name, args, result):
             entry["resumed"] = True
-        self.memory.note(text, plan.label or name)
+        self.memory.note(text, f"failed: {result}" if self._screen_failed(entry)
+                         else plan.label or name)
         self._ran(text, name, args, meta, did=plan.label)
         if isinstance(result, str) and result:
             # The spend list, credit and "how much is local" answers are read, not
@@ -1321,22 +1516,65 @@ class Jarvis:
         entry["brain_error"] = f"{type(err).__name__}: {str(err)[:200]}"
         entry["outcome"] = "error: the brain failed"
         log.exception("the brain failed on %r", text)
+        if self.road is not None:
+            return self._flash(self.road(), error=True, heard=text)
         self._flash(f'"{text}"\nI couldn\'t decide this: Claude and the backup brain '
                     f"both failed ({type(err).__name__}). Details are in data/jarvis.log.",
                     error=True)
 
+    def _already_done(self, text: str, hit: tuple, label: str, entry: dict,
+                      meta: dict) -> None:
+        """The final words of a command that jarvis.early already carried out: the box,
+        the log and the memory as for any local command, nothing done twice."""
+        name, args = hit
+        self._ctx = None
+        entry.update(tool=name, args=args, source="fast", brain="fast", model_ms=0,
+                     outcome="done")
+        for m in ("decided", "usable", "dispatch", "done"):
+            timing.mark(m)
+        timing.returned(None, False)
+        log.info("heard %r -> %s %s, already done", text, name, args)
+        self._feed_second_brain(text, name, args, meta)
+        self.overlay.final(text, label)
+        self.memory.note(text, label)
+        self._ran(text, name, args, meta, did=label)
+        self._linger(time.monotonic(), self._pace(name, args, meta, self.cfg["overlay"][
+            "hold_ms"] / 1000)[1])
+        self.overlay.hide()
+
     def _ask_brain(self, text: str, meta: dict, pending: dict | None, context: str | None,
                    entry: dict, t0: float) -> tuple:
         """Claude (or the backup brain) decides; the command log gets who and how long."""
+        early = meta.get("early")
+        if early is not None and not pending and not meta.get("unsure"):
+            # Asked while he was finishing (jarvis.early): the answer to these very words.
+            got = early.take(text, meta, self._cancel)
+            if got is not None:
+                if self.control is not None and meta.get("no_wake"):
+                    self.control.used_early()    # a used answer, "ignore" too, counts
+                entry["model_ms"] = round((time.monotonic() - t0) * 1000)
+                entry["brain"] = self.brain.last_source = "claude"
+                return got
+            if self._cancel.is_set():
+                return "ignore", {}              # stopped while waiting: never asked again
+        if self.control is not None and meta.get("no_wake"):
+            if not self.control.may_ask():
+                return "ignore", {}
+            self.control.called_without_wake()   # its price joins the month's
         decided = self.brain.decide(text, self.memory, context=context,
                                     alt=meta.get("alt"), answering=bool(pending),
                                     hindi=meta.get("hindi") or None,
                                     last=self._last_for_brain(),
                                     # rule 75 part B: a sure wake with a plain request
                                     # is trusted by has_evidence (2026-11-27)
-                                    sure=not meta.get("unsure"))
+                                    # In control mode words that read as a request on
+                                    # their own count as much (2026-12-22).
+                                    sure=not (meta.get("unsure") or
+                                              meta.get("no_wake") and not meta.get("asks")))
         entry["model_ms"] = round((time.monotonic() - t0) * 1000)
         entry["brain"] = getattr(self.brain, "last_source", "local")   # claude / local
+        if entry["brain"] == "local":
+            timing.retry("backup")
         # Did this command load the backup brain, why and how long (backup_loaded,
         # backup_load_ms, backup_why; design note: it loads only when needed).
         facts = getattr(self.brain, "last_backup", None)
@@ -1363,6 +1601,9 @@ class Jarvis:
         lane = getattr(self, "lane", None)
         if lane is None or pending or meta.get("unsure"):
             return None
+        from .brain import taught_first
+        if taught_first(text, meta.get("alt")):
+            return None                  # his rule came later: Claude reads it
         try:
             hit = lane.lookup(text, meta.get("alt"), now, unsure=bool(meta.get("unsure")),
                               answering=bool(pending))
@@ -1391,6 +1632,17 @@ class Jarvis:
         from . import extras
         return extras.enabled()
 
+    road = None      # control mode, while Claude can't be reached: road(tool, args) -> why it isn't done, or ""
+
+    @staticmethod
+    def _weighed(name: str, args: dict, entry: dict) -> bool:
+        """Does control mode's own table stop this, or one step of it? (The password lane asks by itself.)"""
+        from . import control_gate
+        steps = [(s.get("tool"), s.get("args") or {}) for s in args.get("steps", [])] if name == "steps" else \
+            [(name, args)]
+        return any(n != "password" and control_gate.tool(n, a, feature=entry.get("lane") == "feature") is not None
+                   for n, a in steps)
+
     def _plan_for(self, name: str, args: dict):
         """The Plan for any decided action: the spend tracker and "resume Claude /
         ElevenLabs" (jarvis.spend), "how much is local now" (jarvis.learnlocal), the
@@ -1398,6 +1650,11 @@ class Jarvis:
         other action is tools.py's."""
         from .spend import plan as spend_plan
         from .guardian import plan as guardian_plan
+        from .guided import REFUSED, refuses
+        if refuses(name, args):
+            raise ToolError(REFUSED)             # his guided mic test runs: safe list only
+        if self.road is not None and self.road(name, args):
+            raise ToolError(self.road(name, args))
         plan = spend_plan(name, args) or self._local_plan(name, args) or \
             guardian_plan(name, args)
         if plan is None and self._extras_on():
@@ -1493,6 +1750,13 @@ class Jarvis:
         try:
             from . import habits, quicklane, selflearn
             if not habits.enabled() and not quicklane.enabled() and not selflearn.enabled():
+                return None
+            from .brain import taught_first
+            if taught_first(text, alt):
+                # Learnt before he taught the rule: Claude decides, with his rules.
+                if entry is not None:
+                    entry["habit"] = {"hit": None, "why": "a rule he taught"}
+                log.info("habit lane: %r is in a rule he taught: Claude decides", text)
                 return None
             waiting = False
             if self._extras_on():
@@ -1594,11 +1858,11 @@ class Jarvis:
         """Run one decided action inside the command already in progress (no new box
         flow): every plan's own checks apply; an easier-tier Confirm runs only with his
         "allowed, allowed" for the whole command (pre_allowed), else it comes back."""
-        from .tools import Confirm, Question
+        from .tools import Confirm, Failed, Question
         if name in ("ignore",):
             return None
         if name == "steps":
-            out = []
+            out, failed = [], False
             for st in args.get("steps", []):
                 # Claude's steps are {"tool", "args"} dicts; unpacking one gave its keys
                 # ("tool", "args") and every multi-step Telegram / routine command failed
@@ -1613,7 +1877,10 @@ class Jarvis:
                     return r
                 if r:
                     out.append(str(r))
-            return " ".join(out)
+                    failed = failed or isinstance(r, Failed)
+            # One step that failed: the command failed (it was learnt as a success and got
+            # the "worked" buttons on Telegram, 2026-12-22).
+            return Failed(" ".join(out)) if failed else " ".join(out)
         plan = self._plan_for(name, args)
         if plan.ask:
             return Question(plan.ask)
@@ -1624,7 +1891,7 @@ class Jarvis:
         result = plan.run()
         n = 0
         while isinstance(result, Confirm) and pre_allowed and n < self.PRE_ALLOWED_MAX:
-            log.info("%s: %r allowed ahead", source, result.question)
+            log.info("%s: %r allowed ahead", source, titlemask.line(result.question))
             result = result.resume()
             n += 1
         return result
@@ -1649,6 +1916,7 @@ class Jarvis:
         """His answer to a feature module's question (tools.Question.on_answer). False when
         the module says the words aren't its answer (they then run as a new command)."""
         from .tools import Confirm, Failed, Question
+        self.tools.screen_allowed = not meta.get("unsure")       # not the asking command's
         try:
             result = pending["on_answer"](text)
         except Exception:
@@ -1740,6 +2008,8 @@ class Jarvis:
                 or not str(entry.get("outcome", "")).startswith("done"):
             return
 
+        seen = timing.later()                    # its answer goes in the timing record
+
         def work() -> None:
             time.sleep(self.MEDIA_CHECK_S)
             try:
@@ -1749,7 +2019,9 @@ class Jarvis:
                 ok = media_check("media", args, sessions)
             except Exception:
                 log.debug("media check failed", exc_info=True)
+                seen(None)
                 return
+            seen(ok)
             if ok is None:
                 return
             # App kinds only, never titles: a title can hold any word ("failed").
@@ -1799,7 +2071,8 @@ class Jarvis:
         try:
             # The quick lane (jarvis.quicklane, 2026-11-24) shares the habit lane's hook.
             from . import quicklane
-            quicklane.enable(bool((self.cfg.get("quick") or {}).get("enabled", True)))
+            quicklane.enable(bool((self.cfg.get("quick") or {}).get("enabled", True)),
+                             names=lambda: [a["Name"] for a in self.tools._apps])
             log.info("quick lane: %s", "on" if quicklane.enabled() else "off")
             # His habits as context (jarvis.patterns, 2026-11-24), saved in data/.
             from . import patterns
@@ -1975,6 +2248,16 @@ class Jarvis:
                          (args.get("op") or "play") not in self._PLAYING_OPS[name])
                 and not (name == "open_place" and not plan.label.startswith("▶")))
 
+    def _note_start(self, name: str, args) -> None:
+        """An open command is about to run: "close it" will mean only a window new since now."""
+        if self.control is None:
+            return
+        try:
+            from . import wincontrol
+            wincontrol.note_start(name, args)
+        except Exception:
+            log.debug("couldn't note the windows before the command", exc_info=True)
+
     def _run_steps(self, text: str, steps: list[dict], hold: float, pending: dict | None,
                    entry: dict, meta: dict | None = None) -> None:
         """Two or more actions from one request, in the order asked (design note
@@ -2000,6 +2283,7 @@ class Jarvis:
             return self._stopped(text, entry)
         notes, failed_steps = [], 0
         for i, (name, args, plan) in enumerate(plans):
+            self._give_way(name)
             if self._cancel.is_set():
                 return self._stopped(text, entry)
             if plan.ask:
@@ -2015,6 +2299,7 @@ class Jarvis:
             elif name == "screen_task":
                 self._before_screen_task(args, entry)
             log.info("step %d of %d: %s %s", i + 1, len(plans), name, args)
+            self._note_start(name, args)
             result = self._run_plan(plan, text, hide=False)      # hidden after the last
             self._take_agent_report(entry)
             if isinstance(result, Failed):
@@ -2023,11 +2308,16 @@ class Jarvis:
                 if self._cancel.is_set():
                     return self._stopped(text, entry)
             if isinstance(result, Confirm):
+                result = self._run_given(text, result, entry, meta)
+                if self._cancel.is_set():
+                    return self._stopped(text, entry)
+            if isinstance(result, Confirm):
                 # The steps before it ran; this one waits for "allowed, allowed" (the
                 # steps after it are dropped: the owner can ask for them again).
                 return self._ask_confirm(text, result, entry, meta)
             if isinstance(result, Question):
-                return self._ask_back(text, result.text, pending, entry)
+                return self._ask_back(text, result.text, pending, entry,
+                                      on_answer=getattr(result, "on_answer", None))
             if isinstance(result, str) and result:
                 notes.append(result)
                 if isinstance(result, Failed):
@@ -2055,11 +2345,12 @@ class Jarvis:
         Returns (name, args, plan, result) of what ran last. A stop word ends it at once."""
         from . import progress, second_try
         same = (name, args, plan, failed)
-        if getattr(self, "dry_run", False) or self._cancel.is_set() or \
+        if self.road is not None or getattr(self, "dry_run", False) or self._cancel.is_set() or \
                 not (getattr(self.brain, "client", None) is not None):
             return same
         label = plan.label or text
         progress.set_sink(lambda st, msg=None: self.overlay.working(st, msg or label))
+        timing.retry("second_try")
         try:
             progress.say(second_try.THINKING, label)
             box: dict = {}
@@ -2087,6 +2378,8 @@ class Jarvis:
             log.info("second try: nothing different to try for %r", text)
             return same
         name2, args2 = picked
+        if self.control is not None and "control" in (meta or {}) and self._weighed(name2, args2, {}):
+            return same
         try:
             plan2 = self.tools.plan(name2, args2)
         except ToolError as e:
@@ -2102,6 +2395,8 @@ class Jarvis:
         if name2 == "screen_task":
             self._before_screen_task(args2, entry)
         self.overlay.working("Trying another way", plan2.label or text)
+        if self._give_way(name2):
+            return same
         result2 = self._run_plan(plan2, text, hide=hide)
         self._take_agent_report(entry)
         entry["tool"], entry["args"] = name2, args2
@@ -2145,8 +2440,12 @@ class Jarvis:
         progress.set_sink(report)
         threading.Thread(target=slow, daemon=True).start()
         try:
+            timing.mark("usable")
+            timing.mark("dispatch")
             result = None if self.dry_run else plan.run()
+            timing.returned(result, isinstance(result, Failed))
         finally:
+            timing.mark("done", last=True)
             with lock:
                 finished.set()
             progress.set_sink(None)
@@ -2155,6 +2454,7 @@ class Jarvis:
                 if shown_at is not None:
                     self._linger(shown_at, linger)
                 self.overlay.hide()
+            timing.mark("closed", last=True)
         return result
 
     # ---- the smart wait (jarvis.pace) --------------------------------------------------
@@ -2175,6 +2475,8 @@ class Jarvis:
     def _linger(self, shown_at: float, linger: float) -> None:
         """Keep the box up until `linger` seconds after it showed the action. A second
         "Hey Jarvis" or "terminate" (the cut event) ends it at once."""
+        if self.control is not None and self.control.more_waits():
+            return
         left = pace.linger_left(shown_at, time.monotonic(), linger)
         if left > 0 and not self._superseded():
             self._cut_event().wait(left)
@@ -2221,6 +2523,13 @@ class Jarvis:
             self.tools.agent_report = None
             log.info("screen task: %s", rep)
 
+    @staticmethod
+    def _screen_failed(entry: dict) -> bool:
+        """Did the screen task that ran last say it did not get there? (It answers in plain
+        words then too, so the text alone looks like any other answer.)"""
+        reps = [r for r in entry.get("agent") or [] if isinstance(r, dict)]
+        return bool(reps) and not reps[-1].get("done") and not reps[-1].get("asks")
+
     def _answer_window(self, seconds: float | None) -> None:
         """How long the listener waits for an answer: `seconds` for "allowed, allowed",
         back to the usual 15 s with None (the listener reads cfg["stt"] each time)."""
@@ -2232,6 +2541,122 @@ class Jarvis:
         stt.setdefault("_answer_timeout_was", stt.get("answer_timeout", 15.0))
         stt["answer_timeout"] = float(seconds)
 
+    def _control_gives(self, text: str, confirm, entry: dict, meta: dict | None) -> bool:
+        """Is his spoken command in control mode the OK by itself (design note)? Only
+        for the ordinary kinds (agent.CONTROL_OK) his own words name (agent.words_fit),
+        never after an unsure wake, never for "close everything", and never for a command
+        from Telegram (no meta["control"])."""
+        from . import agent, wincontrol
+        if self.control is None or meta is None or "control" not in meta or \
+                meta.get("unsure") or getattr(confirm, "kind", "") not in agent.CONTROL_OK \
+                or wincontrol.closes_all(text):
+            return False
+        said = f"{text}. {meta.get('alt') or ''}"
+        if not agent.words_fit(confirm.kind, said, confirm.question):
+            return False
+        if confirm.kind == "close" and not entry.get("answering") and not \
+                wincontrol.says_close(said):
+            return False                    # Claude chose to close; his words didn't
+        hears = [h for h in (text, str((meta or {}).get("alt") or "")) if h.strip()]
+        if confirm.kind == "close" and not all(
+                self._close_words(h) for h in hears if wincontrol.says_close(h)):
+            return False                    # "close the drawer", "close the window it's cold"
+        if confirm.kind == "type" and not (
+                all(agent.types_as_command(h) for h in hears) and
+                agent.typed_text_in_words(said, confirm.question)):
+            return False                    # typing only on a sentence that starts as a command
+        if confirm.kind == "close" and not self._may_close(text, confirm, meta):
+            return False
+        line = getattr(getattr(meta.get("gen"), "task", None), "uid", 0)
+        if confirm.kind == "close" and line and wincontrol.unnamed_close(said) and \
+                line == self._bare_close_line:
+            log.info("control mode: the same spoken line already closed a window")
+            return False                    # early and final hearing of one line: one close
+        used = meta["pre_allowed_used"] = meta.get("pre_allowed_used", 0) + 1
+        if used > self.PRE_ALLOWED_MAX:
+            return False
+        log.info("control mode: his command is the OK for %r", titlemask.line(confirm.question))
+        recheck = getattr(confirm, "recheck", None)
+        if confirm.kind == "close" and recheck is not None and meta.get("no_wake"):
+            resume = confirm.resume        # checked again at the moment the key goes
+            def _resume_if_still_his(*a, **k):
+                if not recheck():
+                    log.info("control mode: the window changed, not closing %r", titlemask.line(confirm.question))
+                    return "I didn't close it: the window changed."
+                return resume(*a, **k)
+            confirm.resume = _resume_if_still_his
+        if confirm.kind == "close" and line and wincontrol.unnamed_close(said):
+            self._bare_close_line = line
+        confirm.given = True
+        entry["confirmed"], entry["confirm_asked"] = "control mode", confirm.question
+        return True
+
+    _bare_close_line = 0           # the utterance whose bare close was given (one per line)
+
+    _CLOSE_FILL = frozenset({"please", "jarvis", "ok", "okay", "hey", "now", "yaar", "bro", "can",
+                             "you", "could", "would", "kindly", "just", "karo", "kar", "do"})
+
+    @classmethod
+    def _close_words(cls, said: str) -> bool:
+        """Is one hearing of his words a close to run without a question: the WHOLE sentence
+        a bare close ("close it", "close that window", "band karo", with polite words), or
+        a close naming an open window or program ("close notepad", "close the downloads
+        folder")? "Close the drawer" and "close the window it's cold" ask."""
+        from . import wincontrol
+        got = wincontrol.match(said)
+        if got and got[0] == "close_thing" and got[1].get("what") in (
+                "it", "app", "tab", "folder", "several"):
+            return True
+        ok, seen = wincontrol._NO_NAME - {"other"} | cls._CLOSE_FILL, False
+        for part in re.split(r"[.,;:!?]+|\b(?:and|then|aur|phir)\b", (said or "").lower()):
+            t = wincontrol._norm(part)
+            if not t:
+                continue
+            if wincontrol.quit_talk(t):
+                return False
+            m = wincontrol._CLOSES.search(t) or wincontrol._HI_CLOSES.search(t)
+            if m:
+                seen = True
+                t = t[:m.start()] + " " + t[m.end():]
+            if not set(t.split()) <= ok:
+                return False
+        return seen
+
+    def _may_close(self, text: str, confirm, meta: dict) -> bool:
+        """Never a call that's on. "Close it" / "close the window" may be talk in the room:
+        only after "Hey Jarvis", or for the window his own last command dealt with."""
+        from . import wincontrol
+        if self._in_call() and wincontrol.ends_call(self.listener.pc_sound.call_app(),
+                                                    confirm.question):
+            return False
+        said = text if wincontrol.says_close(text) else str(meta.get("alt") or "")
+        rec = meta.get("front0")
+        if wincontrol.unnamed_close(said):
+            now = wincontrol.front_moved(rec)       # not the window he saw when he began
+            if now:
+                confirm.question = f"{confirm.question} (In front now: {now}.)"
+                log.info("control mode: the front window changed since he began: asking")
+                return False
+        if re.search(rf"\b{re.escape(whichbrowser.text('Close Brave with all'))} (?:\d+|its) tabs\b",
+                     confirm.question):
+            return False                            # a whole browser window: always ask
+        front = rec["hwnd"] if rec and rec.get("ok") else 0
+        if not meta.get("no_wake") or wincontrol.is_his_last(said=said, front=front):
+            return True
+        return not wincontrol.unnamed_close(said) and wincontrol.names_it(said, confirm.question)
+
+    def _run_given(self, text: str, result, entry: dict, meta: dict | None):
+        """One step's Confirm that control mode gives the OK for, done right here, so the
+        steps after it still run. Any other Confirm comes back as it is."""
+        while self.road is None and isinstance(result, Confirm) and self._control_gives(text, result, entry, meta):
+            self._give_way("confirmed")
+            if self._cancel.is_set():
+                return None
+            result = self._run_plan(Plan(result.question.rstrip("?"), result.resume), text,
+                                    hide=False)
+            self._take_agent_report(entry)
+        return result
+
     def _ask_confirm(self, text: str, confirm, entry: dict, meta: dict | None = None) -> None:
         """Ask for "allowed, allowed" before an easier-tier action; listen for it without
         the wake word (the same path as Jarvis's questions, 20 s). Never after an unsure
@@ -2239,15 +2664,23 @@ class Jarvis:
         command goes quietly (review 2026-11-18: "like this video" asked a question that
         always ended "Not confirmed")."""
         meta = meta if meta is not None else {}
+        if self.road is not None:
+            entry["outcome"] = f"failed: {self.road()}"
+            return self._flash(self.road(), error=True, heard=text)
+        talk = getattr(self.control, "talk", None) if "control" in meta else None
+        if talk is not None and talk.asks(text, confirm, entry, meta):
+            return
+        if self._control_gives(text, confirm, entry, meta):
+            return self._run_confirmed(text, text, confirm, entry, meta)
         if meta.get("pre_allowed") and not meta.get("unsure"):
             used = meta.get("pre_allowed_used", 0) + 1
             meta["pre_allowed_used"] = used
             if used <= self.PRE_ALLOWED_MAX:
-                log.info("allowed ahead: %r", confirm.question)
+                log.info("allowed ahead: %r", titlemask.line(confirm.question))
                 entry["confirmed"], entry["confirm_asked"] = True, confirm.question
                 return self._run_confirmed(text, text, confirm, entry, meta)
         if (meta or {}).get("unsure"):
-            log.info("unsure wake: not asking to confirm %r", confirm.question)
+            log.info("unsure wake: not asking to confirm %r", titlemask.line(confirm.question))
             entry["outcome"] = "ignored (unsure wake: needs a clear Hey Jarvis to confirm)"
             entry["confirm_dropped"] = confirm.question
             self.overlay.hide()
@@ -2258,7 +2691,7 @@ class Jarvis:
         entry["outcome"] = f"asked to confirm: {confirm.question}"
         entry["confirm_asked"] = confirm.question
         self.memory.note(text, f"asked to confirm: {confirm.question}")
-        log.info("asking to confirm: %r", confirm.question)
+        log.info("asking to confirm: %r", titlemask.line(confirm.question))
         self._answer_window(float((self.cfg.get("agent") or {}).get("confirm_listen_s", 20)))
         self.overlay.message(question, status="Jarvis asks")
         self.follow_up = question
@@ -2302,7 +2735,7 @@ class Jarvis:
             self.memory.note(pending["request"], "not confirmed: nothing done")
             self._flash("Not confirmed, so I didn't do it.")
             return
-        log.info("confirmed: %r", confirm.question)
+        log.info("confirmed: %r", titlemask.line(confirm.question))
         return self._run_confirmed(text, pending["request"], confirm, entry, meta)
 
     # A reply that sounds like "allowed, allowed" but wasn't heard as it: one more try.
@@ -2327,21 +2760,35 @@ class Jarvis:
         """The OK'd action: after his separate "allowed, allowed", or given ahead in the
         command itself (meta["pre_allowed"])."""
         entry["tool"], entry["source"] = "confirmed", "owner"
-        plan = Plan(f"Allowed  ·  {confirm.question.rstrip('?')}", confirm.resume)
+        plan = Plan(("" if getattr(confirm, "given", False) else "Allowed  ·  ") +
+                    confirm.question.rstrip("?"), confirm.resume)
         self.overlay.final(said, plan.label)
+        self._give_way("confirmed")
         if self._cancel.is_set():
             return self._stopped(said, entry)
         if self._duck is not None:
             self.end_duck(pause=False, wait=True)
-        result = self._run_plan(plan, request)
+        if self.control is not None and "control" in meta:
+            done, result = self.control.through_door(confirm.question, lambda: self._run_plan(plan, request))
+            if not done:
+                entry["outcome"] = "not done: he spoke first"
+                self.memory.note(request, "not done: he said something else first")
+                return self._flash("I didn't do it: you said something else first. Say it again if you want it.")
+        else:
+            result = self._run_plan(plan, request)
         self._take_agent_report(entry)
         if isinstance(result, Confirm):
             return self._ask_confirm(request, result, entry, meta)
         if isinstance(result, Question):
             return self._ask_back(request, result.text, None, entry)
-        entry["outcome"] = "done (confirmed)" + (
-            f": {result}" if isinstance(result, str) and result else "")
-        self.memory.note(request, f"done after 'allowed': {confirm.question}")
+        if isinstance(result, Failed) or self._screen_failed(entry):
+            # Remembered as sent, the brain later told him it was (2026-12-22).
+            entry["outcome"] = f"failed (confirmed): {result or 'not done'}"
+            self.memory.note(request, f"failed after 'allowed': {result or 'not done'}")
+        else:
+            entry["outcome"] = "done (confirmed)" + (
+                f": {result}" if isinstance(result, str) and result else "")
+            self.memory.note(request, f"done after 'allowed': {confirm.question}")
         if isinstance(result, str) and result:
             self._flash(result)
 
@@ -2476,6 +2923,8 @@ class Jarvis:
             seconds = 1.4
         if getattr(self, "listener", None) is None:
             time.sleep(seconds)             # typed commands: no second wake, no stop ear
+        elif self.control is not None:
+            self.control.let_read(cut, seconds)
         else:
             cut.wait(seconds)
         self.overlay.hide().wait(1.0)
@@ -2488,6 +2937,8 @@ class Jarvis:
             return
         self._stopping = True
         log.info("shutting down by voice")
+        if self.control is not None:
+            self.control.end(quiet=True)
         # Second Brain goes too (design note: "The shutdown thing is good"; nothing
         # keeps running after "shut down"). Sets its stop event and moves on.
         try:
@@ -2563,6 +3014,8 @@ class Jarvis:
             spend.enable(self.cfg.get("spend"))
         except Exception:
             log.exception("spend tracking didn't start")
+        realtime.configure(self.cfg.get("realtime"))
+        timing.enable(self.cfg.get("timing"))        # when each part happened (numbers)
         # A reply to a question that lists choices, matched to the choice he meant
         # (jarvis.replypick, design note: "NBX YL" for "NBX-YL"): free local match,
         # then the brain's own Claude client picks from the list. Off with [followup]
@@ -2622,7 +3075,7 @@ class Jarvis:
         # local Whisper and the idle replay. Real starts only (tests never call this).
         try:
             from . import games
-            games.configure(self.cfg.get("games"))
+            games.configure(self.cfg)
             games.start()
         except Exception:
             log.exception("the game watcher didn't start")
@@ -2880,6 +3333,7 @@ def main(argv: list[str] | None = None) -> None:
         _notice(DEFAULTS, f"config.toml has a mistake, so Jarvis didn't start: {e}. "
                           "Fix it, or copy config.example.toml again.")
         sys.exit(1)
+    whichbrowser.setup(cfg)             # the browser this PC has (config.toml's first)
     from . import config as _config
     if _config.LOADED_FROM is not None and _config.LOADED_FROM.name == "config.example.toml":
         # No config.toml: never run on other settings without a word (his own file

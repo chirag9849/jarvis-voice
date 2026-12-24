@@ -144,7 +144,7 @@ class StatusTests(Base):
         jarvis, sb = self.ctx.part("jarvis"), self.ctx.part("sb")
         ok, words = status.start_part(self.ctx, jarvis)
         self.assertFalse(ok)
-        self.assertIn("ANTHROPIC_API_KEY", words)
+        self.assertIn("Claude API key", words)             # the plain name, never the variable's
         self.world.env["ANTHROPIC_API_KEY"] = "k"
         self.world.on_spawn = lambda w, argv: w.mutexes.add("Local\\JarvisVoiceAssistant")
         self.world.on_spawn = lambda w, argv: w.mutexes.add("Local\\SbRun")

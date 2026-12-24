@@ -1,4 +1,5 @@
-"""Opening pages in Brave the way the owner expects:
+"""Opening pages in the browser (jarvis.whichbrowser: Brave for the owner; "Brave" in this
+file means whichever one it is) the way the owner expects:
   - Brave comes to the front (it used to open behind other windows)
   - if the page is already open in a tab, switch to that tab instead of a duplicate,
     and if it's a paused YouTube video, start it playing
@@ -13,7 +14,8 @@ import threading
 import time
 from pathlib import Path
 
-from . import sites
+from . import timing
+from . import sites, titlemask, whichbrowser
 from .winfocus import app_windows, bring_to_front
 
 log = logging.getLogger("jarvis")
@@ -23,17 +25,35 @@ def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^\w ]", " ", text.lower())).strip()
 
 
+_USED: list[tuple] = []                          # (window handle, runtime id) of tabs he was in, the last at the end
+
+
+def used_tab(hwnd, rid) -> None:
+    """He, or Jarvis for him, was in this tab: of several tabs of a site the last one is meant."""
+    if hwnd and rid:
+        key = (int(hwnd), tuple(rid))
+        _USED[:] = [k for k in _USED if k != key][-40:] + [key]
+
+
+def _used_at(win, tab) -> int:
+    """Its place among the used ones, 0: never."""
+    if not _USED:
+        return 0
+    key = (getattr(win, "NativeWindowHandle", None), _rid(tab))
+    return next((n for n, k in enumerate(_USED, 1) if k == key), 0)
+
+
 def find_tab(title: str, site: str | None = None):
     """(window, tab) whose tab name contains the page title, or None. site ("prime",
     "whatsapp": jarvis.sites): a tab OF that site, by the site's own title shape, never a
     tab whose title only mentions it (2026-11-21 20:49: "Open Prime Video" switched to a
     YouTube video named "... | Prime Video"); among them the one with the title in its
-    name, then the one showing in its window."""
+    name, then the one he was in last (used_tab), then the one showing in its window."""
     want = _norm(title or "")[:60]
     if site is None and len(want) < 4:
         return None
-    best, best_score = None, -1
-    for win in app_windows("brave.exe"):
+    best, best_score = None, (-1,)
+    for win in app_windows(whichbrowser.exe()):
         try:
             for ctrl in _tab_items(win):
                 name = ctrl.Name or ""
@@ -43,11 +63,11 @@ def find_tab(title: str, site: str | None = None):
                     continue
                 if sites.of_title(name) != site:
                     continue
-                score = 2 * bool(len(want) >= 4 and want in _norm(name)) + \
-                    (sites.clean(name) == sites.clean(getattr(win, "Name", "") or ""))
+                score = (bool(len(want) >= 4 and want in _norm(name)), _used_at(win, ctrl),
+                         sites.clean(name) == sites.clean(getattr(win, "Name", "") or ""))
                 if score > best_score:
                     best, best_score = (win, ctrl), score
-                if score == 3:
+                if score == (True, 0, True) and not _USED:
                     return best
         except Exception:
             log.debug("tab scan failed", exc_info=True)
@@ -116,7 +136,7 @@ def brave_tabs(wins=None) -> list[dict]:
     UI Automation windows when the caller has them. A window that can't be read is left
     out. ~5 ms a window once its tab strip is known, ~50 ms the first time."""
     out: list[dict] = []
-    for win in (app_windows("brave.exe") if wins is None else wins):
+    for win in (app_windows(whichbrowser.exe()) if wins is None else wins):
         try:
             showing = sites.clean(getattr(win, "Name", "") or "")
             for ctrl in _tab_items(win):
@@ -138,6 +158,7 @@ FILLER = {"the", "a", "an", "that", "this", "my", "video", "videos", "one", "i",
           "resume", "continue", "put", "start", "show", "go", "back", "to", "and", "can",
           "you", "please", "hey", "jarvis", "now", "for", "is", "browser", "tab", "where",
           "left", "off", "earlier", "had", "have", "been"}
+whichbrowser.track(FILLER)
 
 
 def _words(text: str) -> list[str]:
@@ -191,7 +212,7 @@ def video_tabs(query: str, lists: bool = False) -> list[dict]:
 
     want = [w for w in _words(query) if w not in FILLER]
     hits = []
-    for z, win in enumerate(app_windows("brave.exe")):
+    for z, win in enumerate(app_windows(whichbrowser.exe())):
         try:
             showing_url = None                         # read once per window, if needed
             for ctrl in _tab_items(win):
@@ -231,9 +252,10 @@ def open_videos_summary(limit: int = 8) -> str:
     hits = video_tabs("", lists=True)
     videos = [h for h in hits if not h["list"]]
     pages = [h for h in hits if h["list"]]
-    out = ("YouTube videos open in Brave (* = the tab on screen): " + " | ".join(
+    app = whichbrowser.name()                    # brain._tab_title_words reads "open in <it>"
+    out = (f"YouTube videos open in {app} (* = the tab on screen): " + " | ".join(
         ("* " if h["selected"] else "") + h["title"] for h in videos[:limit])
-        if videos else "No YouTube videos are open in Brave.")
+        if videos else f"No YouTube videos are open in {app}.")
     if pages:
         # Few words of its own: the brain reads words after "open in Brave" as titles.
         out += " YouTube list pages, not videos: " + " | ".join(
@@ -254,7 +276,7 @@ def switch_and_play(hit: dict) -> None:
     """Show that tab, bring Brave to the front and start the video if it's paused."""
     hit["tab"].GetSelectionItemPattern().Select()
     bring_to_front(hit["win"].NativeWindowHandle)
-    log.info("browser: switched to the open video %r", hit["title"])
+    log.info("browser: switched to the open video %r", titlemask.shown(hit["title"], whichbrowser.exe(), "youtube"))
     remember_tab("youtube", hit["win"], hit["tab"])      # the next YouTube request reuses it
     _play_if_paused(hit["win"], hit["tab"])
 
@@ -270,7 +292,7 @@ def _brave_sound(seconds: float) -> float:
     meters = []
     for s in AudioUtilities.GetAllSessions():
         try:
-            if s.Process and s.Process.name().lower() == "brave.exe":
+            if s.Process and s.Process.name().lower() == whichbrowser.exe():
                 meters.append(s._ctl.QueryInterface(IAudioMeterInformation))
         except Exception:
             continue
@@ -562,7 +584,7 @@ def tab_named(name: str) -> dict | None:
     if len(want) < 3:
         return None
     hits = []
-    for z, win in enumerate(app_windows("brave.exe")):
+    for z, win in enumerate(app_windows(whichbrowser.exe())):
         try:
             for ctrl in _tab_items(win):
                 full = ctrl.Name or ""
@@ -591,7 +613,7 @@ def front_page() -> dict | None:
     """The Brave window the owner is looking at (the one in front, else the one used
     last) and the address of the tab it shows: {"win", "url"}. None without Brave."""
     import ctypes
-    wins = app_windows("brave.exe")
+    wins = app_windows(whichbrowser.exe())
     if not wins:
         return None
     fg = ctypes.windll.user32.GetForegroundWindow()
@@ -635,7 +657,7 @@ def _play_opened(win) -> None:
     time.sleep(1.0)
     buf = ctypes.create_unicode_buffer(300)
     ctypes.windll.user32.GetWindowTextW(win.NativeWindowHandle, buf, 300)
-    s = _youtube_session(_video_title(re.sub(r"\s+-\s+Brave$", "", buf.value)))
+    s = _youtube_session(_video_title(re.sub(r"\s+-\s+Brave$", "", whichbrowser.bare(buf.value))))
     if s is not None and not s.playing:
         from .media import shared
         if shared().act("play", s):
@@ -651,16 +673,17 @@ def pick_on_page(n: int, hit: dict | None = None) -> str | None:
         try:
             hit["tab"].GetSelectionItemPattern().Select()
         except Exception:
-            log.info("browser: couldn't show the %r tab", hit["title"], exc_info=True)
+            log.info("browser: couldn't show the %r tab",
+                     titlemask.shown(hit["title"], whichbrowser.exe()), exc_info=True)
         win = hit["win"]
         time.sleep(0.4)                               # let the tab paint
     else:
         page = front_page()
         if page is None:
-            return "Brave isn't open."
+            return whichbrowser.text("Brave isn't open.")
         win = page["win"]
     if not _bring_up(win):
-        return "I couldn't bring Brave up to look at the list."
+        return whichbrowser.text("I couldn't bring Brave up to look at the list.")
     before = active_url(win)
     if before and not _YOUTUBE_ANY.match(before):
         return "That page isn't YouTube. I can only pick videos from YouTube pages."
@@ -794,9 +817,10 @@ def active_url(win, wait: float = 0.5) -> str:
     """The address of the tab showing in this Brave window ("" if it can't be read).
     Brave shows it without "https://", e.g. "netflix.com/watch/81234567?trackId=..."."""
     try:
-        bar = win.EditControl(searchDepth=12, Name="Address and search bar")
-        if bar.Exists(wait, 0.1):
-            return bar.GetValuePattern().Value or ""
+        for i, bar_name in enumerate(whichbrowser.bars()):
+            bar = win.EditControl(searchDepth=12, Name=bar_name)
+            if bar.Exists(wait if i == 0 else 0, 0.1):
+                return bar.GetValuePattern().Value or ""
     except Exception:
         log.debug("couldn't read the address bar", exc_info=True)
     return ""
@@ -810,7 +834,7 @@ def netflix_tab():
     showing in a window, else the one playing sound, else the newest (rightmost)."""
     from .control import site_of_title     # a YouTube video named "...Netflix..." isn't it
     hits = []
-    for win in app_windows("brave.exe"):
+    for win in app_windows(whichbrowser.exe()):
         try:
             if site_of_title(win.Name) == "netflix":
                 return win, None
@@ -868,7 +892,7 @@ def netflix_window(wait_s: float = 6.0) -> int | None:
         buf = ctypes.create_unicode_buffer(300)
         user32.GetWindowTextW(hwnd, buf, 300)
         from .control import _exe
-        if _exe(hwnd) == "brave.exe" and sites.of_title(buf.value) == "netflix":
+        if _exe(hwnd) == whichbrowser.exe() and sites.of_title(buf.value) == "netflix":
             return hwnd
         time.sleep(0.2)
     return None
@@ -1042,7 +1066,7 @@ def _youtube_full_key(win) -> bool:
     from . import control
     hwnd = win.NativeWindowHandle
     if control.user32.GetForegroundWindow() != hwnd:
-        raise RuntimeError("Brave isn't in front any more.")
+        raise RuntimeError(whichbrowser.text("Brave isn't in front any more."))
     if control._is_full(hwnd):
         return True
     control._focus_page(win)                       # never "f" into a search box
@@ -1243,7 +1267,7 @@ def player_full_screen(site: str, wait_s: float = 6.0, sleep=None, clock=None) -
             if attempt == 2:
                 sleep(0.8)
             if control.user32.GetForegroundWindow() != hwnd:
-                raise RuntimeError("Brave isn't in front any more.")
+                raise RuntimeError(whichbrowser.text("Brave isn't in front any more."))
             if control._is_full(hwnd):             # a toggle: never pressed twice
                 log.info("browser: %s is full screen", name)
                 return None
@@ -1450,7 +1474,6 @@ _SITE_NEVER = {"youtube": _YOUTUBE_NEVER, "netflix": _NETFLIX_NEVER, "prime": _P
                "hotstar": _HOTSTAR_NEVER}   # a tab on such a page is never navigated away
 _LAST_TABS: dict[str, dict] = {}     # site -> {"rid", "hwnd", "at", "url"}
 _LAST_LOCK = threading.Lock()
-_ADDRESS_BAR = "Address and search bar"
 NEW_TAB_WAIT_S = 1.5                 # looking for the new tab after opening one
 
 
@@ -1534,7 +1557,7 @@ def _bare(url: str) -> str:
 
 
 def _in_address_bar(f: dict | None, hwnd) -> bool:
-    if not f or (f.get("name") or "") != _ADDRESS_BAR:
+    if not f or (f.get("name") or "") not in whichbrowser.bars():
         return False
     top = f.get("hwnd")
     return not top or not hwnd or int(top) == int(hwnd)
@@ -1582,7 +1605,10 @@ class _Keys:
 VK_DELETE, VK_ESCAPE = 0x2E, 0x1B
 
 
-def navigate_tab(win, tab, url: str, site: str, keys=None) -> bool:
+_NEWTAB_URL = re.compile(r"^(?:about:(?:blank|newtab)|[a-z]+://(?:newtab|new-tab-page)/?)?$", re.I)
+
+
+def navigate_tab(win, tab, url: str, site: str | None, keys=None) -> bool:
     """Show that tab and send it to url (see the rules above). True once Enter was
     pressed on the right address; False (nothing sent) when it wasn't safe: the caller
     opens a new tab."""
@@ -1600,9 +1626,15 @@ def navigate_tab(win, tab, url: str, site: str, keys=None) -> bool:
     # it shows the site, at most 0.6 s, before judging what the tab is on.
     before = k.url(win)
     end = k.clock() + 0.6
-    while before and sites.of_url(before) != site and k.clock() < end:
+
+    def there(url: str) -> bool:                 # site None: the empty tab
+        return bool(_NEWTAB_URL.match(url)) if site is None else sites.of_url(url) == site
+    while before and not there(before) and k.clock() < end:
         k.sleep(0.05)
         before = k.url(win)
+    if site is None and before and not there(before):
+        log.info("browser: something stands in the empty tab's address bar; leaving it")
+        return False
     if before:
         now_site = sites.of_url(before)
         if now_site is not None and now_site != site:
@@ -1658,7 +1690,8 @@ def _reuse_site_tab(site: str, url: str, within_s: float | None, keys=None) -> b
     if hit is None:
         log.info("browser: a new tab for %s: %s", site, why)
         return False
-    log.info("browser: reusing %s for %s (%r)", why, url[:80], hit["title"][:60])
+    log.info("browser: reusing %s for %s (%r)", why, url[:80],
+             titlemask.shown(hit["title"], whichbrowser.exe(), site)[:60])
     try:
         ok = navigate_tab(hit["win"], hit["tab"], url, site, keys=keys)
     except Exception:
@@ -1692,6 +1725,35 @@ def _remember_new(site: str, before: set, url: str, wait_s: float | None = None,
         sleep(0.1)
 
 
+# ---- an empty new tab is used before another one is opened (design note: "it still chooses
+# to open it in another new tab instead of that already free new tab that's open") ----------------
+_EMPTY = re.compile(r"^new tab$", re.I)          # never "New Private Tab"
+_ADDRESS_MAX = 1500                              # a longer address isn't typed
+
+
+def empty_tab() -> dict | None:
+    """An open tab with nothing in it, one that shows first."""
+    return max((t for t in brave_tabs() if _EMPTY.match((t["title"] or "").strip())),
+               key=lambda t: bool(t["showing"]), default=None)
+
+
+def _into_empty(url: str, site: str | None, keys=None) -> bool:
+    """The address goes into an empty tab. False: there is none, or it wasn't safe."""
+    if len(url) > _ADDRESS_MAX or not url.isprintable():
+        return False
+    try:
+        hit = empty_tab()
+        if hit is None or not navigate_tab(hit["win"], hit["tab"], url, None, keys=keys):
+            return False
+    except Exception:
+        log.info("browser: the empty tab couldn't be used; a new tab", exc_info=True)
+        return False
+    if site in REUSE_SITES:
+        remember_tab(site, hit["win"], hit["tab"], url)
+    log.info("browser: used the empty tab that was open")
+    return True
+
+
 def open_page(browser: str, url: str, title: str | None = None,
               site: str | None = None, reuse: bool = False,
               reuse_s: float | None = None) -> str:
@@ -1716,7 +1778,8 @@ def open_page(browser: str, url: str, title: str | None = None,
             try:
                 tab.GetSelectionItemPattern().Select()
                 _bring_up(win, force=True)
-                log.info("browser: switched to the open tab for %r", title or site)
+                log.info("browser: switched to the open tab for %r",
+                         titlemask.shown(title, whichbrowser.exe(), site or "") or site)
                 if url_site in REUSE_SITES:
                     remember_tab(url_site, win, tab, url)
                 if "youtube.com/watch" in url:
@@ -1727,6 +1790,8 @@ def open_page(browser: str, url: str, title: str | None = None,
 
     if one_tab and _reuse_site_tab(url_site, url, reuse_s):
         return "reused"
+    if _into_empty(url, url_site):
+        return "opened"
     before = None
     if one_tab:
         try:
@@ -1734,8 +1799,10 @@ def open_page(browser: str, url: str, title: str | None = None,
         except Exception:
             before = None
     if browser and Path(browser).exists():
+        timing.effect()
         subprocess.Popen([browser, url])
     else:
+        timing.effect()
         os.startfile(url)
     # Brave opens the tab in its last-used window but may stay behind other apps.
     front_brave()
@@ -1764,9 +1831,9 @@ def front_brave(wait_s: float = 4.0, sleep=time.sleep, clock=time.monotonic) -> 
     tries = 0
     sleep(0.15)
     while True:
-        if _front_exe() == "brave.exe":
+        if _front_exe() == whichbrowser.exe():
             return True
-        wins = app_windows("brave.exe")
+        wins = app_windows(whichbrowser.exe())
         if wins:
             tries += 1
             if bring_to_front(wins[0].NativeWindowHandle, force=tries >= 3):

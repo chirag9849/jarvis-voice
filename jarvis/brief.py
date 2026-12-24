@@ -32,6 +32,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
+from . import whichbrowser
 from .config import DATA_DIR
 
 log = logging.getLogger("jarvis.brief")
@@ -461,7 +462,7 @@ def _tab_titles() -> list[str]:
 
     from .winfocus import app_windows
     out = []
-    for win in app_windows("brave.exe"):
+    for win in app_windows(whichbrowser.exe()):
         try:
             for ctrl, _ in auto.WalkControl(win, maxDepth=14):
                 if ctrl.ControlTypeName == "TabItemControl":
@@ -610,11 +611,11 @@ def _front_app() -> tuple[str, str]:
     exe = (_exe(hwnd) or "").lower()
     title = _title(hwnd) or ""
     url = ""
-    if exe == "brave.exe":
+    if exe == whichbrowser.exe():
         try:
             from .browser import active_url
             from .winfocus import app_windows
-            win = next((w for w in app_windows("brave.exe") if w.NativeWindowHandle == hwnd), None)
+            win = next((w for w in app_windows(whichbrowser.exe()) if w.NativeWindowHandle == hwnd), None)
             url = active_url(win, wait=0.2) if win is not None else ""
         except Exception:
             url = ""
@@ -634,7 +635,7 @@ def app_of(exe: str, title: str, url: str = "") -> str:
         return "whatsapp"
     if exe in ("outlook.exe", "olk.exe"):
         return "outlook"
-    if exe in ("brave.exe", "chrome.exe", "msedge.exe", "firefox.exe"):
+    if exe in ("brave.exe", "chrome.exe", "msedge.exe", "firefox.exe", whichbrowser.exe()):
         for key, words in (("youtube", ("youtube.com", "youtu.be", "- youtube")),
                            ("netflix", ("netflix.com", "netflix")),
                            ("prime", ("primevideo.com", "prime video")),
@@ -697,7 +698,7 @@ def what_can_i_say() -> str:
             examples.append(s)
         if len(examples) >= 5:
             break
-    head = f"In {_NAMES.get(app, 'this window')} you can say:" if app != "other" else \
+    head = whichbrowser.text(f"In {_NAMES.get(app, 'this window')} you can say:") if app != "other" else \
         "Here you can say:"
     lines = [head] + [f"- {e}" for e in examples[:5]]
     rules = taught_rules(app)

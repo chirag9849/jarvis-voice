@@ -353,21 +353,20 @@ class OpenPageReuseTest(Base):
         self.assertEqual(how, "opened")
         start.assert_called_once()
 
-    def test_without_reuse_nothing_is_looked_at(self):
+    def test_without_reuse_only_an_empty_tab_is_looked_for(self):
         w = Win(["Stranger Things | Netflix"], "Stranger Things | Netflix")
-        with mock.patch.object(browser, "brave_tabs") as tabs:
+        with mock.patch.object(browser, "brave_tabs", return_value=[]) as tabs:
             how, start, keys, _ = self.run_open([w], "https://www.netflix.com/search?q=x",
                                                 reuse=False)
         self.assertEqual(how, "opened")
-        tabs.assert_not_called()
+        tabs.assert_called_once()                # design note: a free new tab is used first
         self.assertEqual(keys.events, [])
 
     def test_other_sites_open_a_new_tab_as_before(self):
         w = Win(["Inbox - Gmail"], "Inbox - Gmail")
-        with mock.patch.object(browser, "brave_tabs") as tabs:
+        with mock.patch.object(browser, "brave_tabs", return_value=[]):
             how, start, *_ = self.run_open([w], "https://www.google.com/search?q=x")
         self.assertEqual(how, "opened")
-        tabs.assert_not_called()
 
     def test_a_tab_switched_to_by_its_title_is_remembered(self):
         w = Win(["Lofi beats - YouTube"])

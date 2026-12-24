@@ -38,6 +38,8 @@ import threading
 import time
 from pathlib import Path
 
+from . import titlemask
+
 log = logging.getLogger("jarvis")
 
 MUTEX_NAME = "Local\\SecondBrainRunning"
@@ -256,7 +258,8 @@ def tell(kind: str, text: str = "", which: int = 0) -> bool:
         if not path.parent.is_dir():
             log.warning("second brain: no folder for its heard file (%s)", path.parent)
             return False
-        data = line(kind, text, which)
+        # What he dictates for a note is his to keep; what is only fed on stays without its codes.
+        data = line(kind, text if kind == "note" else titlemask.said(str(text or "")), which)
         with _write_lock:
             with open(path, "a", encoding="utf-8", newline="\n") as f:
                 f.write(data)

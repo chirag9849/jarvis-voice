@@ -11,7 +11,7 @@ from suite import status, tasks
 from suite.context import make_ctx
 from suite.world import HttpReply, Ran, RealWorld
 
-from tests.suite_fakes import FakeWorld, temp_root, write_part
+from tests.suite_fakes import FakeWorld, friend_files, temp_root, write_part
 from tests.test_suite_cli import run_cli
 
 HIS_TASK = "Sub-Agent 01 - Outlook and Tasks Guardian"
@@ -124,6 +124,74 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(tasks.check_task(True), "Suite Trial - check")
         self.assertEqual(tasks.check_task(False), "Suite check")
         self.assertEqual(tasks.task_name("guardian", HIS_TASK, trial=True), "Suite Trial - guardian")
+
+
+class RehearsalTests(unittest.TestCase):
+    """The one trial that may run the window's install: both marks in its record, in a SuiteTrial folder."""
+
+    DESK, PROGS = "C:\\Users\\Ann\\Desktop", "C:\\Users\\Ann\\Start Menu\\Programs"
+
+    def setUp(self):
+        self.tmp = temp_root()
+        self.world = FakeWorld()
+        self.root = self.make("SuiteTrial")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def make(self, name, record='{"trial": true, "rehearsal": true}'):
+        root = Path(self.tmp.name) / name
+        (root / "suite").mkdir(parents=True)
+        (root / "data").mkdir()
+        (root / "data" / "install.json").write_text(record, encoding="utf-8")
+        write_part(root, "jarvis", at_sign_in=True, setup=[["python", "setup.py"]],
+                   keys=[{"env": "ANTHROPIC_API_KEY", "need": "required", "why": "Claude."}])
+        return root
+
+    def install(self, root):
+        return run_cli(["install", "--progress-json", "--parts", "jarvis", "--options=", "--desktop", self.DESK,
+                        "--programs", self.PROGS], self.world, root)
+
+    def test_it_installs_with_a_trials_own_things_only(self):
+        code, out = self.install(self.root)
+        self.assertEqual(code, 0, out)
+        w = self.world
+        self.assertTrue(w.tasks and all(n.startswith("Suite Trial - ") for n in w.tasks), w.tasks)
+        for xml in w.tasks.values():
+            self.assertIn("<Enabled>false</Enabled>", xml)
+        self.assertEqual(sorted(w.shortcuts), [self.DESK + "\\Nova Trial.lnk", self.PROGS + "\\Nova Trial.lnk"])
+        self.assertEqual((w.uninstall, w.env, w.spawned, w.requests), ({}, {}, [], []))
+        state = json.loads((self.root / "data" / "install.json").read_text(encoding="utf-8"))
+        self.assertIs(state["trial"], True)
+
+    def test_no_other_trial_can_install(self):
+        for n, (name, record) in enumerate((("SuiteTrial", '{"trial": true}'), ("SuiteTrial", "broken"),
+                                            ("SuiteTrial", '{"trial": true, "rehearsal": "yes"}'),
+                                            ("Suite", '{"trial": true, "rehearsal": true}'))):
+            code, out = self.install(self.make(f"{n}/{name}", record))
+            self.assertEqual(code, 1, (name, record))
+            self.assertIn('"ok": false', out.lower())
+        self.assertEqual((self.world.tasks, self.world.shortcuts, self.world.ran), ({}, {}, []))
+
+    def test_everything_else_a_trial_refuses_stays_refused(self):
+        from suite.cli import TRIAL_REFUSES
+        for args in (["activate"], ["update"], ["site"], ["add-agent"]):
+            self.assertIn(args[0], TRIAL_REFUSES)
+        self.assertEqual(run_cli(["set-key", "ANTHROPIC_API_KEY"], self.world, self.root, stdin="new\n")[0], 1)
+        self.assertEqual(run_cli(["update"], self.world, self.root)[0], 1)
+        self.assertEqual((self.world.env, self.world.requests), ({}, []))
+
+    def test_the_keys_page_asks_for_no_pin_and_no_permission(self):
+        for root, asks in ((self.root, False), (self.make("Suite", "{}"), True)):
+            friend_files(root / "suite", {"n": "b" + "7" * 511, "e": 65537})
+            out = run_cli(["needs", "--parts", "jarvis", "--json", "--into", str(root)], self.world, root)[1]
+            data = json.loads(out)
+            self.assertEqual((data["pin"]["needed"], bool(data["admin"])), (asks, asks), out)
+
+    def test_a_missing_runtime_is_said_and_never_installed(self):
+        self.world.vc_ok = False
+        code, out = self.install(self.root)
+        self.assertEqual(self.world.vc_installs, 0)
 
 
 class NormalInstallGuardTests(unittest.TestCase):
@@ -255,7 +323,8 @@ class InstallerTextTests(unittest.TestCase):
         self.assertIn('$applyArgs += "--skip-setup"', self.ps1)
         self.assertIn('$folderName = "SuiteTrial"', self.ps1)
         self.assertIn('$name = "Nova Trial.lnk"', self.ps1)
-        elevate = self.ps1[self.ps1.index("if ($Elevate) {"):self.ps1.index("Add-Type -AssemblyName")]
+        start = self.ps1.index("if ($Elevate) {")
+        elevate = self.ps1[start:self.ps1.index("Add-Type -AssemblyName", start)]
         for word in ('"-Trial"', '"-NoKeys"', '"-SkipSetup"', '"-Select"'):
             self.assertIn(word, elevate)
         body = self.ps1[self.ps1.index("# ---------------------------------------------------------------- the install"):]
@@ -263,7 +332,7 @@ class InstallerTextTests(unittest.TestCase):
 
     def test_every_shortcut_is_recorded_before_it_is_made(self):
         fn = self.ps1[self.ps1.index("function Make-Shortcuts"):]
-        self.assertLess(fn.index("Suite note-shortcut $lnk"), fn.index("$shell.CreateShortcut($lnk)"))
+        self.assertLess(fn.index("Suite note-shortcut $lnk"), fn.index("Get-SuiteLink $lnk"))
 
 
 if __name__ == "__main__":

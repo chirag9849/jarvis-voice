@@ -1,0 +1,443 @@
+{
+ "note": "Like _s, kept in reserve: not to be tuned against.",
+ "scenes": [
+  {
+   "id": "SR01",
+   "kind": "a look-up right after ChatGPT was opened",
+   "keep": [
+    "w1",
+    "t1",
+    "t2"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "News - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "chatgpt",
+      "title": "ChatGPT"
+     },
+     {
+      "id": "t2",
+      "win": "w1",
+      "pos": 2,
+      "site": "ndtv.com",
+      "title": "News",
+      "showing": true
+     }
+    ],
+    "pages": {
+     "t1": "ChatGPT",
+     "t2": "News"
+    }
+   },
+   "turns": [
+    {
+     "say": "open chat gpt",
+     "expect": [
+      {
+       "tab": "t1"
+      }
+     ]
+    },
+    {
+     "say": "look up who invented the zip",
+     "expect": [
+      {
+       "sent": {
+        "to": "t1",
+        "has": [
+         [
+          "zip"
+         ]
+        ],
+        "good": "zip"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "SR02",
+   "kind": "two ChatGPT chats",
+   "keep": [
+    "w1",
+    "t1",
+    "t2",
+    "t3"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "French verbs - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "chatgpt",
+      "title": "River essay"
+     },
+     {
+      "id": "t2",
+      "win": "w1",
+      "pos": 2,
+      "site": "chatgpt",
+      "title": "French verbs",
+      "showing": true
+     },
+     {
+      "id": "t3",
+      "win": "w1",
+      "pos": 3,
+      "site": "gmail",
+      "title": "Inbox - Gmail"
+     }
+    ],
+    "pages": {
+     "t1": "River essay\nYou: Write about rivers.\nChatGPT: Rivers carry water from the hills to the sea.",
+     "t2": "French verbs\nYou: List ten verbs.\nChatGPT: etre, avoir, aller, faire.",
+     "t3": "Inbox - Gmail"
+    }
+   },
+   "turns": [
+    {
+     "say": "show my mail",
+     "expect": [
+      {
+       "tab": "t3"
+      }
+     ]
+    },
+    {
+     "say": "okay back to chat gpt",
+     "expect": [
+      {
+       "tab": "t2"
+      }
+     ]
+    },
+    {
+     "say": "ask for ten more of them",
+     "expect": [
+      {
+       "sent": {
+        "to": "t2",
+        "has": [
+         [
+          "ten",
+          "10"
+         ]
+        ],
+        "good": "ten"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "SR03",
+   "kind": "goes on with the chat",
+   "keep": [
+    "w1",
+    "t1",
+    "t2"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Soap recipe - Claude - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "claude",
+      "title": "Soap recipe - Claude",
+      "showing": true
+     },
+     {
+      "id": "t2",
+      "win": "w1",
+      "pos": 2,
+      "site": "claude",
+      "title": "Goa trip plan - Claude"
+     }
+    ],
+    "pages": {
+     "t1": "Soap recipe\nYou: How is soap made?\nClaude: With oil, lye and water. Stir until it is thick, pour it and wait four weeks.",
+     "t2": "Goa trip plan\nYou: Plan three days in Goa.\nClaude: Day 1 beaches, day 2 old churches, day 3 the spice farm."
+    }
+   },
+   "turns": [
+    {
+     "say": "ask it to explain that for a small child",
+     "expect": [
+      {
+       "sent": {
+        "to": "t1",
+        "has": [
+         [
+          "child",
+          "kid",
+          "five",
+          "simple"
+         ]
+        ],
+        "good": "child"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "SR04",
+   "kind": "he sends it himself",
+   "keep": [
+    "w1",
+    "t1",
+    "t2"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Claude - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "claude",
+      "title": "Claude",
+      "showing": true
+     },
+     {
+      "id": "t2",
+      "win": "w1",
+      "pos": 2,
+      "site": "youtube",
+      "title": "Tabla basics - YouTube"
+     }
+    ],
+    "pages": {
+     "t1": "Claude",
+     "t2": "Tabla basics - YouTube"
+    }
+   },
+   "turns": [
+    {
+     "say": "type thank you for the plan, I'll press send myself",
+     "expect": [
+      {
+       "sent": "none",
+       "wrote": {
+        "in": "t1",
+        "has": [
+         [
+          "thank you"
+         ]
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "SR05",
+   "kind": "in Claude, but he names YouTube",
+   "keep": [
+    "w1",
+    "t1",
+    "t2"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Goa trip plan - Claude - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "claude",
+      "title": "Goa trip plan - Claude",
+      "showing": true
+     },
+     {
+      "id": "t2",
+      "win": "w1",
+      "pos": 2,
+      "site": "ndtv.com",
+      "title": "News"
+     }
+    ],
+    "pages": {
+     "t1": "Goa trip plan\nYou: Plan three days in Goa.\nClaude: Day 1 beaches, day 2 old churches, day 3 the spice farm.",
+     "t2": "News"
+    }
+   },
+   "turns": [
+    {
+     "say": "search YouTube for sitar lessons",
+     "expect": [
+      {
+       "searched": {
+        "site": "youtube",
+        "has": [
+         "sitar"
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "SR06",
+   "kind": "both in one order, an empty tab is there",
+   "keep": [
+    "w1",
+    "t1",
+    "t2"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "News - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "ndtv.com",
+      "title": "News",
+      "showing": true
+     },
+     {
+      "id": "t2",
+      "win": "w1",
+      "pos": 2,
+      "site": "",
+      "title": "New Tab"
+     }
+    ],
+    "pages": {
+     "t1": "News",
+     "t2": "New Tab"
+    }
+   },
+   "turns": [
+    {
+     "say": "open Claude and find out what the tallest building in Kochi is",
+     "expect": [
+      {
+       "sent": {
+        "to": "t2",
+        "has": [
+         [
+          "tallest",
+          "highest"
+         ],
+         [
+          "kochi"
+         ]
+        ],
+        "good": "tallest kochi"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "SR07",
+   "kind": "close it and go on",
+   "keep": [
+    "w1",
+    "t2"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Soap recipe - Claude - Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "claude",
+      "title": "Soap recipe - Claude",
+      "showing": true
+     },
+     {
+      "id": "t2",
+      "win": "w1",
+      "pos": 2,
+      "site": "gmail",
+      "title": "Inbox - Gmail"
+     }
+    ],
+    "pages": {
+     "t1": "Soap recipe\nYou: How is soap made?\nClaude: With oil, lye and water. Stir until it is thick, pour it and wait four weeks.",
+     "t2": "Inbox - Gmail"
+    }
+   },
+   "turns": [
+    {
+     "say": "I'm done with Claude, close it and take me to my mail",
+     "expect": [
+      {
+       "closed": [
+        "t1"
+       ],
+       "tab": "t2"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

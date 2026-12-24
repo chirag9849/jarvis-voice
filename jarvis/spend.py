@@ -53,17 +53,23 @@ PRICES_CHECKED = "2026-11-18"
 # - Haiku 5.5: $0.10 / $0.50 when the prompt (input + cache read + cache write) is 100K
 #   tokens or fewer, $0.50 / $2.50 above; cache reads 0.1x the input rate, 5-minute
 #   cache writes 1.25x, 1-hour writes 2x.
-# - Sonnet 5.5: $2 / $10, cache reads $0.10, 5-minute cache writes $2.50, 1-hour $4.
-# - Opus 5.5 (not used by Jarvis; here so a switch is priced right): $4 / $20, cache
-#   reads $0.20, 5-minute writes $5, 1-hour $8.
+# - Sonnet 5.6 and 5.5: $2 / $10, cache reads $0.10, 5-minute cache writes $2.50,
+#   1-hour $4.
+# - Opus 5.6 and 5.5 (not used by Jarvis; here so a switch is priced right): $4 / $20,
+#   cache reads $0.20, 5-minute writes $5, 1-hour $8.
+# The 5.6 rows were read 2026-12-21; the 5.5 rows stay for older ledger lines.
 CLAUDE_PRICES: dict[str, dict] = {
     "claude-haiku-5-5": {
         "in": 0.10, "out": 0.50, "cache_read": 0.01, "cache_write": 0.125,
         "cache_write_1h": 0.20,
         "long": {"in": 0.50, "out": 2.50, "cache_read": 0.05, "cache_write": 0.625,
                  "cache_write_1h": 1.00}},
+    "claude-sonnet-5-6": {"in": 2.00, "out": 10.00, "cache_read": 0.10, "cache_write": 2.50,
+                          "cache_write_1h": 4.00},
     "claude-sonnet-5-5": {"in": 2.00, "out": 10.00, "cache_read": 0.10, "cache_write": 2.50,
                           "cache_write_1h": 4.00},
+    "claude-opus-5-6": {"in": 4.00, "out": 20.00, "cache_read": 0.20, "cache_write": 5.00,
+                        "cache_write_1h": 8.00},
     "claude-opus-5-5": {"in": 4.00, "out": 20.00, "cache_read": 0.20, "cache_write": 5.00,
                         "cache_write_1h": 8.00},
 }
@@ -200,8 +206,8 @@ def claude_price(model: str | None) -> tuple[str, dict]:
     for k in CLAUDE_PRICES:
         if m.startswith(k):                      # a dated id: claude-haiku-5-5-2026...
             return k, CLAUDE_PRICES[k]
-    k = ("claude-haiku-5-5" if "haiku" in m else "claude-opus-5-5" if "opus" in m
-         else "claude-sonnet-5-5")
+    k = ("claude-haiku-5-5" if "haiku" in m else "claude-opus-5-6" if "opus" in m
+         else "claude-sonnet-5-6")
     if m not in _warned_models:
         _warned_models.add(m)
         log.warning("spend: no price for %r; counting it at %s's prices", model, k)

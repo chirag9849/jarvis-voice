@@ -21,6 +21,8 @@ import threading
 import time
 from ctypes import wintypes as wt
 
+from . import timing
+
 log = logging.getLogger("jarvis")
 
 GRACE_S = 0.5
@@ -50,6 +52,7 @@ def own(kind: str = "any", x: int | None = None, y: int | None = None,
         clock=None) -> None:
     """Jarvis is about to send a click ("click"), a key ("key") or either ("any"), at
     (x, y) when it is a click at a known spot. Call it BEFORE sending."""
+    timing.effect()                      # the first real thing a command does
     now = (clock or time.monotonic)()
     with _own_lock:
         _own[:] = [o for o in _own if now - o[0] < 5.0][-30:]

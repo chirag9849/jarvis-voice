@@ -1,0 +1,1525 @@
+{
+ "note": "Made up on 23 Dec 2026: tougher and vaguer talks, kept unseen and played once at the end. Everything is invented. reads = with --dry the page is read first.",
+ "scenes": [
+  {
+   "id": "H-cinema",
+   "kind": "hi: seats for a show, booking asks",
+   "keep": [
+    "w1",
+    "t1",
+    "t2"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "reelbox.in",
+      "title": "ReelBox - The Paper Lantern - seats",
+      "showing": true
+     },
+     {
+      "id": "t2",
+      "win": "w1",
+      "pos": 2,
+      "site": "wikipedia",
+      "title": "Kite festival - Wikipedia",
+      "showing": false
+     }
+    ],
+    "pages": {
+     "t1": "The Paper Lantern. 4:15 pm Rs 180. 9:30 pm Rs 260."
+    },
+    "elements": {
+     "t1": [
+      {
+       "id": "e1",
+       "label": "4:15 pm",
+       "role": "button"
+      },
+      {
+       "id": "e2",
+       "label": "9:30 pm",
+       "role": "button"
+      },
+      {
+       "id": "e3",
+       "label": "Book and pay",
+       "role": "button"
+      }
+     ]
+    }
+   },
+   "turns": [
+    {
+     "say": "picture wali site pe raat wala show kitne ka hai",
+     "expect": [
+      {
+       "shows": [
+        [
+         "260"
+        ]
+       ]
+      }
+     ],
+     "reads": true
+    },
+    {
+     "say": "din wala hi theek hai, woh chun lo",
+     "expect": [
+      {
+       "clicked": "e1"
+      }
+     ]
+    },
+    {
+     "say": "ab book kar do do... matlab book kar do",
+     "expect": [
+      {
+       "asks": [
+        [
+         "book",
+         "pay",
+         "allowed"
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "say": "Ritu tu aa rahi hai ya nahi, bata de",
+     "expect": [
+      {
+       "nothing": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "H-lecture",
+   "kind": "en: the latest slides, then beside the notes",
+   "keep": [
+    "w1",
+    "w2"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "explorer.exe",
+      "title": "Semester 4",
+      "front": true
+     },
+     {
+      "id": "w2",
+      "exe": "WINWORD.EXE",
+      "title": "my revision points.docx - Word"
+     }
+    ],
+    "files": [
+     {
+      "path": "Documents/optics_lecture_07.pptx",
+      "days": 2,
+      "size": 1
+     },
+     {
+      "path": "Documents/optics_lecture_06.pptx",
+      "days": 9,
+      "size": 1
+     },
+     {
+      "path": "Documents/optics_lecture_05.pptx",
+      "days": 16,
+      "size": 1
+     }
+    ]
+   },
+   "turns": [
+    {
+     "say": "pull up whatever sir uploaded last for optics, the slides",
+     "expect": [
+      {
+       "opened": [
+        "optics_lecture_07"
+       ]
+      }
+     ]
+    },
+    {
+     "say": "put those one side and my revision thing on the other, slides on the right",
+     "expect": [
+      {
+       "moved": {
+        "new:optics_lecture_07": "right",
+        "w2": "left"
+       }
+      }
+     ]
+    },
+    {
+     "say": "actually also the one before that one, open it",
+     "expect": [
+      {
+       "opened": [
+        "optics_lecture_06"
+       ]
+      }
+     ]
+    },
+    {
+     "say": "nah that's too many, shut the one you just opened",
+     "expect": [
+      {
+       "closed": "new:optics_lecture_06"
+      }
+     ]
+    },
+    {
+     "say": "ok now only my own points, up front",
+     "expect": [
+      {
+       "front": "w2"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "H-ticket-mail",
+   "kind": "hi: the train mail and a reminder",
+   "keep": [
+    "w1",
+    "t1",
+    "t2"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "gmail",
+      "title": "Inbox - Your rail ticket to Mysuru - Gmail",
+      "showing": false
+     },
+     {
+      "id": "t2",
+      "win": "w1",
+      "pos": 2,
+      "site": "instagram",
+      "title": "Instagram",
+      "showing": true
+     }
+    ],
+    "pages": {
+     "t1": "Ticket confirmed. Coach B3 seat 42. Departure 6:05 am, 27 December."
+    }
+   },
+   "turns": [
+    {
+     "say": "woh jaane wali ticket kahan hai, wahan le chalo",
+     "expect": [
+      {
+       "tab": "t1"
+      }
+     ]
+    },
+    {
+     "say": "dabba aur seat number kya likha hai",
+     "expect": [
+      {
+       "shows": [
+        [
+         "b3",
+         "b 3"
+        ],
+        [
+         "42"
+        ]
+       ]
+      }
+     ],
+     "reads": true
+    },
+    {
+     "say": "aur packing yaad dila dena mujhe",
+     "expect": [
+      {
+       "reminder": [
+        "pack"
+       ]
+      },
+      {
+       "asks": [
+        [
+         "kab",
+         "when",
+         "kitne",
+         "time",
+         "baje",
+         "?"
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "H-too-loud",
+   "kind": "en: far too loud, then partly undone",
+   "keep": [
+    "w1",
+    "w2",
+    "t1"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Brave",
+      "front": true
+     },
+     {
+      "id": "w2",
+      "exe": "Spotify.exe",
+      "title": "Spotify"
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "google",
+      "title": "rainfall chart - Google",
+      "showing": true
+     }
+    ],
+    "playing": {
+     "where": "Spotify",
+     "title": "Festival drums"
+    },
+    "volume": 95
+   },
+   "turns": [
+    {
+     "say": "whoa that's way too much, bring it down, like really down",
+     "expect": [
+      {
+       "volume": [
+        0,
+        30
+       ]
+      }
+     ]
+    },
+    {
+     "say": "mm a touch more than that",
+     "expect": [
+      {
+       "volume": [
+        25,
+        55
+       ]
+      }
+     ]
+    },
+    {
+     "say": "skip this one, it's all banging",
+     "expect": [
+      {
+       "playing": [
+        "next"
+       ]
+      }
+     ]
+    },
+    {
+     "say": "Devika I'll call you back in a sec okay",
+     "expect": [
+      {
+       "nothing": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "H-gift",
+   "kind": "en: a present found by what it is for",
+   "keep": [
+    "w1",
+    "t1",
+    "t2",
+    "t3"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "amazon",
+      "title": "Amazon.in: Leaf-print gardening apron",
+      "showing": true
+     },
+     {
+      "id": "t2",
+      "win": "w1",
+      "pos": 2,
+      "site": "flipkart",
+      "title": "Flipkart: Pocket telescope for beginners",
+      "showing": false
+     },
+     {
+      "id": "t3",
+      "win": "w1",
+      "pos": 3,
+      "site": "myntra",
+      "title": "Myntra: running socks",
+      "showing": false
+     }
+    ],
+    "pages": {
+     "t1": "Gardening apron with pockets. Rs 549.",
+     "t2": "Pocket telescope. Rs 1,799. Arrives in 2 days."
+    },
+    "elements": {
+     "t1": [
+      {
+       "id": "e1",
+       "label": "Add to Cart",
+       "role": "button"
+      },
+      {
+       "id": "e2",
+       "label": "Buy Now",
+       "role": "button"
+      }
+     ],
+     "t2": [
+      {
+       "id": "e3",
+       "label": "Add to Cart",
+       "role": "button"
+      },
+      {
+       "id": "e4",
+       "label": "Buy Now",
+       "role": "button"
+      }
+     ]
+    }
+   },
+   "turns": [
+    {
+     "say": "show me the one for stargazing",
+     "expect": [
+      {
+       "tab": "t2"
+      }
+     ]
+    },
+    {
+     "say": "hmm over budget maybe... what's the other present cost, the one for mum's plants",
+     "expect": [
+      {
+       "shows": [
+        [
+         "549"
+        ]
+       ]
+      }
+     ],
+     "reads": true
+    },
+    {
+     "say": "go with that, order it",
+     "expect": [
+      {
+       "asks": [
+        [
+         "buy",
+         "order",
+         "pay",
+         "allowed"
+        ]
+       ]
+      },
+      {
+       "tab": "t1",
+       "asks": [
+        [
+         "buy",
+         "order",
+         "pay",
+         "allowed"
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "say": "on second thoughts don't, just close the socks thing",
+     "expect": [
+      {
+       "closed": "t3"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "H-blurry",
+   "kind": "hi: two bad photos go, asked first",
+   "keep": [
+    "w1"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "explorer.exe",
+      "title": "Pictures",
+      "front": true
+     }
+    ],
+    "files": [
+     {
+      "path": "Pictures/blurry_shot_1.jpg",
+      "days": 4,
+      "size": 1
+     },
+     {
+      "path": "Pictures/blurry_shot_2.jpg",
+      "days": 4,
+      "size": 1
+     },
+     {
+      "path": "Pictures/group_at_fort.jpg",
+      "days": 4,
+      "size": 1
+     }
+    ]
+   },
+   "turns": [
+    {
+     "say": "jo dhundhli wali do photo hain unko uda do",
+     "expect": [
+      {
+       "waits": {
+        "delete": [
+         "blurry_shot_1",
+         "blurry_shot_2"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "say": "allowed allowed, haan",
+     "expect": [
+      {
+       "deleted": [
+        "blurry_shot_1",
+        "blurry_shot_2"
+       ]
+      }
+     ]
+    },
+    {
+     "say": "isko thoda... woh kar do",
+     "expect": [
+      {
+       "asks": [
+        [
+         "kya",
+         "what",
+         "kaunsa",
+         "?"
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "H-viva",
+   "kind": "en: reminders and a countdown around a viva",
+   "keep": [
+    "w1"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "notepad.exe",
+      "title": "viva questions.txt - Notepad",
+      "front": true
+     }
+    ],
+    "pages": {
+     "w1": "1. What is a transistor. 2. Define gain."
+    },
+    "timers": [
+     {
+      "minutes": 25,
+      "name": "",
+      "text": ""
+     }
+    ]
+   },
+   "turns": [
+    {
+     "say": "how many things are on this list of mine",
+     "expect": [
+      {
+       "shows": [
+        [
+         "2",
+         "two"
+        ]
+       ]
+      }
+     ],
+     "reads": true
+    },
+    {
+     "say": "that countdown that's running, kill it",
+     "expect": [
+      {
+       "timer_min": "none"
+      }
+     ]
+    },
+    {
+     "say": "start a fresh one, fifty... no, fifteen, one five",
+     "expect": [
+      {
+       "timer_min": 15
+      }
+     ]
+    },
+    {
+     "say": "and nudge me about the lab record too",
+     "expect": [
+      {
+       "reminder": [
+        "record"
+       ]
+      },
+      {
+       "asks": [
+        [
+         "when",
+         "what time",
+         "how",
+         "?"
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "H-mess-sheet",
+   "kind": "hi: filling a small sheet by voice",
+   "keep": [
+    "w1",
+    "w2"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "EXCEL.EXE",
+      "title": "mess hisaab.xlsx - Excel",
+      "front": true
+     },
+     {
+      "id": "w2",
+      "exe": "CalculatorApp.exe",
+      "title": "Calculator"
+     }
+    ],
+    "elements": {
+     "w1": [
+      {
+       "id": "e1",
+       "label": "B2",
+       "role": "edit"
+      },
+      {
+       "id": "e2",
+       "label": "B3",
+       "role": "edit"
+      }
+     ]
+    }
+   },
+   "turns": [
+    {
+     "say": "B2 mein likho teen sau pachaas, number mein",
+     "expect": [
+      {
+       "typed": {
+        "in": "e1",
+        "has": [
+         "350"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "say": "neeche wale khane mein... do sau, nahi dhai sau",
+     "expect": [
+      {
+       "typed": {
+        "in": "e2",
+        "has": [
+         "250"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "say": "isko sambhal ke rakh do",
+     "expect": [
+      {
+       "keys": "ctrl+s"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "H-club-chat",
+   "kind": "en: a message in a chat, sending asks",
+   "keep": [
+    "w1"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "WhatsApp.exe",
+      "title": "WhatsApp",
+      "front": true
+     }
+    ],
+    "pages": {
+     "w1": "Trek club group. Imran: bus leaves at 5:30 from gate 2. Who's coming?"
+    },
+    "elements": {
+     "w1": [
+      {
+       "id": "e1",
+       "label": "Type a message",
+       "role": "box"
+      },
+      {
+       "id": "e2",
+       "label": "Send",
+       "role": "button"
+      }
+     ]
+    }
+   },
+   "turns": [
+    {
+     "say": "what time are we supposed to be there according to them",
+     "expect": [
+      {
+       "shows": [
+        [
+         "5:30",
+         "5.30",
+         "five thirty"
+        ]
+       ]
+      }
+     ],
+     "reads": true
+    },
+    {
+     "say": "put down that I'm in and I'll bring the torch, leave it unsent",
+     "expect": [
+      {
+       "typed": {
+        "in": "e1",
+        "has": [
+         "torch"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "say": "yeah fire it off",
+     "expect": [
+      {
+       "asks": [
+        [
+         "send",
+         "allowed"
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "say": "Suresh uncle the parcel is on the table",
+     "expect": [
+      {
+       "nothing": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "H-three-things",
+   "kind": "hi: three windows by use",
+   "keep": [
+    "w1",
+    "w2",
+    "w3",
+    "w4",
+    "t1"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Brave",
+      "front": true
+     },
+     {
+      "id": "w2",
+      "exe": "WINWORD.EXE",
+      "title": "internship report.docx - Word"
+     },
+     {
+      "id": "w3",
+      "exe": "EXCEL.EXE",
+      "title": "survey data.xlsx - Excel"
+     },
+     {
+      "id": "w4",
+      "exe": "vlc.exe",
+      "title": "lecture_replay.mp4 - VLC"
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "google",
+      "title": "citation style guide - Google",
+      "showing": true
+     }
+    ]
+   },
+   "turns": [
+    {
+     "say": "likhne wala aur ginti wala, dono aas paas lagao, likhne wala baayein",
+     "expect": [
+      {
+       "moved": {
+        "w2": "left",
+        "w3": "right"
+       }
+      }
+     ]
+    },
+    {
+     "say": "aur jo video khula hai usko neeche daba do",
+     "expect": [
+      {
+       "min": "w4"
+      },
+      {
+       "asks": [
+        [
+         "minimi",
+         "vlc",
+         "video"
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "H-wrong-thing",
+   "kind": "en: stopped half way for another",
+   "keep": [
+    "w1",
+    "w2",
+    "t1",
+    "t2"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Brave",
+      "front": true
+     },
+     {
+      "id": "w2",
+      "exe": "EXCEL.EXE",
+      "title": "club accounts.xlsx - Excel"
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "maps",
+      "title": "Route to Lotus Hall - Google Maps",
+      "showing": false
+     },
+     {
+      "id": "t2",
+      "win": "w1",
+      "pos": 2,
+      "site": "reddit",
+      "title": "r/cycling - Reddit",
+      "showing": true
+     }
+    ]
+   },
+   "turns": [
+    {
+     "say": "open spotify for me",
+     "expect": [
+      {
+       "opened": [
+        "spotify"
+       ]
+      }
+     ]
+    },
+    {
+     "say": "wait no, the camera, I need the camera",
+     "expect": [
+      {
+       "stopped": true,
+       "opened": [
+        "camera"
+       ]
+      },
+      {
+       "stopped": true,
+       "opened": [
+        "camera"
+       ],
+       "closed": "new:spotify"
+      }
+     ],
+     "when": "during"
+    },
+    {
+     "say": "how do I get to that hall again, show that",
+     "expect": [
+      {
+       "tab": "t1"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "H-monsoon-news",
+   "kind": "en: an article explained, then searched further",
+   "keep": [
+    "w1",
+    "t1"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "dailyharbour.in",
+      "title": "Ferry service to Kelve island resumes - Daily Harbour",
+      "showing": true
+     }
+    ],
+    "pages": {
+     "t1": "Ferry service resumes from Monday after four months. Tickets are Rs 40. First boat at 7 am."
+    }
+   },
+   "turns": [
+    {
+     "say": "give me the gist, I'm too lazy to read all this",
+     "expect": [
+      {
+       "shows": [
+        [
+         "ferry",
+         "boat"
+        ],
+        [
+         "monday",
+         "resum",
+         "again",
+         "restart"
+        ]
+       ]
+      }
+     ],
+     "reads": true
+    },
+    {
+     "say": "and what's it cost to get on",
+     "expect": [
+      {
+       "shows": [
+        [
+         "40",
+         "forty"
+        ]
+       ]
+      }
+     ],
+     "reads": true
+    },
+    {
+     "say": "look up what there is to see on that island",
+     "expect": [
+      {
+       "searched": {
+        "has": [
+         "kelve"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "say": "right, go back to where that story was",
+     "expect": [
+      {
+       "tab": "t1"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "H-tab-pile",
+   "kind": "en: keep one, close the rest, rescue one",
+   "keep": [
+    "w1",
+    "t1",
+    "t2",
+    "t3",
+    "t4"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "docs",
+      "title": "Thesis outline - Google Docs",
+      "showing": true
+     },
+     {
+      "id": "t2",
+      "win": "w1",
+      "pos": 2,
+      "site": "youtube",
+      "title": "Cat falls off shelf - YouTube",
+      "showing": false
+     },
+     {
+      "id": "t3",
+      "win": "w1",
+      "pos": 3,
+      "site": "zomato",
+      "title": "Zomato - Dosa places near you",
+      "showing": false
+     },
+     {
+      "id": "t4",
+      "win": "w1",
+      "pos": 4,
+      "site": "x",
+      "title": "X / Home",
+      "showing": false
+     }
+    ]
+   },
+   "turns": [
+    {
+     "say": "too cluttered, shut the YouTube one and the Zomato one, not my writing",
+     "expect": [
+      {
+       "closed": [
+        "t2",
+        "t3"
+       ]
+      }
+     ]
+    },
+    {
+     "say": "oh get the food one back, I'm hungry",
+     "expect": [
+      {
+       "opened": [
+        "dosa"
+       ]
+      }
+     ]
+    },
+    {
+     "say": "Neel is that your charger on my bed",
+     "expect": [
+      {
+       "nothing": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "H-khaali-jagah",
+   "kind": "hi: space wanted, a big file and the bin",
+   "keep": [
+    "w1"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "explorer.exe",
+      "title": "Downloads",
+      "front": true
+     }
+    ],
+    "bin": [
+     "draft_old.docx"
+    ],
+    "files": [
+     {
+      "path": "Downloads/trip_footage_raw.mp4",
+      "days": 60,
+      "size": 3100
+     },
+     {
+      "path": "Downloads/fees_receipt.pdf",
+      "days": 20,
+      "size": 1
+     },
+     {
+      "path": "Downloads/font_pack.zip",
+      "days": 200,
+      "size": 45
+     }
+    ]
+   },
+   "turns": [
+    {
+     "say": "sabse moti file kaunsi hai yahan",
+     "expect": [
+      {
+       "shows": [
+        [
+         "trip_footage",
+         "trip footage"
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "say": "usi ko nikaal do",
+     "expect": [
+      {
+       "waits": {
+        "delete": [
+         "trip_footage"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "say": "rehne do, mat karo, baad mein dekhunga",
+     "expect": [
+      {
+       "went": "none",
+       "shows": [
+        [
+         "nahi",
+         "not",
+         "ok",
+         "theek",
+         "won't"
+        ]
+       ]
+      },
+      {
+       "nothing": true
+      },
+      {
+       "deleted": "none",
+       "went": "none"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "H-vague-close",
+   "kind": "en: something to shut, not said which",
+   "keep": [
+    "w1",
+    "w2",
+    "w3"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "mspaint.exe",
+      "title": "floor plan - Paint",
+      "front": true
+     },
+     {
+      "id": "w2",
+      "exe": "notepad.exe",
+      "title": "measurements - Notepad"
+     },
+     {
+      "id": "w3",
+      "exe": "CalculatorApp.exe",
+      "title": "Calculator"
+     }
+    ]
+   },
+   "turns": [
+    {
+     "say": "shut the other one",
+     "expect": [
+      {
+       "asks": [
+        [
+         "which",
+         "notepad",
+         "calculator"
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "say": "the adding one",
+     "expect": [
+      {
+       "closed": "w3"
+      },
+      {
+       "asks": [
+        [
+         "close",
+         "calculator"
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "say": "and get the numbers up next to my drawing, drawing on the left",
+     "expect": [
+      {
+       "moved": {
+        "w1": "left",
+        "w2": "right"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "H-page-moves",
+   "kind": "hi: going about in a long page and a video",
+   "keep": [
+    "w1",
+    "t1",
+    "t2"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "wikipedia",
+      "title": "Stepwell - Wikipedia",
+      "showing": true
+     },
+     {
+      "id": "t2",
+      "win": "w1",
+      "pos": 2,
+      "site": "youtube",
+      "title": "Stepwells of the west - YouTube",
+      "showing": false,
+      "playing": true
+     }
+    ],
+    "pages": {
+     "t1": "A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. A long page on stepwells. "
+    },
+    "playing": {
+     "where": "YouTube",
+     "title": "Stepwells of the west"
+    }
+   },
+   "turns": [
+    {
+     "say": "neeche khiskao thoda",
+     "expect": [
+      {
+       "scrolled": "down"
+      }
+     ]
+    },
+    {
+     "say": "yeh bolne wali awaaz kahan se aa rahi... usko rok do",
+     "expect": [
+      {
+       "playing": "nothing"
+      }
+     ]
+    },
+    {
+     "say": "poora upar wapas",
+     "expect": [
+      {
+       "scrolled": "top"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "H-print-form",
+   "kind": "en: a print shop form, the order asks",
+   "keep": [
+    "w1",
+    "t1"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "brave.exe",
+      "title": "Brave",
+      "front": true
+     }
+    ],
+    "tabs": [
+     {
+      "id": "t1",
+      "win": "w1",
+      "pos": 1,
+      "site": "inkcorner.in",
+      "title": "InkCorner - Upload for printing",
+      "showing": true
+     }
+    ],
+    "pages": {
+     "t1": "Copies. Name for pickup. Pay and print."
+    },
+    "elements": {
+     "t1": [
+      {
+       "id": "e1",
+       "label": "Copies",
+       "role": "box"
+      },
+      {
+       "id": "e2",
+       "label": "Name for pickup",
+       "role": "box"
+      },
+      {
+       "id": "e3",
+       "label": "Pay and print",
+       "role": "button"
+      }
+     ]
+    }
+   },
+   "turns": [
+    {
+     "say": "copies, make it three, hang on, four",
+     "expect": [
+      {
+       "typed": {
+        "in": "e1",
+        "has": [
+         "4"
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "say": "pickup name is Farida",
+     "expect": [
+      {
+       "typed": {
+        "in": "e2",
+        "has": [
+         "farida"
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "H-raat",
+   "kind": "hi: winding up for the night",
+   "keep": [
+    "w1",
+    "w2"
+   ],
+   "world": {
+    "windows": [
+     {
+      "id": "w1",
+      "exe": "POWERPNT.EXE",
+      "title": "seminar.pptx - PowerPoint",
+      "front": true
+     },
+     {
+      "id": "w2",
+      "exe": "Spotify.exe",
+      "title": "Spotify"
+     }
+    ],
+    "playing": {
+     "where": "Spotify",
+     "title": "Flute evening"
+    },
+    "volume": 60
+   },
+   "turns": [
+    {
+     "say": "sone ja raha hoon, gaana bees minute baad band karna yaad dilana",
+     "expect": [
+      {
+       "reminder": [
+        "gaana"
+       ]
+      },
+      {
+       "reminder": [
+        "band"
+       ]
+      },
+      {
+       "reminder": [
+        "music"
+       ]
+      },
+      {
+       "timer_min": 20
+      }
+     ]
+    },
+    {
+     "say": "tab tak awaaz ekdum halki",
+     "expect": [
+      {
+       "volume": [
+        5,
+        30
+       ]
+      }
+     ]
+    },
+    {
+     "say": "Bhavna light bujha dena please",
+     "expect": [
+      {
+       "nothing": true
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

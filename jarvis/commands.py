@@ -434,7 +434,8 @@ RULES: list[tuple[str, Callable[[re.Match], Match]]] = [
     (r"(?:previous|go back|play the previous|last)" + _ITEM,
      lambda m: ("media", {"action": "previous"})),
     (r"(?:mute|unmute)(?:\s+(?:it|the sound|the volume|the audio))?",
-     lambda m: ("media", {"action": "mute"})),
+     lambda m: ("media", {"action": "unmute" if m.group(0).lower().startswith("un")
+                          else "mute"})),
 
     # Volume
     (r"(?:volume up|louder|turn it up|increase (?:the )?volume|raise (?:the )?volume)",

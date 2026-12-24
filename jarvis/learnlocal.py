@@ -54,7 +54,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from . import confirm, soundalike
+from . import confirm, soundalike, titlemask, whichbrowser
 
 log = logging.getLogger("jarvis")
 
@@ -120,6 +120,8 @@ def _kind(item: str) -> str:
     for word, kind in _SIG_KINDS:
         if word in low:
             return kind
+    if not whichbrowser.is_brave() and re.search(rf"\b{re.escape(whichbrowser.name().lower())}\b", low):
+        return "brave"
     return "other" if low.strip() else ""
 
 
@@ -140,7 +142,8 @@ def situation(context: str | None) -> dict:
         f = m.group(1)
         front = "youtube" if "YouTube" in f else ("video player" if "video player" in f
                                                   else _kind(f))
-        if front == "brave" and re.search(r"In front: Brave, [^.]*Netflix", ctx):
+        if front == "brave" and re.search(
+                rf"In front: {re.escape(whichbrowser.name())}, [^.]*Netflix", ctx):
             front = "netflix"
     return {"front": front,
             "playing": sorted({_kind(x) for x in _section(ctx, "Playing")} - {""}),
@@ -192,7 +195,7 @@ def _read_jsonl(path: Path) -> list[dict]:
                         row = json.loads(line)
                     except ValueError:
                         continue
-                    if isinstance(row, dict):
+                    if isinstance(row, dict) and not titlemask.hid(row):
                         rows.append(row)
         except FileNotFoundError:
             continue
@@ -339,7 +342,7 @@ def situated(tool: str, args: dict, heard: str) -> bool:
         if not v:
             continue
         if key == "app":
-            if not (_GROUNDS.get(v, {v}) & said):
+            if not ((_GROUNDS.get(v, {v}) | whichbrowser.grounds(v)) & said):
                 return True
             continue
         if not set(soundalike.words(v)) <= said:
@@ -733,7 +736,13 @@ def _atomic_write(path: Path, text: str) -> None:
     tmp = path.with_name(path.name + ".tmp")
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(text)
-    os.replace(tmp, path)
+    for wait in (0.1, 0.3, 1.0, 2.0, 0):         # Windows refuses while another part (habits, at the start) reads the old one
+        try:
+            return os.replace(tmp, path)
+        except PermissionError:
+            if not wait:
+                raise
+            time.sleep(wait)
 
 
 class LocalLane:

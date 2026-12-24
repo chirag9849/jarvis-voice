@@ -31,6 +31,8 @@ import os
 import re
 import time
 
+from . import timing
+
 log = logging.getLogger("jarvis.scroll")
 
 ACTIONS = frozenset({"scroll"})
@@ -392,6 +394,7 @@ class _Win32:
             arr[k].type = 0                          # INPUT_MOUSE
             arr[k].u.mi = MOUSEINPUT(0, 0, ctypes.c_uint32(delta).value, 0x0800, 0, 0)
         u = self._user32()
+        timing.effect()
         u.SendInput.argtypes = [ctypes.c_uint, ctypes.c_void_p, ctypes.c_int]
         return int(u.SendInput(n, ctypes.cast(arr, ctypes.c_void_p), ctypes.sizeof(INPUT)))
 
@@ -408,7 +411,7 @@ def _gaming() -> bool:
     except Exception:
         return False
     try:
-        return bool(games.is_gaming())
+        return bool(games.is_playing())
     except Exception:
         log.exception("game check failed")
         return False

@@ -39,6 +39,8 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from . import timing, whichbrowser
+
 log = logging.getLogger("jarvis")
 user32 = ctypes.windll.user32
 kernel32 = ctypes.windll.kernel32
@@ -197,6 +199,7 @@ MAIL_SITES = ("mail.google.com", "outlook.office.com", "outlook.live.com",
 MAIL_APPS = {"outlook.exe", "olk.exe", "thunderbird.exe"}
 BROWSERS = {"brave.exe", "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe",
             "vivaldi.exe"}
+whichbrowser.programs(BROWSERS)
 
 
 def _page(url: str) -> str:
@@ -300,6 +303,7 @@ def dictate(listener, cancel=None, say=None, silence_s: float = SILENCE_S,
         if not EXE.exists():
             return "Wispr Flow isn't installed where I expect it."
         say("Wispr Flow", "Starting the app…")
+        timing.effect()
         os.startfile(str(EXE))
         if not _wait(running, 15.0, 0.5):
             return "Wispr Flow didn't start."

@@ -59,6 +59,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import timing
+
 log = logging.getLogger("jarvis")
 
 FAMILY = "AppleInc.AppleTVWin_nzyj5cx40ttqa"
@@ -962,6 +964,7 @@ class Desktop:
             return None
 
     def launch(self) -> None:
+        timing.effect()
         subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{APP_ID}"])
 
     def minimized(self, hwnd: int) -> bool:

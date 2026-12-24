@@ -56,7 +56,11 @@ class OtherInstallTests(Base):
         code, out = self.cli("apply", "--select", "jarvis")
         self.assertEqual(code, 1)
         self.assertIn("already running on this PC from another install", out)
-        self.assertIn("Install-Nova-Trial.cmd", out)
+        self.assertIn("Remove that other copy first", out)       # a friend's pack has no trial launcher: not named
+        self.assertNotIn("Install-Nova-Trial.cmd", out)
+        (self.root / "suite").mkdir(exist_ok=True)
+        (self.root / "suite" / "Install-Nova-Trial.cmd").write_text("rem", encoding="ascii")
+        self.assertIn("Install-Nova-Trial.cmd", self.cli("apply", "--select", "jarvis")[1])
         self.assertEqual(self.world.tasks, {})
         self.nothing_changed()
 

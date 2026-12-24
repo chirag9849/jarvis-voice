@@ -2,6 +2,7 @@
 (the public copy). Also: the Windows scripts in suite/ must be plain ASCII."""
 import importlib.util
 import json
+import re
 import unittest
 import zipfile
 from pathlib import Path
@@ -25,7 +26,8 @@ def load(name):
 
 class ScriptsAreAscii(unittest.TestCase):
     def test_windows_scripts_are_ascii(self):
-        for name in ("Install-Nova.cmd", "Install-Nova-Trial.cmd", "Install-Suite.cmd", "Install-Suite-Trial.cmd", "Install-Suite.ps1", "SuiteApp.ps1"):
+        for name in ("Install-Nova.cmd", "Install-Nova-Trial.cmd", "Install-Suite.cmd", "Install-Suite-Trial.cmd", "Install-Suite.ps1", "SuiteApp.ps1",
+                     "ShellLink.ps1", "InstallLog.ps1", "RunStep.ps1"):
             data = (ROOT / "suite" / name).read_bytes()
             self.assertTrue(all(b < 128 for b in data), name)
 
@@ -71,7 +73,7 @@ def fake_jarvis(base: Path, with_suite=True) -> Path:
         suite.mkdir()
         for name in ("__init__.py", "__main__.py", "cli.py", "Install-Nova.cmd", "Install-Nova-Trial.cmd",
                      "Install-Suite.cmd", "Install-Suite-Trial.cmd",
-                     "Install-Suite.ps1", "SuiteApp.ps1"):
+                     "Install-Suite.ps1", "SuiteApp.ps1", "ShellLink.ps1", "InstallLog.ps1", "RunStep.ps1", "nova.ico"):
             (suite / name).write_text("# " + name + "\n", encoding="ascii")
     return j
 
@@ -107,6 +109,8 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(target.name, "SuitePack-windows.zip")
         with zipfile.ZipFile(target) as zf:
             names = set(zf.namelist())
+            starts = sorted(n for n in names if n.startswith("SuitePack/suite/") and n.endswith(".cmd"))
+            self.assertEqual(starts, ["SuitePack/suite/Install-Nova.cmd"])        # one thing to double-click
             info = json.loads(zf.read("SuitePack/pack_version.json"))
         for need in ("SuitePack/suite/Install-Suite.ps1", "SuitePack/suite/activation_public.json",
                      "SuitePack/suite/invite.json", "SuitePack/jarvis/suite.json", "SuitePack/jarvis/jarvis/app.py",
@@ -122,6 +126,74 @@ class BuildTests(unittest.TestCase):
         with zipfile.ZipFile(target) as zf:
             names = zf.namelist()
         self.assertFalse([n for n in names if n.endswith(("activation_public.json", "invite.json"))])
+
+    NAMED = re.compile(r"[\w.%/\\\\-]+\.(?:cmd|bat|vbs|ps1|py|md|ico|json|zip)\b")
+    # named in a README but made later: by the app when it runs, or by the person
+    MADE_LATER = {"playlists.local.json"}
+    # the open pack's part for people who build apps: their own app's files
+    EXAMPLES = {"suite.json", "agent.py", "tools/fetch_models.py", "scripts/setup_models.py", "data/install.json", "SuitePack-windows.zip"}
+
+    def real_readmes(self, **over):
+        """The pack as it is built from this repository's own suite/ and README: {path in the pack: text}, and its files."""
+        private = {line.strip().strip("/") for line in (ROOT / ".publicignore").read_text(encoding="utf-8").splitlines()}
+        for top in ("", "suite", "jarvis", "scripts", "tools", "docs"):
+            for f in (ROOT / top).iterdir():
+                rel = f.relative_to(ROOT).as_posix()
+                if f.is_file() and rel not in private and f.name != "suite.json" and not self.bp.FORBIDDEN.search(rel):
+                    put = self.jarvis / rel
+                    put.parent.mkdir(exist_ok=True)
+                    put.write_bytes(f.read_bytes() if f.name == "README.md" else b"x\n")
+        with zipfile.ZipFile(self.build(**over)) as zf:
+            names = {n.removeprefix("SuitePack/") for n in zf.namelist()}
+            return {n: zf.read("SuitePack/" + n).decode("utf-8") for n in names if re.fullmatch(r"[^/]+/README\.md", n)}, names
+
+    def missing(self, readmes, names, fine):
+        """Files a README names that the pack does not hold: looked for beside the README, from the pack's top, and a
+        bare name anywhere in the README's own folder."""
+        out = []
+        for path, text in readmes.items():
+            here = path.rsplit("/", 1)[0] + "/"
+            for m in self.NAMED.finditer(text):
+                said = m.group(0).replace("\\", "/")
+                bare = "/" not in said and any(n.startswith(here) and n.endswith("/" + said) for n in names)
+                if said not in names and here + said not in names and not bare and said not in fine:
+                    out.append(f"{path}: {said}")
+        return out
+
+    def test_every_file_a_friends_readme_names_is_in_the_pack(self):
+        readmes, names = self.real_readmes()
+        self.assertEqual(sorted(readmes), ["jarvis/README.md", "suite/README.md"])
+        self.assertEqual(self.missing(readmes, names, self.MADE_LATER), [])
+        said = readmes["suite/README.md"]
+        self.assertIn("Install-Nova.cmd", said)
+        self.assertIn("## If a friend sent you a PIN", said)
+        for words in ("Trial", "this repository", "not published", "Releases", "<!--"):
+            self.assertNotIn(words, said)
+        self.assertNotIn("discover -s tests", readmes["jarvis/README.md"])          # a pack carries no tests
+
+    def test_an_open_packs_readme_keeps_the_trial_and_the_app_makers_part(self):
+        readmes, names = self.real_readmes(public_key=None, invite_url=None, open_mode=True)
+        self.assertEqual(self.missing(readmes, names, self.MADE_LATER | self.EXAMPLES), [])
+        said = readmes["suite/README.md"]
+        self.assertIn("Install-Nova-Trial.cmd", said)
+        self.assertIn("## For people who build apps", said)
+        self.assertNotIn("Make a pack from this repository", said)
+
+    def test_no_readme_in_a_pack_says_how_to_run_tests_it_does_not_hold(self):
+        text = ('# App\n\nIt runs here, and so do the others: see "Running the tests"\nbelow.\n\n## Running the tests\n\n```\n'
+                '# on Windows\npython -m unittest discover -s tests\n```\n\nMore of it.\n\n## Files\n\nKept.\n')
+        want = "# App\n\nIt runs here, and so do the others.\n\n## Files\n\nKept.\n"
+        for friend in (True, False):
+            self.assertEqual(self.bp.pack_readme(text, friend, "second-brain/README.md"), want)
+        plain = "# App\n\n```\n# a comment\n```\n\n## Tests\n\nIt was tested on Windows.\n"
+        self.assertEqual(self.bp.pack_readme(plain, True), plain)
+
+    def test_a_readme_mark_that_is_wrong_stops_the_build(self):
+        for text in ("<!-- repository only -->\nx\n", "x\n<!-- end -->\n", "<!-- open packs -->\nx\n<!-- end -->\n",
+                     "<!-- open pack only -->\n<!-- repository only -->\nx\n<!-- end -->\n"):
+            with self.assertRaises(self.bp.BuildError):
+                self.bp.pack_readme(text, True)
+        self.assertEqual(self.bp.pack_readme("a\n<!-- a plain note -->\nb\n", True), "a\n<!-- a plain note -->\nb\n")
 
     def test_no_pin_files_only_when_open_mode_is_asked_for(self):
         # Forgetting --public-key and --invite-url once made an open pack with no PIN and no kill switch, which

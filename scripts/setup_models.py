@@ -102,7 +102,28 @@ def _done_marker(dest: Path, name: str) -> Path:
     return dest / f".done-{name}"
 
 
+TRIES, RETRY_WAIT_S = 4, 5      # a slow or dropping connection: go on from where it stopped, then give up
+
+
 def download(url: str) -> Path:
+    for left in range(TRIES - 1, -1, -1):
+        try:
+            return _download_once(url)
+        except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError):
+            if not left:
+                raise
+            print(f"  {_name(url)}: the connection was cut, going on in {RETRY_WAIT_S} s", flush=True)
+            time.sleep(RETRY_WAIT_S)
+    raise AssertionError("not reached")
+
+
+def _damaged(err: Exception) -> bool:
+    """The archive itself cannot be read (not a full disk or a locked folder, which have an error number)."""
+    return isinstance(err, (tarfile.TarError, zipfile.BadZipFile, EOFError)) or (
+        isinstance(err, OSError) and err.errno is None)
+
+
+def _download_once(url: str) -> Path:
     name = _name(url)
     CACHE.mkdir(exist_ok=True)
     final = CACHE / name
@@ -141,6 +162,16 @@ def install(url: str, dest: Path, kind: str) -> str:
     if _done_marker(dest, name).exists() or (kind == "file" and (dest / name).exists()):
         return f"skip  {name} (already there)"
     path = download(url)
+    try:
+        return _unpack(path, dest, kind, name)
+    except Exception as err:
+        if kind != "file" and _damaged(err):
+            path.unlink(missing_ok=True)        # else every later try would read the same damaged file
+            raise RuntimeError(f"the download was damaged and is fetched again on the next try ({err})") from err
+        raise
+
+
+def _unpack(path: Path, dest: Path, kind: str, name: str) -> str:
     if kind == "file":
         shutil.move(str(path), dest / name)
     elif kind == "tar":

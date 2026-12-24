@@ -28,6 +28,7 @@ import time
 
 import psutil
 
+from . import timing, whichbrowser
 from .winfocus import app_windows, bring_to_front
 
 log = logging.getLogger("jarvis")
@@ -46,6 +47,24 @@ FRIENDLY = {"brave.exe": "Brave", "spotify.exe": "Spotify", "vlc.exe": "VLC",
             "whatsapp.exe": "WhatsApp", "whatsapp.root.exe": "WhatsApp",
             "explorer.exe": "File Explorer", "claude.exe": "Claude",
             "wispr flow.exe": "Wispr Flow", "appletv.exe": "Apple TV"}
+
+
+def friendly(exe: str) -> str:
+    """The name of a program's window ("chrome.exe" -> "Chrome" when that's his browser)."""
+    if exe and exe == whichbrowser.exe():
+        return whichbrowser.name()
+    return FRIENDLY.get(exe, exe.removesuffix(".exe"))
+
+
+def app_exes(app: str) -> tuple:
+    """APPS, with the browser Jarvis drives in Brave's place (jarvis.whichbrowser)."""
+    return tuple(whichbrowser.exe() if e == whichbrowser.BRAVE.exe else e for e in APPS[app])
+
+
+def app_name(app: str, default: str | None = None) -> str:
+    """APP_NAMES for the box: "Brave", or "The browser" when it's another one."""
+    return whichbrowser.text(APP_NAMES[app]) if app in APP_NAMES else \
+        app if default is None else default
 
 MODIFIERS = {"ctrl": 0x11, "control": 0x11, "shift": 0x10, "alt": 0x12}
 NAMED = {"space": 0x20, "spacebar": 0x20, "esc": 0x1B, "escape": 0x1B, "tab": 0x09,
@@ -143,10 +162,11 @@ def in_front() -> str:
     exe = _exe(hwnd)
     if not exe:
         return ""
-    name = FRIENDLY.get(exe, exe.removesuffix(".exe"))
-    title = re.sub(r"\s+-\s+(Brave|YouTube.*)$", "", _title(hwnd)).strip()
-    if exe == "brave.exe" and site_of_title(_title(hwnd)) == "youtube":
-        name = "Brave (YouTube)"
+    name = friendly(exe)
+    title = re.sub(r"\s+-\s+(Brave|YouTube.*)$", "", whichbrowser.bare(_title(hwnd))
+                   if exe == whichbrowser.exe() else _title(hwnd)).strip()
+    if exe == whichbrowser.exe() and site_of_title(_title(hwnd)) == "youtube":
+        name = f"{name} (YouTube)"
     if exe in PLAYERS:
         name += " (video player)"
     return f"In front: {name}" + (f", {title[:80]}" if title else "") + "."
@@ -156,7 +176,7 @@ def _brave_tab(hwnd: int) -> str | None:
     """Brave's showing tab, by its window title ("(3) " message counts left out); None
     for any other app or if it can't be read."""
     try:
-        if _exe(hwnd) != "brave.exe":
+        if _exe(hwnd) != whichbrowser.exe():
             return None
         return re.sub(r"^\(\d+\)\s*", "", _title(hwnd)).strip()
     except Exception:
@@ -251,7 +271,7 @@ def _site_tab(site: str):
     None if no such page is open."""
     from .browser import _tab_items
     hits = []
-    for win in app_windows("brave.exe"):
+    for win in app_windows(whichbrowser.exe()):
         try:
             if site_of_title(win.Name) == site:
                 return win, None
@@ -269,7 +289,7 @@ def target_window(app: str) -> int:
     if app in ("prime", "hotstar"):
         found = _site_tab(app)
         if found is None:
-            raise RuntimeError(f"{APP_NAMES[app]} isn't open in Brave.")
+            raise RuntimeError(whichbrowser.text(f"{APP_NAMES[app]} isn't open in Brave."))
         win, tab = found
         if tab is not None:
             try:
@@ -286,7 +306,7 @@ def target_window(app: str) -> int:
         # (2026-11-21); the one showing, else the one making sound.
         found = _site_tab("netflix")
         if found is None:
-            raise RuntimeError("Netflix isn't open in Brave.")
+            raise RuntimeError(whichbrowser.text("Netflix isn't open in Brave."))
         win, tab = found
         if tab is not None:
             try:
@@ -301,7 +321,7 @@ def target_window(app: str) -> int:
     if app == "youtube":
         found = _youtube_window()
         if found is None:
-            raise RuntimeError("No YouTube video is open in Brave.")
+            raise RuntimeError(whichbrowser.text("No YouTube video is open in Brave."))
         win, tab = found
         try:
             if not tab.GetSelectionItemPattern().IsSelected:
@@ -318,12 +338,12 @@ def target_window(app: str) -> int:
         win = _open_window()                  # starts Spotify if it isn't running
         wins = [win] if win is not None else []
     else:
-        wins = [w for exe in APPS[app] for w in app_windows(exe)]
+        wins = [w for exe in app_exes(app) for w in app_windows(exe)]
     if not wins:
-        raise RuntimeError({"spotify": "Spotify didn't open.", "brave": "Brave isn't open.",
+        raise RuntimeError({"spotify": "Spotify didn't open.", "brave": whichbrowser.text("Brave isn't open."),
                             "video player": "No video player is open.",
                             "apple tv": "Apple TV isn't open."}.get(
-                                app, f"{APP_NAMES.get(app, app)} isn't open."))
+                                app, f"{app_name(app)} isn't open."))
     hwnd = wins[0].NativeWindowHandle
     if user32.GetForegroundWindow() != hwnd:
         bring_to_front(hwnd)
@@ -488,7 +508,7 @@ def youtube_speed(value: float) -> str | None:
 def netflix_in_front() -> bool:
     """Is the window in front Brave showing Netflix?"""
     fg = user32.GetForegroundWindow()
-    return _exe(fg) == "brave.exe" and site_of_title(_title(fg)) == "netflix"
+    return _exe(fg) == whichbrowser.exe() and site_of_title(_title(fg)) == "netflix"
 
 
 # The video in Brave and Brave itself are easy to mix up (the 9B asked Brave for
@@ -505,7 +525,7 @@ def pick_app(app: str, action: str, front_title: str | None = None) -> str:
         # screen in a browser showing a video means the video's full screen.
         if front_title is None:
             fg = user32.GetForegroundWindow()
-            front_title = _title(fg) if _exe(fg) == "brave.exe" else ""
+            front_title = _title(fg) if _exe(fg) == whichbrowser.exe() else ""
         site = site_of_title(front_title)
         if site == "netflix" and netflix_can(action):
             return "netflix"
@@ -532,7 +552,7 @@ def describe(app: str, action: str, seconds: int | None = None,
              keys: str | None = None) -> str:
     """What the box says the control does ("full screen", "speed 1.5x"), for the app
     pick_app chose; BadKeys (a message for the owner) when it can't be done."""
-    name = APP_NAMES.get(app, app)
+    name = app_name(app)
     if special(app, action, keys):
         if app == "netflix" and action != "speed":
             return {"next": "next episode", "captions": "subtitles"}.get(
@@ -570,7 +590,7 @@ def resolve(app: str, action: str, seconds: int | None = None,
     table = ACTIONS.get(app, {})
     if action not in table:
         what = action.replace("_", " ")
-        raise BadKeys(f"{APP_NAMES.get(app, app)} has no {what}.")
+        raise BadKeys(f"{app_name(app)} has no {what}.")
     combo, step = table[action]
     mods, key = validate_keys(app, combo)
     presses = 1
@@ -647,6 +667,7 @@ PLAYER_FULL_KEYS = {
 }
 FRONT_AFTER_S = 3.0     # no title with the file's name by then: a player in front counts
 FULL_CHECK_S = 1.5      # how long one key gets to make the window full screen
+_full_key: dict = {}    # player -> the key that worked last: tried first (a key that does nothing costs FULL_CHECK_S)
 
 
 def _player_exe(hwnd: int) -> str:
@@ -698,7 +719,8 @@ def _player_full_screen(exe: str, hwnd: int, sleep) -> bool:
         if user32.GetForegroundWindow() != hwnd:
             log.info("control: couldn't bring %s to the front; no full-screen key", exe)
             return _is_full(hwnd)
-    for i, combo in enumerate(PLAYER_FULL_KEYS.get(exe, ("f",))):
+    combos = sorted(PLAYER_FULL_KEYS.get(exe, ("f",)), key=lambda c: c != _full_key.get(exe))
+    for i, combo in enumerate(combos):
         if i:
             sleep(0.3)                             # a late toggle shows before the next key
         if _is_full(hwnd):
@@ -707,6 +729,7 @@ def _player_full_screen(exe: str, hwnd: int, sleep) -> bool:
         mods, key = parse_keys(combo)
         _press(hwnd, mods, key, 1)
         if _full_within(hwnd, FULL_CHECK_S, sleep):
+            _full_key[exe] = combo
             log.info("control: %s full screen (%s)", exe, combo)
             return True
         log.info("control: %s didn't go full screen with %s", exe, combo)
@@ -825,14 +848,19 @@ def find_window(app: str) -> int | None:
         user32.GetClassNameW(hwnd, buf, 64)
         # The desktop and taskbar aren't windows the owner means.
         return None if not hwnd or buf.value in SHELL_CLASSES else hwnd
-    if want in ("youtube", "browser"):
-        want = "brave"
+    if want in ("youtube", "browser") or whichbrowser.is_it(app):
+        want = re.sub(r"[^a-z0-9]", "", whichbrowser.name().lower())
     if want in ("videoplayer", "player", "video"):
         for exe in PLAYERS:
             wins = app_windows(exe)
             if wins:
                 return wins[0].NativeWindowHandle
         return None
+    folder = re.fullmatch(r"(?:the |my )?(.+?) folder", (app or "").strip(), re.I)
+    if folder:                             # "the Downloads folder": a folder window only
+        from . import wincontrol as wc
+        return next((w[0] for w in wc._folders(wc.WORLD) if wc._squash(
+            wc._folder_title(w[3])) == wc._squash(folder.group(1))), None)
     # Windows' own window list, not UI Automation's desktop: a window that isn't
     # responding (a game loading, 2026-11-21 20:29) held every look up for 4-11 s.
     from . import winfocus
@@ -844,8 +872,7 @@ def find_window(app: str) -> int | None:
             if cls.value in SHELL_CLASSES:        # the desktop and taskbar aren't apps
                 continue
             exe = _exe(hwnd)
-            wins.append((hwnd, re.sub(r"[^a-z0-9]", "", (
-                FRIENDLY.get(exe, exe.removesuffix(".exe"))).lower()),
+            wins.append((hwnd, re.sub(r"[^a-z0-9]", "", friendly(exe).lower()),
                 re.sub(r"[^a-z0-9]", "", name.lower())))
         except Exception:
             continue
@@ -1000,7 +1027,7 @@ def move_to_monitor(hwnd: int, number: int) -> str | None:
         return None
     full = _is_full(hwnd)
     exe = _exe(hwnd)
-    app = {"brave.exe": "brave"}.get(exe, "video player" if exe in PLAYERS else "")
+    app = "brave" if exe == whichbrowser.exe() else "video player" if exe in PLAYERS else ""
     if full and app:
         # Full screen doesn't move between screens: leave it, move, then go back in.
         try:
@@ -1010,6 +1037,7 @@ def move_to_monitor(hwnd: int, number: int) -> str | None:
             full = False
     placement_max = bool(user32.IsZoomed(hwnd))
     if placement_max:
+        timing.effect()
         user32.ShowWindow(hwnd, 9)                        # SW_RESTORE
         time.sleep(0.15)
     r = wintypes.RECT()
@@ -1018,9 +1046,11 @@ def move_to_monitor(hwnd: int, number: int) -> str | None:
     w = min(r.right - r.left, wr - wl)
     h = min(r.bottom - r.top, wb - wt)
     x, y = wl + (wr - wl - w) // 2, wt + (wb - wt - h) // 2
+    timing.effect()
     user32.SetWindowPos(hwnd, None, x, y, w, h, 0x0004 | 0x0010)   # NOZORDER | NOACTIVATE
     if placement_max:
         time.sleep(0.1)
+        timing.effect()
         user32.ShowWindow(hwnd, 3)                        # SW_MAXIMIZE
     bring_to_front(hwnd)
     if full and app:
@@ -1049,6 +1079,22 @@ def _brave_site(hwnd: int) -> str:
     return site_of_title(_title(hwnd)) or "brave"
 
 
+def front_and_small(hwnd: int) -> tuple[int, bool]:
+    """(the window in front, is `hwnd` minimised), for jarvis.early's way back."""
+    return int(user32.GetForegroundWindow() or 0), bool(user32.IsIconic(hwnd))
+
+
+def put_back(hwnd: int, small: bool, front: int) -> None:
+    """Undo a minimise / bring to front: the window as it was, and what was in front."""
+    timing.effect()
+    if small and not user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, 7)               # SW_SHOWMINNOACTIVE
+    elif not small and user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, 9)               # SW_RESTORE
+    if front and user32.IsWindow(front):
+        bring_to_front(front)
+
+
 def window(action: str, app: str = "", monitor: int | None = None) -> str | None:
     if action == "identify":
         return None                                       # the app shows the numbers
@@ -1061,9 +1107,14 @@ def window(action: str, app: str = "", monitor: int | None = None) -> str | None
         return move_to_monitor(hwnd, int(monitor))
     show = {"maximize": 3, "minimize": 6, "restore": 9}
     if action == "front":
-        bring_to_front(hwnd)
+        timing.saw(bool(bring_to_front(hwnd)))
     else:
+        timing.effect()
         user32.ShowWindow(hwnd, show[action])
         if action != "minimize":
             bring_to_front(hwnd)
+        if timing.current() is not None:
+            small, big = bool(user32.IsIconic(hwnd)), bool(user32.IsZoomed(hwnd))
+            timing.saw({"minimize": small, "maximize": big and not small,
+                        "restore": not small and not big}[action])
     log.info("control: window %s %s", action, _exe(hwnd))

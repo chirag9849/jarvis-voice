@@ -50,6 +50,8 @@ from ctypes import wintypes
 from datetime import datetime
 from pathlib import Path
 
+from . import timing
+
 log = logging.getLogger("jarvis.pccontrol")
 
 ACTIONS = frozenset({"brightness", "monitor_input", "primary_monitor", "headphones", "lock_pc", "clipboard_back",
@@ -1025,6 +1027,7 @@ def _open_path_real(path: str):
     from .files import safe_to_open
     if not safe_to_open(path):
         return "I only open folders, videos, music and documents."
+    timing.effect()
     os.startfile(path)                                   # noqa: S606 (allowlisted types only)
     return None
 
@@ -1183,6 +1186,14 @@ _P_RX = [re.compile(rf"^(?:{p})$") for p in (
     # "change my primary monitor to my first one", "make my main display the second one"
     rf"(?:change|switch|set|make|shift|swap) (?:(?:the|my) )?{_MAIN}(?: {_SCR})? "
     rf"(?:(?:to|as|into) )?{_TARGET}",
+    # "Make screen second the primary monitor" (his log)
+    rf"(?:make|set) {_SCR} (?P<ord>first|second|third|fourth) (?:as )?(?:the |my )?"
+    rf"(?:new )?{_MAIN}(?: (?:{_SCR}|one))?",
+    # "Shift third monitor to my primary monitor": a screen can't move to a screen, so it
+    # is which one is primary. Never "this": "move this to my main monitor" is a window.
+    rf"(?:shift|switch|change|move|turn) (?:the |my )?(?:(?P<ord>first|second|third|fourth|"
+    rf"1st|2nd|3rd|4th) {_SCR}|{_SCR} (?P<num>1|2|3|4|one|two|three|four)) "
+    rf"(?:to|to be|as|into) (?:the |my )?(?:new )?{_MAIN}(?: (?:{_SCR}|one))",
     # "doosre monitor ko main bana do"
     rf"{_TARGET} ko {_MAIN}(?: {_SCR})? "
     rf"(?:bana do|banao|bana de|banado|bana|kar do|karo|kardo|set karo|set kar do)",
@@ -1194,6 +1205,10 @@ def _primary_screen(t: str):
     # A screen has to be named as one ("make 2 the default" could mean anything).
     if not re.search(rf"\b(?:{_SCR}s?|projector)\b", t):
         return None
+    # "Make screen to the primary monitor", "set screen to as my primary": "two" (his log).
+    t = re.sub(rf"^((?:make|set|it's make) {_SCR}) (?:to|too) (?=(?:as |the |my |main|primary))",
+               r"\1 two ", t)
+    t = re.sub(r"^it's (?=make )", "", t)
     for rx in _P_RX:
         m = rx.match(t)
         if not m:
