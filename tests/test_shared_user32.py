@@ -15,7 +15,8 @@ import jarvis
 class SharedUser32Test(unittest.TestCase):
     def test_the_screen_lists_work_with_every_module_loaded(self):
         for m in pkgutil.iter_modules(jarvis.__path__):
-            if m.name != "__main__":
+            # modelaudit never loads in the app: filecheck runs it with MarkItDown's own Python, which has openpyxl
+            if m.name not in ("__main__", "modelaudit"):
                 importlib.import_module("jarvis." + m.name)
         from jarvis import control, overlay
         screens = control.monitors()

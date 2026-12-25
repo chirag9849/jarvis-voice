@@ -36,13 +36,13 @@ def finder_code() -> str:
     return "".join(re.findall(r'"((?:[^"])*)"', block))
 
 
-def ask_finder(exe: str, version=(3, 12, 10), prefix="C:\\Python312") -> str:
+def ask_finder(exe: str, version=(3, 12, 10), prefix="C:\\Python312", platform="win-amd64") -> str:
     """What the finder prints on a Windows PC: standard output is a pipe in the ANSI code page (cp1252)."""
     raw = io.BytesIO()
     out = io.TextIOWrapper(raw, encoding="cp1252")
     with mock.patch.object(sys, "executable", exe), mock.patch.object(sys, "base_prefix", prefix), \
             mock.patch.object(sys, "version_info", version), mock.patch.object(sys, "maxsize", 2**63 - 1), \
-            mock.patch.object(sys, "stdout", out):
+            mock.patch.object(sys, "stdout", out), mock.patch("sysconfig.get_platform", lambda: platform):
         exec(finder_code(), {})
         out.flush()
     return raw.getvalue().decode("cp437")          # PowerShell 5.1 reads a pipe in the console's code page
@@ -60,6 +60,10 @@ class FindPythonTests(unittest.TestCase):
         self.assertEqual(json.loads(ask_finder(FRENCH, (3, 11, 9))), {"exe": "", "why": "old"})
         for v in ((3, 12, 0), (3, 13, 2), (3, 14, 1)):
             self.assertEqual(json.loads(ask_finder(FRENCH, v))["exe"], FRENCH)
+
+    def test_an_arm_python_is_not_taken(self):
+        self.assertEqual(json.loads(ask_finder(FRENCH, platform="win-arm64")), {"exe": "", "why": "arm"})
+        self.assertEqual(PS1.count("winget.exe install -e --id Python.Python.3.12 --architecture x64 "), 1)      # the console
 
     def test_the_script_and_the_plan_name_the_same_newest_python(self):
         from suite.plan import NEWEST_PYTHON

@@ -540,7 +540,7 @@ class GameRuleTest(Base):
         for err in (Conn("refused"), Timeo("slow")):
             b = self.claude_brain(self.flaky(err))
             self.assertEqual(b.decide("play netflix", None)[0], "media")
-            self.assertEqual((b.last_source, b.client.limits), ("claude", [None, b.RETRY_S]))
+            self.assertEqual((b.last_source, b.client.limits), ("claude", [None, b.QUICK_RETRY_LIMIT_S]))
         b = self.claude_brain(self.flaky(Conn("a"), Conn("b"), Conn("c")))
         self.assertEqual(b.decide("pause", None), ("answer", {"text": cloud_brain.GAME_DOWN}))
         self.assertEqual((b.last_source, b.client.calls), ("none", 2))   # "none": the app's own lanes

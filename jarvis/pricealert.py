@@ -18,7 +18,7 @@ import math
 import re
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import equity as E
@@ -318,7 +318,10 @@ def _check(a: dict, st: dict | None, why: str) -> str:
         return cant
     a["blind_since"], a["told"] = None, False
     price, at, fresh = quote
-    if any(isinstance(x, list) and x and str(x[0]) > base_at.date().isoformat() for x in splits):
+    # A split is dated on the exchange's calendar: base_at's UTC day is that day, its IST day is
+    # already the next one for a US close.
+    set_on = base_at.astimezone(timezone.utc).date().isoformat()
+    if any(isinstance(x, list) and x and str(x[0]) > set_on for x in splits):
         _end(a, f"I stopped the price alert on {a['name']} ({_level(a)}): its shares were split since you "
                 "set it, so that level no longer fits. Set it again if you want it.")
     elif fires:

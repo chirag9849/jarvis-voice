@@ -496,7 +496,8 @@ class LockClipShotFindTests(unittest.TestCase):
 
     def test_find_offers_the_closest_when_a_word_is_wrong(self):
         from jarvis import files
-        names = ["E:\\Docs\\Harbour Hotel valuation.pdf", "E:\\Docs\\Hotel bill.txt", "E:\\Docs\\Valuation basics.pdf"]
+        names = [os.path.join("E:" + os.sep, "Docs", n)
+                 for n in ("Harbour Hotel valuation.pdf", "Hotel bill.txt", "Valuation basics.pdf")]
         index = mock.Mock()
         index.search.return_value = [files.Hit(p, False, 1.0) for p in names]
         opened = []
@@ -512,7 +513,8 @@ class LockClipShotFindTests(unittest.TestCase):
             self.assertIsInstance(run("find_file", {"query": "zebra pdf"}), tools.Failed)
 
     def test_a_found_file_that_is_gone_says_so(self):
-        self.assertEqual(pc._open_path_real("Q:\\nowhere\\Resume.pdf"), "Resume.pdf isn't there any more.")
+        gone = os.path.join("Q:" + os.sep, "None", "Resume.pdf")
+        self.assertEqual(pc._open_path_real(gone), "Resume.pdf isn't there any more.")
 
     def test_open_the_last_download(self):
         for text, kind in (("open the last download", ""), ("Open my latest download.", ""),

@@ -1135,7 +1135,7 @@ def open_latest(kind: str = "") -> str:
                 if exts and kind_of not in exts and (kind_of or ext not in _UNFINISHED):
                     continue
                 st = e.stat()
-                if st.st_file_attributes & 0x6 or (not st.st_size and ext not in _UNFINISHED):
+                if getattr(st, "st_file_attributes", 0) & 0x6 or (not st.st_size and ext not in _UNFINISHED):
                     continue                          # hidden, a system file, or empty
                 found.append((max(st.st_mtime, st.st_ctime), e.path, ext))
     except OSError:

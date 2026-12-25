@@ -3,14 +3,19 @@ a fake clock; no network, browser, box or screen is touched."""
 import gzip
 import io
 import json
+import socket
+import ssl
 import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+
+import certifi
 
 from jarvis import askpage, catalog, control_gate, extras, idlereplay, pagewatch as P, split, summarize as S
 
@@ -27,14 +32,13 @@ def page(*more, title="Notices", extra=""):
 
 class Resp:
     def __init__(self, status=200, body="", headers=None):
-        self.status_code, self.body = status, body.encode("utf-8")
+        self.status, self.body = status, body.encode("utf-8")
         self.headers = {"Content-Type": "text/html; charset=utf-8", **(headers or {})}
 
-    @property
-    def raw(self):
+    def read1(self, size):
         if not hasattr(self, "left"):
             self.left = io.BytesIO(self.body)
-        return SimpleNamespace(read1=lambda size, decode_content: self.left.read(size))
+        return self.left.read(size)
 
     def close(self):
         self.__dict__.pop("left", None)
@@ -82,8 +86,7 @@ class Base(unittest.TestCase):
 
     def get(self, url, **kw):
         self.asked.append(url)
-        self.assertFalse(kw["allow_redirects"])
-        self.assertNotIn("cookies", kw)
+        self.assertNotIn("Cookie", kw["headers"])
         got = self.web.get(url)
         if got is None:
             raise ConnectionError("no such page")
@@ -436,7 +439,7 @@ class TrickleServer(BaseHTTPRequestHandler):
 
 
 class RealRequests(unittest.TestCase):
-    """requests itself against a server on this PC; only the address check is left out."""
+    """The real request against a server on this PC; only the address check is left out."""
 
     def setUp(self):
         server = ThreadingHTTPServer(("127.0.0.1", 0), TrickleServer)
@@ -444,7 +447,7 @@ class RealRequests(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         self.base = f"http://127.0.0.1:{server.server_address[1]}"
-        for p in (mock.patch.object(P, "_public", lambda host, port: None),
+        for p in (mock.patch.object(P, "_public", lambda host, port: ["127.0.0.1"]),
                   mock.patch.object(P, "TOTAL_S", 0.5)):
             p.start()
             self.addCleanup(p.stop)
@@ -460,6 +463,154 @@ class RealRequests(unittest.TestCase):
 
     def test_a_gzipped_page_in_chunks_is_read(self):
         self.assertIn("A line from the local server.", P.fetch(self.base + "/page")[2])
+
+
+class Site(BaseHTTPRequestHandler):
+    """On 127.0.0.1, standing in for a public site. "/moved?<url>" redirects there."""
+    seen: list = []                             # (path, Host header)
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        self.seen.append((self.path, self.headers["Host"]))
+        path, _, to = self.path.partition("?")
+        status = {"/robots.txt": 404, "/moved": 302}.get(path, 200)
+        body = page("A line from the local server.").encode() if status == 200 else b""
+        self.send_response(status)
+        if status == 302:
+            self.send_header("Location", to.replace("%5B", "[").replace("%5D", "]"))
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class Pinned(unittest.TestCase):
+    """The address that was checked is the one connected to. Real sockets: a connection to PUBLIC
+    lands on the server here, one to anywhere else is only noted."""
+
+    def setUp(self):
+        self.lookups, self.dialled, self.answers = [], [], {}
+        real = socket.create_connection
+        self.server = self.serve()
+
+        def resolve(host, port, *a, **kw):
+            self.lookups.append(host)
+            got = self.answers.get(host, [host.strip("[]") if host[0].isdigit() or ":" in host else PUBLIC])
+            return [(2, 1, 6, "", (got.pop(0) if len(got) > 1 else got[0], port))]
+
+        def connect(address, *a, **kw):
+            host, port = address
+            if not host[0].isdigit():                       # by name: looks it up, as any client would
+                host = resolve(host, port)[0][4][0]
+            self.dialled.append(host)
+            if host not in (PUBLIC, "127.0.0.1"):
+                raise OSError("no route")
+            return real(("127.0.0.1", port), *a, **kw)
+
+        Site.seen = []
+        for p in (mock.patch.object(P, "_resolve", resolve),
+                  mock.patch.object(socket, "create_connection", connect)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(P._robots.clear)
+
+    def serve(self, context=None):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+        if context:
+            server.socket = context.wrap_socket(server.socket, server_side=True)
+            server.handle_error = lambda *a: None
+        threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server
+
+    def url(self, host, path="/page", server=None, scheme="http"):
+        return f"{scheme}://{host}:{(server or self.server).server_address[1]}{path}"
+
+    def test_a_name_that_turns_private_after_the_check_is_not_followed_there(self):
+        self.answers["rebind.example"] = [PUBLIC, "127.0.0.1"]     # public once, then this PC
+        P._robots[self.url("rebind.example", "")] = (P.clock(), [])
+        self.assertIn("A line from the local server.", P.fetch(self.url("rebind.example"))[2])
+        self.assertEqual(self.lookups, ["rebind.example"])         # the check's: none to connect
+        self.assertEqual(self.dialled, [PUBLIC])
+        Site.seen.clear()
+        with self.assertRaises(P.Cant) as got:                     # asked again: it says this PC now
+            P.fetch(self.url("rebind.example"))
+        self.assertEqual(str(got.exception), P.LOCAL)
+        self.assertEqual(Site.seen, [])
+
+    def test_one_private_address_among_public_ones_refuses(self):
+        for bad in ("10.0.0.5", "169.254.169.254", "224.0.0.1", "240.0.0.1", "0.0.0.0", "::1", "fe80::1",
+                    "::ffff:127.0.0.1", "64:ff9b::7f00:1"):
+            with mock.patch.object(P, "_resolve", lambda h, p, *a: [(2, 1, 6, "", (x, p)) for x in (PUBLIC, bad)]):
+                with self.assertRaises(P.Cant, msg=bad):
+                    P.fetch(self.url("mixed.example"))
+        self.assertEqual(self.dialled, [])
+
+    def test_a_redirect_to_a_private_address_is_refused(self):
+        self.answers["inside.example"] = ["192.168.1.1"]
+        for to in (self.url("inside.example"), "http://127.0.0.1/", "http://[::ffff:a00:5]/"):
+            self.dialled.clear()
+            with self.assertRaises(P.Cant, msg=to) as got:
+                P.fetch(self.url("site.example", "/moved?" + to))
+            self.assertEqual(str(got.exception), P.LOCAL, to)
+            self.assertEqual(set(self.dialled), {PUBLIC}, to)
+
+    def test_the_next_checked_address_is_tried(self):
+        with mock.patch.object(P, "_resolve", lambda h, p, *a: [(2, 1, 6, "", (x, p)) for x in ("8.8.8.8", PUBLIC)]):
+            self.assertIn("A line from the local server.", P.fetch(self.url("site.example"))[2])
+        self.assertEqual(self.dialled, ["8.8.8.8", PUBLIC] * 2)
+
+    def test_a_redirect_to_another_public_page_keeps_each_name_in_host(self):
+        final, _, lines = P.fetch(self.url("site.example", "/moved?" + self.url("other.example", "/a b")))
+        self.assertIn("A line from the local server.", lines)
+        self.assertEqual(final, self.url("other.example", "/a%20b"))
+        port = self.server.server_address[1]
+        self.assertEqual(Site.seen[-1], ("/a%20b", f"other.example:{port}"))
+
+    def test_https_is_verified_against_the_name(self):
+        try:
+            from cryptography import x509
+            from cryptography.hazmat.primitives import hashes, serialization
+            from cryptography.hazmat.primitives.asymmetric import ec
+        except ImportError:
+            self.skipTest("needs cryptography to make a certificate")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        pem, key_file = Path(tmp.name) / "cert.pem", Path(tmp.name) / "key.pem"
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "secure.example")])
+        now = datetime.now(timezone.utc)
+        builder = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+                   .serial_number(1).not_valid_before(now - timedelta(days=1))
+                   .not_valid_after(now + timedelta(days=1)))
+        for ext, critical in ((x509.BasicConstraints(ca=True, path_length=None), True),
+                              (x509.SubjectAlternativeName([x509.DNSName("secure.example")]), False),
+                              (x509.SubjectKeyIdentifier.from_public_key(key.public_key()), False),
+                              (x509.AuthorityKeyIdentifier.from_issuer_public_key(key.public_key()), False),
+                              (x509.KeyUsage(True, False, False, False, False, True, False, False, False), True)):
+            builder = builder.add_extension(ext, critical)
+        pem.write_bytes(builder.sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM))
+        key_file.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                               serialization.NoEncryption()))
+        context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        context.load_cert_chain(pem, key_file)
+        names = []
+        context.sni_callback = lambda sock, sni, ctx: names.append(sni)
+        server = self.serve(context)
+        with mock.patch.object(certifi, "where", lambda: str(pem)), \
+                mock.patch("requests.certs.where", lambda: str(pem)):
+            _, title, lines = P.fetch(self.url("secure.example", server=server, scheme="https"))
+            self.assertEqual(title, "Notices")
+            self.assertEqual(set(names), {"secure.example"})
+            self.assertEqual(Site.seen[-1], ("/page", f"secure.example:{server.server_address[1]}"))
+            with self.assertRaises(P.Cant):             # the same certificate, another name
+                P.fetch(self.url("wrong.example", server=server, scheme="https"))
+        P._robots.clear()
+        with self.assertRaises(P.Cant):                 # a certificate nobody trusts
+            P.fetch(self.url("secure.example", server=server, scheme="https"))
 
 
 REAL_START = P._start

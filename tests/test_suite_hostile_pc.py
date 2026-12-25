@@ -130,7 +130,7 @@ class NoRoomNoNet(Base):
         for args in (["preflight", "--select", "jarvis"], ["install", "--progress-json", "--parts", "jarvis"]):
             out = run_cli(args, self.world, self.root)[1]
             self.assertIn("install.json", out)
-            self.assertIn("Install-Nova.cmd", out)
+            self.assertIn("start the Nova installer again", out)
             self.assertNotIn("trial", out.lower())
         record.unlink()                                    # the one next thing to do works
         self.assertEqual(self.install("jarvis")[0], 0)

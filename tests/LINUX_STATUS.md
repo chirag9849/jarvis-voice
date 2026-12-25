@@ -52,7 +52,7 @@ openwakeword), one file at a time: `timeout 90 python3 -m unittest tests/test_x.
 | test_false_wakes | FAIL | PASS |  |
 | test_fast_lane | FAIL | PASS |  |
 | test_fastlane | FAIL | PASS |  |
-| test_filing | new | FAIL (failures=3, errors=1) | needs Windows: 4 tests (`OtherDrive`, `Refused`) use Win32 `CopyFileW` and file share locks |
+| test_filing | new | FAIL (failures=5, errors=1) | needs Windows: 6 tests (`OtherDrive`, `Refused`) use Win32 `CopyFileW`, file share locks (Linux renames an open file) and a rename that refuses a taken name (Linux writes over it) |
 | test_files | FAIL | FAIL (failures=1) | needs Windows: drive-letter paths (`F:\Saved Downloads\...`) split on `\` |
 | test_flow_fixes | FAIL | PASS |  |
 | test_full_screen_players | FAIL | PASS |  |
@@ -132,7 +132,7 @@ openwakeword), one file at a time: `timeout 90 python3 -m unittest tests/test_x.
 | test_stress_inputs | FAIL | PASS |  |
 | test_stress_longrun | FAIL | FAIL (errors=1) | needs Windows: `psutil.Process.num_handles` is Windows only |
 | test_stress_pc_use | FAIL | PASS |  |
-| test_summarize | FAIL | PASS |  |
+| test_summarize | FAIL | FAIL (failures=1) | needs Windows: the drive index is searched for `\name` (backslash paths), so a Linux path is never found (1 test) |
 | test_tab_reuse | FAIL | PASS |  |
 | test_taught_rules | FAIL | PASS |  |
 | test_telegram_full | FAIL | PASS |  |

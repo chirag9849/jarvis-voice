@@ -8,10 +8,12 @@
 #   A normal install stops before it copies anything when a chosen app already runs or is installed on this PC some
 #   other way ("python -m suite preflight"); the trial launcher is the way to try Nova on such a PC.
 #                                        -Select, -NoKeys and -SkipSetup also work on their own (no questions asked).
-#   Install-Suite.ps1 -Window            what a double-click on Install-Nova.cmd runs: finds Python (or offers to install
+#   Install-Suite.ps1 -Window            what Nova-Setup.exe and a double-click on Install-Nova.cmd run: finds Python (or offers to install
 #                                        it), then opens Nova window (SuiteApp.ps1) on its install pages. No console.
 #   Install-Suite.ps1 -CopyOnly -Target <folder>
 #                                        only copies the pack's files into the folder (the window's copy step).
+#   Install-Suite.ps1 -GetPython         the small window's second try when winget is missing or fails: Python's own
+#                                        installer from python.org, checked, for this person only. Hidden.
 # All the real work is done by "python -m suite ..." (plain Python). This file asks the questions and calls it.
 # Keep this file ASCII only: Windows PowerShell 5.1 misreads anything else.
 param(
@@ -31,6 +33,7 @@ param(
     [switch]$SkipSetup,
     [switch]$Window,
     [switch]$CopyOnly,
+    [switch]$GetPython,
     [switch]$Probe
 )
 $ErrorActionPreference = "Stop"
@@ -57,7 +60,7 @@ trap {
     $words = "Nova's installer stopped: " + $_.Exception.Message + " (Install-Suite.ps1 line " + $_.InvocationInfo.ScriptLineNumber + ")"
     try { Write-Log $words } catch { }
     if ($Window) {
-        $box = $words + "`n`nRun Install-Nova.cmd again. If it stops again, send this text to the person who gave you Nova."
+        $box = $words + "`n`nStart the Nova installer again. If it stops again, send this text to the person who gave you Nova."
         try { Tell-Person ($box + " There is a log too: " + $script:LogPlace) }
         catch {
             # InstallLog.ps1 itself could not be read, so Tell-Person is not there: the plainest box Windows has
@@ -77,7 +80,7 @@ $script:sawNew = $false
 # The window's two steps write to the install log from their first moment (InstallLog.ps1 says where it is).
 $logs = Join-Path $PSScriptRoot "InstallLog.ps1"
 . $logs                                            # also Run-Program: every program whose answer is needed goes through it
-$script:logging = [bool]($Window -or $CopyOnly)
+$script:logging = [bool]($Window -or $CopyOnly -or $GetPython)
 if ($script:logging) {
     Set-Private $env:USERPROFILE ($env:USERDOMAIN + "\" + $env:USERNAME) $env:COMPUTERNAME
     Start-Log (Log-Path)
@@ -125,11 +128,12 @@ function Find-Python {
             foreach ($f in $found) { $tries += ,@($f.FullName) }
         }
     }
-    # 64-bit only: the parts' packages (onnxruntime, PySide6...) have no 32-bit builds
+    # 64-bit Intel only: the parts' packages (onnxruntime, PySide6...) have no 32-bit builds, and not all have ARM ones
+    # (an ARM PC runs the Intel Python)
     # The answer is ASCII JSON: a pipe is written in one code page and read in another here, so a path with letters like
     # e-acute arrived changed, and one in Hindi stopped the print, and Python "was not found" (21 Dec 2026).
-    $code = "import sys, json; s=chr(92); w='WindowsApps' in (sys.executable+s+sys.base_prefix).split(s); " +
-        "v=tuple(sys.version_info[:2]); why='store' if w else 'new' if v > (3, 14) else " +
+    $code = "import sys, json, sysconfig; s=chr(92); w='WindowsApps' in (sys.executable+s+sys.base_prefix).split(s); " +
+        "v=tuple(sys.version_info[:2]); why='store' if w else 'arm' if sysconfig.get_platform() == 'win-arm64' else 'new' if v > (3, 14) else " +
         "'' if (3, 12) <= v <= (3, 14) and sys.maxsize > 2**32 else 'old'; " +
         "print(json.dumps(dict(exe='' if why else sys.executable, why=why)))"
     foreach ($t in $tries) {
@@ -164,7 +168,7 @@ function Get-Python {
     $answer = Read-Host "Install it now with Windows' own installer (winget)? Type yes or no"
     if ($answer -notmatch "^(y|yes)$") { Stop-Here "Install Python 3.12 from python.org, then run this installer again." }
     try {
-        & winget.exe install -e --id Python.Python.3.12 --scope user --accept-source-agreements --accept-package-agreements | Out-Host
+        & winget.exe install -e --id Python.Python.3.12 --architecture x64 --scope user --accept-source-agreements --accept-package-agreements | Out-Host
         if ($LASTEXITCODE -ne 0) { Say ("Windows' installer ended with code " + $LASTEXITCODE + ".") }
     } catch { Say ("Windows' own installer (winget) is not on this PC: " + $_.Exception.Message) }
     $found = Find-Python
@@ -174,7 +178,7 @@ function Get-Python {
 
 # ---------------------------------------------------------------- is this a pack?
 
-if (-not (Test-Path -LiteralPath (Join-Path $pack "suite\__main__.py"))) { Stop-Here "This does not look like the unzipped Nova folder (suite\__main__.py is missing)." }
+if (-not (Test-Path -LiteralPath (Join-Path $pack "suite\__main__.py"))) { Stop-Here "Some of Nova's files are missing (suite\__main__.py). Download Nova again and start the new installer." }
 # A copy of one app's own code (a clone of jarvis-voice) has suite.json at its top and no pack_version.json. Stop before
 # anything is copied: it is not a Nova pack.
 if ((Test-Path -LiteralPath (Join-Path $pack "suite.json")) -and -not (Test-Path -LiteralPath (Join-Path $pack "pack_version.json"))) {
@@ -402,6 +406,153 @@ function Make-Shortcuts {
     }
 }
 
+# ---------------------------------------------------------------- the helper program (Python), before the window can open
+
+# amd64 on every PC, an ARM one too: the apps' packages are the 64-bit Intel ones, and Windows 11 on ARM runs those.
+$script:PythonUrl = "https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe"
+
+function Save-Web($url, $file) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $web = New-Object Net.WebClient
+    if ($web.Proxy) { $web.Proxy.Credentials = [Net.CredentialCache]::DefaultCredentials }      # a school or work proxy
+    try { $web.DownloadFile($url, $file) } finally { $web.Dispose() }
+}
+
+function Signer-Of($file) {
+    # Who signed this program: the name in the certificate, or "" when Windows does not call the signature valid.
+    $sig = Get-AuthenticodeSignature -LiteralPath $file
+    if ([string]$sig.Status -ne "Valid" -or -not $sig.SignerCertificate) { return "" }
+    return $sig.SignerCertificate.GetNameInfo("SimpleName", $false)
+}
+
+function Install-FromWeb {
+    # Python's own installer, into a new folder that is removed again. It runs only when the Python Software Foundation
+    # signed it: whatever else came down is never started. Returns the exit code: 0 good, 41 no download, 42 not theirs.
+    $dir = Join-Path (Join-Path $env:TEMP "Nova") ("python-" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $file = Join-Path $dir "python-3.12.10-amd64.exe"
+    try {
+        Write-Log ("Getting " + $script:PythonUrl)
+        try { Save-Web $script:PythonUrl $file }
+        catch { Write-Log ("The download did not work: " + $_.Exception.GetBaseException().Message); return 41 }
+        $signer = ""
+        try { $signer = Signer-Of $file } catch { Write-Log ("The signature could not be read: " + $_.Exception.Message) }
+        if ($signer -cne "Python Software Foundation") {
+            Write-Log ("The download was not started: it is not signed by the Python Software Foundation. Signer: '" + $signer + "'.")
+            return 42
+        }
+        # for this person only, so no administrator; it goes where Find-Python looks (AppData\Local\Programs\Python\Python312)
+        $run = Run-Program $file @("/quiet", "InstallAllUsers=0", "PrependPath=0", "Include_launcher=0")
+        Write-Log ("Python's installer ended with code " + $run.code + ". " + $run.err)
+        return $run.code
+    } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+function Start-SecondTry($h, $why) {
+    # Windows' own installer (winget) is not on every PC (Windows Sandbox has none) and can fail: the same button goes on
+    # with python.org's installer, in a hidden step of its own so that this window keeps moving.
+    $h.second = $true
+    $h.said = $why
+    Write-Log ("Python with winget did not work." + $why + " Trying python.org.")
+    $h.window.FindName("Words").Text = "Still on it: getting Python from python.org. Nova opens by itself when it is done, in a few minutes."
+    try {
+        $h.run = Start-Process -FilePath "powershell.exe" -WindowStyle Hidden -PassThru -ArgumentList @("-NoProfile",
+            "-ExecutionPolicy", "Bypass", "-File", ('"' + (Join-Path $PSScriptRoot "Install-Suite.ps1") + '"'), "-GetPython")
+        $null = $h.run.Handle
+        $h.timer.Start()
+    } catch {
+        $h.said += " Getting it from python.org could not be started: " + $_.Exception.GetBaseException().Message
+        $h.window.Close()
+    }
+}
+
+function Watch-Helper($h) {
+    # Twice a second while the small window installs Python: has the run ended, and is Python there now?
+    if (-not $h.run.HasExited) {
+        if ($h.second -or ((Get-Date) - $h.since).TotalMinutes -lt 10) { return }
+        $h.timer.Stop()
+        $null = Run-Program "taskkill.exe" @("/PID", [string]$h.run.Id, "/T", "/F") "" 20      # winget and what it started
+        Start-SecondTry $h " Windows' installer was not done after 10 minutes, so it was ended."
+        return
+    }
+    $h.timer.Stop()
+    $code = $h.run.ExitCode
+    # whether Python is there now counts, not the code: winget also ends with one when there was nothing to do
+    if (Find-Python) { $h.window.Close(); return }
+    if (-not $h.second) { Start-SecondTry $h (" Windows' installer ended with code " + $code + "."); return }
+    if ($code -eq 41) { $h.said += " Python could not be downloaded from python.org: is the internet connection on?" }
+    elseif ($code -eq 42) { $h.said += " The download from python.org was not the real one, so it was not used." }
+    else { $h.said += " The installer from python.org ended with code " + $code + "." }
+    $h.window.Close()
+}
+
+function New-HelperWindow($more) {
+    # Nova's own window needs Python to say anything, so this small one comes before it: what is missing, in plain words,
+    # and one button. The installer it starts (Windows' own, winget; then python.org's) works out of sight; this window closes
+    # when Python is there, or when both did not work.
+    $light = 1
+    try { $light = [int](Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" -Name AppsUseLightTheme -ErrorAction Stop).AppsUseLightTheme } catch { }
+    if ($env:NOVA_PICTURE_MODE) { $light = [int]($env:NOVA_PICTURE_MODE -eq "light") }
+    # SuiteApp.ps1's colours: ground, words, quiet words, blue, line
+    $c = @("#020306", "#F4F6FC", "#96A0B6", "#1E6CFF", "#1C2538")
+    if ($light) { $c = @("#E9EEF8", "#050A1C", "#40475B", "#1E6CFF", "#C2CDE4") }
+    $small = [Windows.Markup.XamlReader]::Parse(@"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Nova" Width="560" SizeToContent="Height" ResizeMode="NoResize" WindowStartupLocation="CenterScreen"
+        Background="$($c[0])" Foreground="$($c[1])" FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True">
+  <Border Padding="28,26,28,28"><DockPanel>
+    <Image x:Name="Star" DockPanel.Dock="Left" Width="64" Height="64" Margin="0,4,22,0" VerticalAlignment="Top"/>
+    <StackPanel>
+      <TextBlock Text="First, one free helper" FontSize="26" FontFamily="Segoe UI Light"/>
+      <TextBlock x:Name="Words" TextWrapping="Wrap" Margin="0,6,0,0"
+                 Text="Nova needs a free program called Python. This installs it for you. There is nothing to choose, and it takes a minute or two."/>
+      <TextBlock x:Name="More" TextWrapping="Wrap" FontSize="12" Foreground="$($c[2])" Margin="0,8,0,0"/>
+      <ProgressBar x:Name="Bar" Height="6" IsIndeterminate="True" Foreground="$($c[3])" Background="$($c[4])" BorderThickness="0" Margin="0,20,0,0" Visibility="Collapsed"/>
+      <Button x:Name="Go" Content="Install it" HorizontalAlignment="Left" Margin="0,18,0,0" FontWeight="SemiBold" Foreground="#FFFFFF" Cursor="Hand">
+        <Button.Template>
+          <ControlTemplate TargetType="Button">
+            <Border Background="$($c[3])" CornerRadius="5" Padding="22,9"><ContentPresenter/></Border>
+          </ControlTemplate>
+        </Button.Template>
+      </Button>
+    </StackPanel>
+  </DockPanel></Border>
+</Window>
+"@)
+    try {
+        $star = [IO.MemoryStream]::new([IO.File]::ReadAllBytes((Join-Path $PSScriptRoot "nova.ico")))
+        $sizes = New-Object System.Windows.Media.Imaging.IconBitmapDecoder($star, "None", "OnLoad")
+        $small.Icon = $sizes.Frames[0]
+        $small.FindName("Star").Source = @($sizes.Frames | Sort-Object PixelWidth)[-1]
+    } catch { }
+    if ($more) { $small.FindName("More").Text = $more } else { $small.FindName("More").Visibility = "Collapsed" }
+    $timer = New-Object System.Windows.Threading.DispatcherTimer
+    $timer.Interval = [TimeSpan]::FromMilliseconds(500)
+    $script:helper = @{ window = $small; timer = $timer; run = $null; asked = $false; second = $false; said = ""; since = $null }
+    $timer.Add_Tick({ Watch-Helper $script:helper })
+    $small.FindName("Go").Add_Click({
+        $h = $script:helper
+        $h.asked = $true
+        $h.window.FindName("Go").Visibility = "Collapsed"
+        $h.window.FindName("Bar").Visibility = "Visible"
+        $h.window.FindName("Words").Text = "Installing Python. Nova opens by itself when it is done, in a minute or two."
+        try {
+            $h.run = Start-Process -FilePath "winget.exe" -WindowStyle Hidden -PassThru -ArgumentList @("install", "-e", "--id",
+                "Python.Python.3.12", "--architecture", "x64", "--scope", "user", "--accept-source-agreements", "--accept-package-agreements")
+            $h.since = Get-Date
+            $null = $h.run.Handle                       # without it Windows PowerShell 5.1 has no exit code later
+            $h.timer.Start()
+        } catch {
+            Start-SecondTry $h (" Windows' own installer (winget) could not be started: " + $_.Exception.GetBaseException().Message)
+        }
+    })
+    $small.Add_Closed({
+        $script:helper.timer.Stop()
+        if ($script:helper.run -and -not $script:helper.run.HasExited) { $script:helper.said += " Its window was closed before it was done." }
+    })
+    return $small
+}
+
 # ---------------------------------------------------------------- the window and the copy step
 
 if ($CopyOnly) {
@@ -411,32 +562,34 @@ if ($CopyOnly) {
     exit 0
 }
 
+if ($GetPython) { exit (Install-FromWeb) }
+
 if ($Window) {
-    # a double-click on Install-Nova.cmd: no console, every question is in the Nova window
+    # Nova-Setup.exe, or a double-click on Install-Nova.cmd: no console, every question is in the Nova window
     Add-Type -AssemblyName PresentationFramework | Out-Null
     if ($Trial) { Stop-Here "A trial is installed with Install-Nova-Trial.cmd." }
     $script:py = Find-Python
     if ($script:logging) { Write-Log ("Python: " + $script:py + ". Store Python seen: " + $script:sawStore + ". Too new seen: " + $script:sawNew + ".") }
     if (-not $script:py) {
-        $q = "Nova needs Python 3.12, 3.13 or 3.14, and it was not found on this PC."
-        if ($script:sawNew) { $q += " The Python that is here is too new for these apps. 3.12 goes next to it and changes nothing else." }
-        if ($script:sawStore) { $q += " Python from the Microsoft Store cannot be used here." }
-        $q += " Install it now with Windows' own installer (winget)? It takes a minute or two and needs no administrator."
-        $yes = [System.Windows.MessageBox]::Show($q, "Nova", "YesNo", "Question")
-        if ($yes -ne "Yes") {
-            Tell-Person "Nothing was installed. Install Python 3.12 from python.org, then double-click Install-Nova.cmd again."
-            exit 1
+        $more = ""
+        if ($script:sawStore) { $more = "The Python from the Microsoft Store that is here cannot be used. This one goes next to it and changes nothing else." }
+        if ($script:sawNew) { $more = "The Python that is here is too new for Nova. This one goes next to it and changes nothing else." }
+        $first = New-HelperWindow $more          # never $window: that is this script's own -Window switch
+        $first.ShowDialog() | Out-Null
+        if (-not $script:helper.asked) {
+            # the window was closed with its X: the person knows, so no second box
+            Write-Log "The helper program (Python) was not wanted. Nothing was installed."
+            exit 0
         }
-        $said = ""
-        try {
-            $w = Start-Process -FilePath "winget.exe" -Wait -PassThru -ArgumentList @("install", "-e", "--id",
-                "Python.Python.3.12", "--scope", "user", "--accept-source-agreements", "--accept-package-agreements")
-            if ($w.ExitCode -ne 0) { $said = " Windows' installer ended with code " + $w.ExitCode + "." }
-        } catch { $said = " Windows' own installer (winget) could not be started: " + $_.Exception.GetBaseException().Message }
-        Write-Log ("Python was asked for with winget." + $said)
+        Write-Log ("The small window for Python is done." + $script:helper.said)
+        if ($script:helper.run -and -not $script:helper.run.HasExited) {
+            # closed half way: the hidden installer goes on, and a Python it is still writing must not be used yet
+            Stop-Here "Python is still being installed. Start the Nova installer again in a few minutes."
+        }
         $script:py = Find-Python
         if (-not $script:py) {
-            Stop-Here ("Python could not be installed or found." + $said + " Install Python 3.12 from python.org, then double-click Install-Nova.cmd again.")
+            Stop-Here ("The helper program (Python) could not be installed." + $script:helper.said +
+                " Get Python 3.12 from python.org and install it, then start the Nova installer again.")
         }
     }
     try {

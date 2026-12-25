@@ -6,6 +6,7 @@
 plain request of the PC's own: never his cookies, sign-in or netrc. Before every request, and again
 after every redirect: http(s) only, never chats, mail, bank, payment or account pages, never an
 address on this PC or his network, never nseindia.com, and only what the site's robots.txt allows.
+The request goes to the very address that was checked (the name is not looked up a second time).
 A page that needs a sign-in, is built by script or refuses is said so at once and not watched.
 
 What is compared is the readable text, line by line, without clocks, "3 min ago", countdowns and
@@ -18,7 +19,6 @@ watch, and he is told. No thread runs while nothing is watched."""
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 import json
 import logging
 import random
@@ -35,6 +35,7 @@ from . import summarize as S
 from . import titlemask
 from .askpage import Answer
 from .config import DATA_DIR
+from .phone_brain import links
 
 log = logging.getLogger("jarvis.pagewatch")
 
@@ -94,7 +95,7 @@ _pages: list[dict] = []      # url, final, title, word, added, next, fails, last
 _notes: list[dict] = []      # {box, plain, at}: news he has not been back for; at = when it was put up
 _robots: dict = {}           # "https://host": (read at, rules)
 clock = time.time            # tests
-_get = None                  # tests: a fake session.get
+_get = None                  # tests: a fake _request
 _resolve = socket.getaddrinfo
 
 
@@ -108,8 +109,8 @@ class Cant(Exception):
 
 # ---- the address -------------------------------------------------------------------------
 
-def _public(host: str, port: int) -> None:
-    """Every address of the host is one on the internet."""
+def _public(host: str, port: int) -> list[str]:
+    """The host's addresses, when every one is on the internet."""
     name = host.strip("[]").rstrip(".").lower()
     if name == "localhost" or name.endswith((".localhost", ".local", ".internal", ".lan", ".home.arpa")) \
             or "." not in name and ":" not in name:
@@ -118,17 +119,17 @@ def _public(host: str, port: int) -> None:
         found = _resolve(name, port, 0, socket.SOCK_STREAM)
     except (OSError, UnicodeError):
         raise Cant(UNREACHED) from None
-    for entry in found:
-        ip = ipaddress.ip_address(str(entry[4][0]).split("%")[0])
-        ip = getattr(ip, "ipv4_mapped", None) or ip
-        if not ip.is_global or ip.is_multicast:
-            raise Cant(LOCAL, True)
-    if not found:
+    ips = [str(entry[4][0]) for entry in found]
+    if not all(links.is_public(ip) for ip in ips):
+        raise Cant(LOCAL, True)
+    if not ips:
         raise Cant(UNREACHED)
+    return ips
 
 
-def _check(url: str) -> None:
-    """May this address be asked? Read the way requests reads it."""
+def _check(url: str) -> tuple:
+    """May this address be asked? Read the way requests reads it. Returns where to ask:
+    (scheme, host, port, checked addresses, path)."""
     from urllib3.util import parse_url
 
     from .agent import classify
@@ -145,29 +146,52 @@ def _check(url: str) -> None:
     if S.private_page(url) or kind != "ok":
         raise Cant(SIGN_IN if kind == "signin" or re.search(r"(?i)/(?:log[io]n|sign-?in|auth)\b", u.path or "")
                    else PRIVATE, True)
-    _public(host, u.port or (443 if u.scheme == "https" else 80))
+    port = u.port or (443 if u.scheme == "https" else 80)
+    return u.scheme, host.strip("[]"), port, _public(host, port), u.request_uri
 
 
-def _open(session, url: str):
+def _request(url: str, to: tuple, headers: dict):
+    """One GET to an address _check passed, on the PC's own connection: no proxy, cookie or netrc."""
+    from requests.certs import where         # the certificates requests trusts
+    scheme, host, port, ips, path = to
+    for ip in ips:
+        try:
+            conn = links.connect(scheme, host, ip, port, TIMEOUT_S, where())
+            break
+        except OSError:                      # IPv6 with no route, say: the next checked one
+            if ip == ips[-1]:
+                raise
+    try:
+        conn.request("GET", path, headers={**headers, "Connection": "close"})
+        r = conn.getresponse()
+    except BaseException:
+        conn.close()
+        raise
+    if conn.sock:                            # the server keeps the line open: r.close() hangs up
+        conn.sock.close()
+    return r
+
+
+def _open(url: str, to: tuple):
     """One request, no redirect followed. (status, headers, body)."""
     end = time.monotonic() + TOTAL_S
     try:
-        r = (_get or session.get)(url, headers={"User-Agent": S._UA, "Accept-Language": "en-IN,en;q=0.9",
-                                                "Accept-Encoding": "gzip"},
-                                  timeout=TIMEOUT_S, stream=True, allow_redirects=False)
+        r = (_get or _request)(url, to=to, headers={"User-Agent": S._UA, "Accept-Language": "en-IN,en;q=0.9",
+                                                    "Accept-Encoding": "gzip"})
         try:
-            body, status = bytearray(), int(r.status_code)
+            body, status = bytearray(), int(r.status)
             if status < 300:
                 packed = str((r.headers or {}).get("Content-Encoding") or "").lower()
                 unzip = zlib.decompressobj(47) if packed in ("gzip", "x-gzip", "deflate") else None
                 # read1: what has arrived, not a full block, so a trickle meets the time limit.
-                # Unpacked here: urllib3 would read on until it had something to give.
-                while part := r.raw.read1(65536, decode_content=False):
+                while part := r.read1(65536):
                     body += unzip.decompress(part, MAX_BYTES + 1 - len(body)) if unzip else part
                     if len(body) > MAX_BYTES:
                         raise Cant(TOO_BIG, True)
                     if time.monotonic() > end:
                         raise Cant(UNREACHED)
+                if getattr(r, "length", None):          # cut off before the length it gave
+                    raise Cant(UNREACHED)
             return status, r.headers or {}, bytes(body)
         finally:
             r.close()
@@ -178,13 +202,13 @@ def _open(session, url: str):
         raise Cant(UNREACHED) from None
 
 
-def _follow(session, url: str, rules: bool = True):
+def _follow(url: str, rules: bool = True):
     """(final address, status, headers, body), each hop checked."""
     for _ in range(MAX_HOPS + 1):
-        _check(url)
-        if rules and not _allowed(session, url):
+        to = _check(url)
+        if rules and not _allowed(url):
             raise Cant(ROBOTS, True)
-        status, headers, body = _open(session, url)
+        status, headers, body = _open(url, to)
         where = headers.get("Location") or headers.get("location")
         if status not in (301, 302, 303, 307, 308) or not where:
             return url, status, headers, body
@@ -228,13 +252,13 @@ def _robots_allows(rules: list, path: str) -> bool:
     return best[1]
 
 
-def _allowed(session, url: str) -> bool:
+def _allowed(url: str) -> bool:
     u = urlsplit(url)
     origin, now = f"{u.scheme}://{u.netloc}".lower(), clock()
     got = _robots.get(origin)
     if got is None or now - got[0] >= ROBOTS_S:
         try:
-            _, status, _, body = _follow(session, origin + "/robots.txt", rules=False)
+            _, status, _, body = _follow(origin + "/robots.txt", rules=False)
         except Cant as e:
             if str(e) in (UNREACHED, TOO_BIG):
                 raise Cant(NO_ROBOTS) from None
@@ -331,10 +355,7 @@ def readable(markup) -> tuple[str, list[str], bool]:
 
 def fetch(url: str) -> tuple[str, str, list[str]]:
     """(final address, title, lines) of a public page. Cant, in words for the box."""
-    import requests
-    with requests.Session() as session:       # its own, empty: nothing of his goes along
-        session.trust_env = False             # no netrc sign-in either
-        final, status, headers, body = _follow(session, url)
+    final, status, headers, body = _follow(url)
     if status in (401, 407):
         raise Cant(SIGN_IN)
     if status >= 300:

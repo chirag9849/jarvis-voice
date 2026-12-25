@@ -7,7 +7,7 @@ import json
 import unittest
 from pathlib import Path
 
-from suite import cli, usage
+from suite import cli, manage, usage
 from suite.context import make_ctx
 from suite.world import HttpReply
 
@@ -275,6 +275,14 @@ class SendTests(unittest.TestCase):
                      suite_dir=self.root / "suite")
         data = json.loads(out.getvalue())
         self.assertFalse(data["on"])
+        self.assertIn("Nothing below is sent", data["words"])
+        self.assertIn("Jarvis: 1 commands, 1 done", data["words"])           # the same numbers, for the Nova window
+        self.assertNotIn(WORDS, data["words"])
+        self.assertEqual(manage.dashboard(self.fresh(), quick=True)["usage"], {"on": False})
+        usage.set_switch(self.fresh(), True)
+        self.assertEqual(manage.dashboard(self.fresh(), quick=True)["usage"], {"on": True})
+        self.assertIn("go to the person who invited you", usage.plain_words(self.fresh()))
+        usage.set_switch(self.fresh(), False)
         self.assertIs(self.fresh().state.read().get(usage.FLAG), False)
         self.assertEqual(usage.send(self.fresh()), "off")
 

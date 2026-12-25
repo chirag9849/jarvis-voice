@@ -105,6 +105,7 @@ class HalfAnswers(unittest.TestCase):
         self.addCleanup(p.stop)
         spend.enable({}, ledger=d / "spend.jsonl", state=d / "state.json", command_log=d / "c.jsonl")
         self.addCleanup(spend.disable)
+        spend.end_command()      # a command an earlier test file began in this process
         timing.enable({}, d / "timing.jsonl")
         self.addCleanup(timing.disable)
         self.ledger = d / "spend.jsonl"

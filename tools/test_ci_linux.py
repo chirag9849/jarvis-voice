@@ -78,6 +78,23 @@ class MainTests(unittest.TestCase):
         self.assertIn("NEW FAILURES (3)", text)
         self.assertIn("test_two.Other", text)
 
+    def test_every_new_failure_shows_its_traceback_cut_to_size(self):
+        bar, rule = "=" * 70 + "\n", "-" * 70 + "\n"
+        frames = "".join("  frame %d\n" % n for n in range(200))
+        output = ("..\n" + bar + "ERROR: test_a (test_one.Cls.test_a)\n" + rule +
+                  "Traceback (most recent call last):\n" + frames + "AttributeError: first cause\n\n" +
+                  bar + "FAIL: test_b (test_one.Cls.test_b)\n" + rule +
+                  "AssertionError: second cause\n\n" + rule + "Ran 2 tests in 0.1s\n\nFAILED\n")
+        rc, text = self.go([], output)
+        self.assertEqual(rc, 1)
+        for want in ("Traceback (most recent call last):", "AttributeError: first cause",
+                     "AssertionError: second cause", "lines cut"):
+            self.assertIn(want, text)
+        self.assertNotIn("frame 100\n", text)
+        blocks = ci_linux.failure_blocks(output)
+        self.assertEqual(len(blocks["test_one.Cls.test_a"].split("\n")), ci_linux.BLOCK_LINES)
+        self.assertTrue(blocks["test_one.Cls.test_b"].endswith("second cause"))
+
     def test_a_new_failure_that_passes_alone_is_flaky_not_red(self):
         ci_linux.write_known(ci_linux.failed_ids(OUTPUT) - {"test_one.Cls.test_a"}, self.known)
         tried = []

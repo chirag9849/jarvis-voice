@@ -45,9 +45,11 @@ check above), not yet run end to end on Windows.
 
 - Windows 11 and an internet connection.
 - Python 3.12, 3.13 or 3.14 (64-bit) from python.org. The installer looks for it and offers to install Python 3.12 if it finds
-  none. Python from the Microsoft Store is not used: Windows hides the files it makes from other programs.
-- Your own Claude API key (console.anthropic.com, paid by use). One key covers every app. Jarvis, Second Brain and
-  Equity Intelligence cannot run without it; the Orchestrator and the Outlook and Tasks Guardian work without it and
+  none, for you only and without an administrator: with Windows' own installer (winget), or, when a PC has none or it fails,
+  with Python's installer from python.org, which runs only when the Python Software Foundation signed it. Python from
+  the Microsoft Store is not used: Windows hides the files it makes from other programs.
+- Your own Claude API key (console.anthropic.com, paid by use). One key covers every app. Second Brain and
+  Equity Intelligence cannot run without it, and Jarvis then only does simple orders; the Orchestrator and the Outlook and Tasks Guardian work without it and
   do more with it. All other keys are optional: you can set them up later.
 - Disk space and time. Jarvis alone downloads about 1 GB of speech and wake word models plus its Python packages,
   and the first install takes a while, most of it downloads. The optional backup brain adds about 3 GB. Each app's own README (in the `jarvis`, `second-brain` and `agents` folders of
@@ -69,7 +71,7 @@ check above), not yet run end to end on Windows.
 6. **Installing.** One row per app with its steps in plain words. Windows asks once for permission when an app starts
    at sign-in (the window says so on the page before). If one app fails, the others carry on, and that app has a
    **Retry** button.
-7. **All set.** Leave **Start ... now** ticked and press **Open the dashboard**: the apps start, and the dashboard shows
+7. **All set.** Leave **Start ... now** ticked and press **Open Nova**: the apps start, and the dashboard shows
    them running or says why one does not. Then do the **To do** steps. Jarvis and the agents that start at sign-in also
    start the next time you sign in; Second Brain starts when you press Start. Next time, open **Nova** from your
    desktop or Start menu.
@@ -122,9 +124,11 @@ The window says what happened, at which step, a code (NOVA-10 to NOVA-36) and wh
 **Try again** (goes on where it stopped), **Copy the details** and **Open the log**. The log is one file,
 `%TEMP%\Nova\install-log.txt`. Keys, PINs, your account name and your PC's name are taken out before a line is
 written. A step that takes long shows its minutes, so a slow download does not look stopped. When Windows asks for
-permission and you see no question, look for a flashing shield on the taskbar.
+permission and you see no question, look for a flashing shield on the taskbar. When it stopped half way (NOVA-15 and
+NOVA-16) the window first says only that nothing is lost and to try again; from the second time on it also says what
+to look at, and shows **Copy the details**.
 
-**Open the dashboard** then shows the apps you chose, how far each one got, and **Go on with the install**.
+**Open Nova** then shows the apps you chose, how far each one got, and **Go on with the install**.
 Your choices and saved keys are kept, also after the window was closed: open **Nova** from the desktop, or run
 `Install-Nova.cmd` again (the same apps are ticked).
 
@@ -210,6 +214,8 @@ Every app is a folder with a `suite.json`. The installer and window read only th
 - `stop` is an `event` (a Windows named event), a `port` (a POST to `127.0.0.1`) or a `command`. `running` is a
   `mutex` (a Windows named mutex), a `port` or a `process` name.
 - `keys` become user environment variables. `need` is `required` or `optional`.
+- `without_keys`: one sentence on what the app can still do without its required keys. Nova then starts it without them
+  and shows the sentence on its card; the key still shows as NOT YET. Without this field the app is not started.
 - `at_sign_in` makes a Task Scheduler task that starts the app when you sign in.
 - An app whose `platforms` does not include this PC is shown but cannot be ticked.
 - `source` lets the app update from its repository's releases. It may also be the repository's address,
@@ -261,5 +267,6 @@ Your download has two extra files in the `suite` folder. They switch on friend m
   said or typed, no titles, no file names, nothing from before your PIN. Relay is not counted here (it has its own
   setting). The same counts are sent at most once a day unless they change.
   `python -m suite usage` shows exactly what would be sent; `python -m suite usage off` stops it (`on` starts it again).
+  In the Nova window: **Show the counts** and **Turn off** / **Turn on**, below Setup checks.
 
 Without those two files there is no PIN, no hourly check, no use counts and no switch-off.

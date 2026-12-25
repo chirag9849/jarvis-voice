@@ -236,7 +236,7 @@ def _too_new_python(world: World, part: Part) -> str | None:
     if have <= NEWEST_PYTHON or not part.requirements:
         return None
     return (f"{part.title} cannot be set up with Python {have[0]}.{have[1]}: it is too new, and the parts "
-            f"{part.title} needs are not out for it yet. Run Install-Nova.cmd again: it finds Python 3.12, 3.13 or 3.14, "
+            f"{part.title} needs are not out for it yet. Start the Nova installer again: it finds Python 3.12, 3.13 or 3.14, "
             "or offers to install 3.12 next to yours.")
 
 

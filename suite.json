@@ -26,13 +26,13 @@
   "after_install": [
     {"id": "voice", "label": "Set up your voice", "run": ["python", "-m", "jarvis.enroll"],
      "done": "data/voiceprint.npz", "stop_first": true,
-     "why": "Jarvis learns your voice. You read a few lines aloud. It takes about five minutes."},
+     "why": "Two to five minutes. You read a few lines aloud and Jarvis learns your voice."},
     {"id": "wake", "label": "Train your Hey Jarvis", "run": ["python", "-m", "jarvis.wake_train"],
      "done": "data/wake_train/report.json", "stop_first": true,
-     "why": "Do this right after the voice step. You say Hey Jarvis 50 times and 12 ordinary sentences, then Jarvis learns the sound of it on your PC (about 10 minutes, free, no account). After that it hears your call more often and starts by mistake less often."},
+     "why": "About 10 minutes, after the voice step. You say Hey Jarvis 50 times and 12 ordinary sentences. Jarvis then hears your call more often and starts by mistake less often. Free, on your PC."},
     {"id": "control-voice", "label": "Your voice for payments (control mode)", "run": ["python", "-m", "jarvis.control_voice_setup"],
      "done": "data/control_voice.npz", "stop_first": true, "option": "control_mode",
-     "why": "Optional, can be set up later. Only for control mode, and only after Set up your voice. You read ten short lines, about two minutes. Paying and deleting for good are done only in your own voice, and with this you rarely have to repeat it."}
+     "why": "Optional, can be set up later. About 2 minutes, after Set up your voice. Only for control mode: you read ten short lines. Paying and deleting for good are done only in your own voice, and with this you rarely have to repeat it."}
   ],
   "options": [
     {"id": "backup_brain", "label": "Backup brain",
@@ -43,7 +43,7 @@
      "remove": [["python", "scripts/set_config.py", "llm", "backup", "off"],
                 ["python", "scripts/setup_models.py", "--remove-backup"]]},
     {"id": "control_mode", "label": "Control mode",
-     "about": "You keep talking and Jarvis works your PC: it opens, clicks, types and reads. It uses your Claude key, about 10 US cents (9 rupees) for 100 orders. Say \"Hey Jarvis, open control mode\": a card tells you more before it starts.",
+     "about": "You talk, and Jarvis opens, clicks, types and reads for you. Say \"Hey Jarvis, open control mode\". 100 orders use about 10 US cents (9 rupees) on your Claude key.",
      "size_mb": 0, "default": false, "config_key": "control_mode.enabled",
      "add": [["python", "scripts/set_config.py", "control_mode", "enabled", "true"]],
      "remove": [["python", "scripts/set_config.py", "control_mode", "enabled", "false"],

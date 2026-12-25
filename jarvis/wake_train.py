@@ -21,6 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import micwatch
 from .config import DATA_DIR, ROOT, load_config
 from .overlay import Overlay
 from .testaudio import read_wav, write_wav
@@ -213,8 +214,11 @@ def run(ov: Overlay, cfg: dict) -> None:
                 clip = rec.take_command(timeout=6)
                 if _speech_ok(clip, 0.7, 3.5):
                     write_wav(OUT / f"pos_{i:02d}.wav", clip)
+                    done = "✓"
                     break
-            ov.prompt("Say  “Hey Jarvis”", f"Wake training  {i} / {total}", "✓")
+            else:
+                done = "I didn't hear that one. Going on."
+            ov.prompt("Say  “Hey Jarvis”", f"Wake training  {i} / {total}", done)
             time.sleep(0.2)
 
         for j, sentence in enumerate(SENTENCES, 1):
@@ -227,21 +231,24 @@ def run(ov: Overlay, cfg: dict) -> None:
                 clip = rec.take_command(timeout=9)
                 if _speech_ok(clip, 0.8, 8):
                     write_wav(OUT / f"neg_{j:02d}.wav", clip)
+                    done = "✓"
                     break
-            ov.prompt(f"Say  “{sentence}”", f"Wake training  {n} / {total}", "✓")
+            else:
+                done = "I didn't hear that one. Going on."
+            ov.prompt(f"Say  “{sentence}”", f"Wake training  {n} / {total}", done)
             time.sleep(0.2)
 
         ov.thinking("Training your \"Hey Jarvis\"… about 3 minutes. You can step away.")
         r = train_and_report(cfg, report=lambda s: ov.thinking(s))
-        ov.message(f"Done. Tested on recordings it hadn't heard, your \"Hey Jarvis\" was "
-                   f"caught {r['caught']} of {r['held_out']} times (the old detector alone: "
-                   f"{r['stock_caught']}). Start Jarvis to use it.", status=status)
+        ov.message(f"Done. In the test I heard your \"Hey Jarvis\" {r['caught']} of "
+                   f"{r['held_out']} times (before the training: {r['stock_caught']}). Start "
+                   "Jarvis to use it.", status=status)
         time.sleep(12)
-    except Exception:
+    except Exception as e:
         log.exception("wake training failed")
-        ov.message("Wake training failed. Details are in data/jarvis.log.", status=status,
+        ov.message(micwatch.setup_failed("The training", e), status=status,
                    error=True)
-        time.sleep(6)
+        time.sleep(15)
     finally:
         ov.hide().wait(1)
         ov.close()

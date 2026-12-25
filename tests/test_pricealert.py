@@ -3,7 +3,7 @@ request and a fake clock; the real agent, the real data folder, boxes and the sc
 import json
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -306,6 +306,23 @@ class Watching(Base):
         self.assertIn("shares were split", out)
         self.assertNotIn("fell", out)
         self.assertEqual(P._alerts, [])
+
+    def test_a_split_the_day_after_a_us_close_read_in_ist(self):
+        """The agent writes times in IST: a US close (21:00 UTC) already reads as the next day there,
+        which is the day the split takes effect."""
+        ist = timezone(timedelta(hours=5, minutes=30))
+        with mock.patch(f"{__name__}.iso", lambda t: datetime.fromtimestamp(t, ist).isoformat()):
+            close = T0 + 9 * 3600                                    # T0 is 12:00 UTC
+            self.now, self.fresh = close + self.lag + self.made_ago, "last close"
+            self.save()
+            self.say("tell me if Nvidia drops below 130")
+            self.now += 86400
+            self.splits["NVDA"] = [[datetime.fromtimestamp(close + 86400, timezone.utc).date().isoformat(), 10.0]]
+            self.price("NVDA", 14.0)
+            self.save()
+            out = self.later()
+        self.assertIn("shares were split", out)
+        self.assertNotIn("is below", out)
 
     def test_no_firing_while_the_saved_file_cannot_be_read(self):
         self.say("tell me if Nvidia drops below 130")

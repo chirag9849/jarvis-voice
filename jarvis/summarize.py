@@ -36,6 +36,7 @@ import json
 import logging
 import math
 import re
+import socket
 import threading
 import time
 from contextlib import contextmanager
@@ -398,14 +399,43 @@ _UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, lik
        "Chrome/131.0 Safari/537.36")
 
 
+def _session():
+    """requests.get's own session, looking at every hop: an address he named is fetched wherever
+    it is, but once one was public, a redirect to this PC or his network is refused."""
+    import requests
+    from urllib3.util import parse_url
+
+    from .phone_brain.links import is_public
+
+    class Checked(requests.adapters.HTTPAdapter):
+        public = False                  # a hop so far was on the internet
+
+        def send(self, request, **kw):
+            u = parse_url(request.url)
+            try:
+                ips = [e[4][0] for e in socket.getaddrinfo(
+                    u.host.strip("[]"), u.port or (443 if u.scheme == "https" else 80), 0, socket.SOCK_STREAM)]
+            except (OSError, UnicodeError):
+                ips = []                # requests says what is wrong, or a proxy knows the name
+            if self.public and not all(map(is_public, ips)):
+                raise requests.ConnectionError("a public page led to an address that is not public")
+            self.public = self.public or any(map(is_public, ips))
+            return super().send(request, **kw)
+
+    session, adapter = requests.Session(), Checked()
+    session.mount("http://", adapter)
+    session.mount("https://", adapter)
+    return session
+
+
 def _http_get(url: str, **kw):
     timeout = float(_cfg.get("fetch_timeout_s", 10.0))
     headers = {"User-Agent": _UA, "Accept-Language": "en-IN,en;q=0.9"}
     headers.update(kw.pop("headers", {}) or {})
     if _get is not None:
         return _get(url, headers=headers, timeout=timeout, **kw)
-    import requests
-    return requests.get(url, headers=headers, timeout=timeout, **kw)
+    with _session() as session:
+        return session.get(url, headers=headers, timeout=timeout, **kw)
 
 
 def cap_words(text: str, most: int | None = None) -> tuple[str, bool]:

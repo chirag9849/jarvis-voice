@@ -123,6 +123,10 @@ class Case(unittest.TestCase):
         p = mock.patch.object(whenends, "WORLD", self.w)
         p.start()
         self.addCleanup(p.stop)
+        # control mode tests run earlier in the same process leave a start of theirs here
+        p = mock.patch.object(whenends, "_talk_start", None)
+        p.start()
+        self.addCleanup(p.stop)
         whenends.enable({})
         self.addCleanup(whenends.disable)
 

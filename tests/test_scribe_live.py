@@ -359,6 +359,7 @@ class LiveSession(Base):
 
     def test_a_refused_connection_keeps_the_windows_code_and_host(self):
         e = OSError(13, f"no socket for {KEY}", None, 10013)
+        e.winerror = 10013                      # Linux drops the 4th argument
         self.assertEqual(type(e), PermissionError)
         self.server.fail = e
         sc = self.make_scribe()

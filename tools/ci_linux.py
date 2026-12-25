@@ -9,7 +9,8 @@ This script runs `python -m unittest discover -s tests` from the repo root with 
 and sounddevice hidden, so a machine that has them gives the same result as one that has
 not (tests/_linux_shim.py then stands in for both). A test outside the known list that
 fails is run once more on its own: if it passes then, it is reported as flaky and does
-not fail the run (a slow machine, thread timing). The script exits 1 when a test outside
+not fail the run (a slow machine, thread timing). The traceback of every new failure is
+printed, each cut to BLOCK_LINES lines. The script exits 1 when a test outside
 the known list fails twice, or when the run itself breaks. A known failure that now
 passes is only reported.
 
@@ -31,11 +32,29 @@ HIDDEN = ("tkinter", "sounddevice")
 LINE = re.compile(r"^(?:FAIL|ERROR): \S+ \(([^)\s]+)\)", re.M)
 RAN = re.compile(r"^Ran (\d+) tests? in ", re.M)
 RERUN_MAX = 10       # more new failures than this is a real break, not flakiness
+BLOCK_LINES = 40     # most lines printed of one new failure's traceback
 
 
 def failed_ids(output: str) -> set[str]:
     """Test ids of every FAIL / ERROR line in unittest's output (subtests count once)."""
     return set(LINE.findall(output))
+
+
+def failure_blocks(output: str) -> dict[str, str]:
+    """Each failed test's first FAIL / ERROR block, by test id. A long one keeps its first
+    and last lines: where it started and what the error was."""
+    blocks: dict[str, str] = {}
+    for part in re.split(r"^={70}\n", output, flags=re.M):
+        m = LINE.match(part)
+        if not m:
+            continue
+        lines = re.split(r"^-{70}\nRan \d+ ", part, flags=re.M)[0].rstrip().split("\n")
+        if len(lines) > BLOCK_LINES:
+            head = BLOCK_LINES // 2
+            tail = BLOCK_LINES - head - 1
+            lines = lines[:head] + ["  ... %d lines cut ..." % (len(lines) - head - tail)] + lines[-tail:]
+        blocks.setdefault(m.group(1), "\n".join(lines))
+    return blocks
 
 
 def ran_count(output: str) -> int | None:
@@ -124,7 +143,7 @@ def main(argv: list[str] | None = None, run=run_tests, out=print,
     failed = failed_ids(output)
     if a.write:
         write_known(failed)
-        out("Ran %d tests. Saved %d known failures to %s." % (n, len(failed), os.path.relpath(KNOWN, ROOT)))
+        out("Ran %d tests. Saved %d known failures to %s." % (n, len(failed), KNOWN))
         return 0
     new, fixed = compare(failed, read_known())
     flaky = [i for i in new if alone(i)] if 0 < len(new) <= RERUN_MAX else []
@@ -136,7 +155,9 @@ def main(argv: list[str] | None = None, run=run_tests, out=print,
     for i in flaky:
         out("  flaky (failed in the whole run, passed alone): " + i)
     if new:
-        out(output[-6000:])
+        blocks = failure_blocks(output)
+        for i in new:
+            out("\n" + blocks.get(i, "no traceback block found for " + i))
         out("\nNEW FAILURES (%d):" % len(new))
         for i in new:
             out("  " + i)

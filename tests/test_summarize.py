@@ -6,12 +6,19 @@ a temp folder for long summaries, a fake page opener (Brave is never touched), a
 screenshot (the real screen is never captured).
 """
 import logging
+import os
 import shutil
+import socket
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+
+import requests
+import urllib3.util.connection
 
 from jarvis import credit, spend, summarize as S
 
@@ -538,6 +545,76 @@ class TestCompareAndClaude(Base):
     def test_nothing_to_summarize(self):
         self.front = front(url="", exe="notepad.exe", title="Untitled - Notepad")
         self.assertEqual(self.run_plan({"what": "this"}), S.NOTHING)
+
+
+class Site(BaseHTTPRequestHandler):
+    """On 127.0.0.1. "/moved?<url>" redirects there."""
+    seen: list = []                             # (path, Host header)
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        self.seen.append((self.path, self.headers["Host"]))
+        path, _, to = self.path.partition("?")
+        self.send_response(302 if path == "/moved" else 200)
+        if path == "/moved":
+            self.send_header("Location", to)
+        self.send_header("Content-Length", "4")
+        self.end_headers()
+        self.wfile.write(b"here")
+
+
+class Redirects(unittest.TestCase):
+    """The real request with a fake resolver: a connection to PUBLIC lands on the server here."""
+    PUBLIC = "93.184.216.34"
+    NAMES = {"site.example": PUBLIC, "other.example": PUBLIC, "nas.example": "127.0.0.1",
+             "router.example": "192.168.1.1", "link.example": "169.254.1.1"}
+
+    def setUp(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Site)
+        threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.port, self.dialled, Site.seen = server.server_address[1], [], []
+        real_lookup, real_connect = socket.getaddrinfo, urllib3.util.connection.create_connection
+
+        def lookup(host, port, *a, **kw):
+            return real_lookup(self.NAMES.get(host, host), port, *a, **kw)
+
+        def connect(address, *a, **kw):
+            host = self.NAMES.get(address[0], address[0])
+            self.dialled.append(address[0])
+            if host not in (self.PUBLIC, "127.0.0.1"):
+                raise OSError("no route")
+            return real_connect(("127.0.0.1", address[1]), *a, **kw)
+
+        for p in (mock.patch.object(S, "_get", None), mock.patch.object(socket, "getaddrinfo", lookup),
+                  mock.patch.object(urllib3.util.connection, "create_connection", connect),
+                  mock.patch.dict(os.environ, {"NO_PROXY": "*"})):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def url(self, host, path="/page"):
+        return f"http://{host}:{self.port}{path}"
+
+    def test_a_public_page_that_leads_to_a_private_address_is_refused(self):
+        for host in ("nas.example", "router.example", "link.example", "127.0.0.1"):
+            Site.seen.clear()
+            self.dialled.clear()
+            with self.assertRaises(requests.ConnectionError, msg=host):
+                S._http_get(self.url("site.example", "/moved?" + self.url(host)))
+            self.assertEqual((len(Site.seen), self.dialled), (1, ["site.example"]), host)
+
+    def test_a_private_address_he_named_is_fetched(self):
+        for host in ("nas.example", "127.0.0.1"):
+            self.assertEqual(S._http_get(self.url(host)).text, "here", host)
+
+    def test_a_redirect_between_public_names_works(self):
+        r = S._http_get(self.url("site.example", "/moved?" + self.url("other.example")))
+        self.assertEqual((r.text, r.url), ("here", self.url("other.example")))
+        self.assertEqual([h for _, h in Site.seen],
+                         [f"site.example:{self.port}", f"other.example:{self.port}"])
 
 
 if __name__ == "__main__":

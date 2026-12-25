@@ -4161,5 +4161,5 @@ class Tools:
         return Plan("", lambda: None)
 
     def _jarvis_shutdown(self) -> Plan:
-        return Plan("Turning Jarvis off. Start it again from the desktop shortcut.",
+        return Plan("Turning Jarvis off. Start it again from the desktop or the Start menu.",
                     lambda: None, shutdown=True)

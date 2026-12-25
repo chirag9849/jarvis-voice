@@ -142,6 +142,7 @@ class StatusTests(Base):
     def test_start_needs_key_then_starts_and_stops(self):
         self.apply()
         jarvis, sb = self.ctx.part("jarvis"), self.ctx.part("sb")
+        jarvis.without_keys = ""                            # an app like every other: the real Jarvis may start without
         ok, words = status.start_part(self.ctx, jarvis)
         self.assertFalse(ok)
         self.assertIn("Claude API key", words)             # the plain name, never the variable's

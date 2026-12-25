@@ -277,6 +277,33 @@ def set_switch(ctx, on: bool) -> None:
     ctx.state.set_flag(FLAG, bool(on))
 
 
+PLAIN = {
+    JARVIS: ("Jarvis", {"commands": "commands", "done": "done", "failed": "failed", "ignored": "ignored"}),
+    SECOND_BRAIN: ("Second Brain", {"looks": "looks at a page", "cards": "cards shown", "saved": "pages saved",
+                                    "used": "cards used"}),
+    AGENTS: ("Your other apps", {"events": "things noted", "pings": "messages to you", "acks": "answered by you"}),
+}
+
+
+def plain_words(ctx) -> str:
+    """The same numbers for the Nova window: one line per day, newest first."""
+    if ctx.mode != "friend" or ctx.trial:
+        return why_not(ctx)
+    token = ctx.access.token()
+    days: dict = {}
+    for r in collect(ctx, _epoch(token.get("at")) if token else None):
+        name, words = PLAIN[r["part"]]
+        days.setdefault(r["date"], []).append(name + ": " + ", ".join(f"{r[k]} {words[k]}" for k in FIELDS[r["part"]]))
+    if why_not(ctx) is None:
+        head = "These numbers go to the person who invited you:"
+    else:
+        head = why_not(ctx) + " Nothing below is sent:"
+    if not days:
+        return head.rstrip(":") + ".\n\nNothing counted in the last 14 days."
+    return head + "\n\n" + "\n".join(
+        f"{dt.date.fromisoformat(d).strftime('%d %b')}   {';  '.join(days[d])}" for d in sorted(days, reverse=True))
+
+
 def status_lines(ctx) -> list:
     """Plain lines for "python -m suite usage status": the switch and every number that would be sent."""
     lines = []

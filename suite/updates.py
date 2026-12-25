@@ -41,8 +41,8 @@ KEEP_TOP = {"data", "models", "runtime", "vault", ".venv", "venv", "node_modules
 
 
 # What an open-mode install without a part that names its repository does to update (the window shows it too)
-BY_HAND = ("To update, download the newest SuitePack zip from the Releases page where you got Nova, unzip it and "
-           "run Install-Nova.cmd again. Your keys, settings and data are kept.")
+BY_HAND = ("To update, download the newest Nova from the page where you got it, then start the Nova installer "
+           "again. Your keys, settings and data are kept.")
 
 
 class UpdateError(Exception):

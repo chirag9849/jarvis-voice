@@ -499,7 +499,7 @@ def read_actuals(path):
     values, events, problems = {}, [], []
     if not path.exists():
         return values, events, [f"{path.name} is missing, so nothing can be checked"]
-    with open(path, encoding="utf-8-sig", newline="") as f:
+    with open(path, encoding="utf-8-sig", errors="replace", newline="") as f:   # Excel's CSV is cp1252
         for i, row in enumerate(csv.DictReader(f), 2):
             row = {(k or "").strip().lower(): (v or "").strip() for k, v in row.items() if isinstance(v, (str, type(None)))}
             metric, raw, unit = row.get("metric", ""), row.get("value", ""), row.get("unit", "")

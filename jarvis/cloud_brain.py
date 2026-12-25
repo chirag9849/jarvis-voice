@@ -27,7 +27,7 @@ import re
 import threading
 import time
 
-from . import credit, livestate, spend, timing, whichbrowser
+from . import credit, livestate, refused, spend, timing, whichbrowser
 from . import speed as speedmod
 from .brain import (REAL_CLOCK, Brain, GameRunning, LocalBackup, backup_missing, gaming,
                     has_evidence, missing_parts, sanity_check, system_prompt, wrong_site)
@@ -126,8 +126,35 @@ NOT_SURE = ("Claude isn't answering and I'm not sure what you meant, so I did no
             "again with the name.")
 # No key at all and no local backup that starts (2026-12-02: a first run without the key
 # showed only "Something went wrong" for every command that needs the AI).
-NO_KEY = ("There's no ANTHROPIC_API_KEY, so Claude can't decide, and the local backup brain "
-          "isn't available. Set the key (see the README), then start Jarvis again.")
+NO_KEY = ("There's no Claude key yet, so I can't work that out. Add your key (in Nova: Change "
+          "keys), then start Jarvis again.")
+NO_KEY_START = ("There's no Claude key yet, so only simple orders work. Add your key (in Nova: "
+                "Change keys), then start Jarvis again.")
+# What a refusal means for someone with no backup brain, and the one next step (25 Dec 2026: a
+# wrong key, no credit and no internet all read "Claude and the backup brain both failed").
+TROUBLE = {
+    "key": "Claude didn't accept your key. Put it in again (in Nova: Change keys), then start "
+           "Jarvis again.",
+    "credit": "Your Claude account has no credit left. Add some at platform.claude.com, under "
+              "Billing.",
+    "limit": "Your Claude account reached its spend limit. Raise it at platform.claude.com, "
+             "under Limits.",
+    "busy": "Claude got too many requests. Wait a minute, then try again.",
+    "network": "This network blocks Claude. Try another Wi-Fi or your phone's hotspot.",
+}
+OFFLINE = "I can't reach Claude. Check your internet connection."
+
+
+def trouble(err: BaseException | None) -> str | None:
+    """Why Claude can't answer, in plain words; None when it is nothing he can put right."""
+    while err is not None:
+        why = TROUBLE.get(refused.reason(err))
+        if why:
+            return why
+        if any(c.__name__ == "APIConnectionError" for c in type(err).__mro__):
+            return OFFLINE
+        err = err.__cause__
+    return None
 
 
 class NoKey(RuntimeError):
@@ -227,6 +254,7 @@ class ClaudeBrain(Brain):
         self.usage = {"calls": 0, "in": 0, "cached": 0, "written": 0, "out": 0}
         self._last_try = self.clock.now()    # the last Claude start / retry
         self._claude_starting = False
+        self.start_error: Exception | None = None   # why the last start / retry failed
         # The open Brave tabs and windows, with ids, in each request (jarvis.livestate).
         # Only for the real client: tests that pass a fake one never read real windows
         # (they switch it on with a fake livestate world).
@@ -279,7 +307,8 @@ class ClaudeBrain(Brain):
                         "again")
 
     WARM_TIMEOUT_S = 30.0       # the first call after a change of actions can take ~8 s
-    RETRY_S = 120.0             # Claude down: try again this often (in the background)
+    DOWN_RETRY_S = 3.0          # Claude down: tries that orders ask for are at least this far apart
+    WATCH_RETRY_S = 30.0        # ...and tries the backup's watch asks for, once a second, this far
 
     def _want_ready(self) -> str | None:
         """Why the backup should stay loaded and ready right now, or None (on demand)."""
@@ -288,16 +317,37 @@ class ClaudeBrain(Brain):
         if spend.paused("anthropic"):
             return "paused"
         if not self.claude_ok:
-            self._retry_claude()
+            self._retry_claude(self.WATCH_RETRY_S)
             return "claude down"
         return None
 
-    def _retry_claude(self) -> None:
-        """Claude down: try it again in the background, at most every RETRY_S."""
-        if self._claude_starting or self.clock.now() - self._last_try <= self.RETRY_S:
+    def _retry_claude(self, gap: float | None = None) -> None:
+        """Claude down: try it again in the background, at most every `gap` (DOWN_RETRY_S).
+        Each order asks for this, and with a backup brain so does its watch (_want_ready)."""
+        if self._claude_starting or self.clock.now() - self._last_try <= (gap or self.DOWN_RETRY_S):
             return
         self._last_try = self.clock.now()
+        self._claude_starting = True         # before the thread runs: _wait_claude looks at it
         threading.Thread(target=self._start_claude, daemon=True, name="claude-retry").start()
+
+    FIRST_WAIT_S, RETRY_WAIT_S = 20.0, 4.0
+
+    def _wait_claude(self) -> bool:
+        """No backup brain: an order given while Claude still gets ready (a slow PC's first
+        start) or is tried again (the internet is back) waits for it, not lost. No call more."""
+        until = time.monotonic() + (self.FIRST_WAIT_S if self.start_error is None
+                                    else self.RETRY_WAIT_S)
+        while self._claude_starting and time.monotonic() < until and \
+                not (self.cancel is not None and self.cancel.is_set()):
+            time.sleep(0.05)
+        return self.claude_ok
+
+    def start_trouble(self) -> str | None:
+        """For the box after a start: why orders that need Claude won't work. None when they
+        will, or when the backup brain answers them."""
+        if self.claude_ok or self.backup is not None:
+            return None
+        return NO_KEY_START if getattr(self, "no_key", False) else trouble(self.start_error)
 
     def _start_claude(self) -> None:
         self._last_try = self.clock.now()
@@ -336,6 +386,7 @@ class ClaudeBrain(Brain):
                 self._call_timeout = None
             self.claude_ok = True
             self.no_key = False
+            self.start_error = None
             log.info("claude brain ready (%s, %.1f s)", self.model, time.time() - t)
             if getattr(self, "live_state", False):
                 livestate.warm()             # on this side thread: the start doesn't wait
@@ -344,6 +395,7 @@ class ClaudeBrain(Brain):
         except Exception as e:
             self.claude_ok = False
             self.no_key = isinstance(e, NoKey)
+            self.start_error = e
             if credit.out_of_credit(e):
                 credit.mark_empty()
                 self._credit_empty = True
@@ -360,7 +412,7 @@ class ClaudeBrain(Brain):
         if close is not None:
             close()
 
-    RETRY_S = 3.0               # the one quick retry's limit (_ask_claude)
+    QUICK_RETRY_LIMIT_S = 3.0   # time limit of the one quick retry's call (_ask_claude)
     LOCAL_WAIT_S = 30.0         # Claude failed: longest wait for the backup's answer
 
     def decide(self, text: str, memory, context: str | None = None,
@@ -472,7 +524,7 @@ class ClaudeBrain(Brain):
             log.info("claude: %s and no backup brain to ask; one quick retry",
                      type(e).__name__)
             timing.retry("connection")
-        _STATE.limit = min(self.RETRY_S, self.timeout)
+        _STATE.limit = min(self.QUICK_RETRY_LIMIT_S, self.timeout)
         try:
             return Brain.decide(self, text, memory, **kw)
         finally:
@@ -487,12 +539,14 @@ class ClaudeBrain(Brain):
             # Before the backup check (2026-12-25): with no backup nothing else ever tried
             # Claude again, so a start without internet left it off until a restart.
             self._retry_claude()
-            if b is None:
+            if b is not None:
+                return self._local("claude down", text, memory, kw, note)
+            if not self._wait_claude():
                 if getattr(self, "no_key", False):
                     self.last_source = "none"
                     return "answer", {"text": NO_KEY}
-                raise RuntimeError("Claude isn't ready and there's no local model")
-            return self._local("claude down", text, memory, kw, note)
+                raise RuntimeError("Claude isn't ready and there's no local model") \
+                    from self.start_error
         reserve = _Reserve()
         if b is not None and not self._game():
             threading.Thread(target=self._head_start, args=(reserve, text, memory, kw),

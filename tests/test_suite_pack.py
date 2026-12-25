@@ -53,7 +53,8 @@ class ScriptsAreAscii(unittest.TestCase):
         if not page.exists():
             self.skipTest("site.js is private")
         text = page.read_text(encoding="utf-8")
-        self.assertIn("<b>Run Install-Nova.cmd</b>", text)
+        self.assertIn("<b>Open Nova-Setup</b>", text)
+        self.assertNotIn("Nova.zip", text)
         self.assertNotIn("Install-Suite.cmd", text)
         self.assertNotIn("<b>Open Suite</b>", text)
 

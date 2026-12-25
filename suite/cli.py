@@ -297,7 +297,7 @@ def _usage(args, ctx, say) -> int:
         usage.set_switch(ctx, args.way == "on")
     lines = usage.status_lines(ctx)
     if args.json:
-        print(status.as_json({"on": usage.why_not(ctx) is None, "lines": lines}))
+        print(status.as_json({"on": usage.why_not(ctx) is None, "lines": lines, "words": usage.plain_words(ctx)}))
     else:
         for line in lines:
             say(line)

@@ -9,6 +9,13 @@ from jarvis import tools, vlc
 from jarvis.memory import Memory
 
 
+def mrl(path):
+    """The address VLC saves, "file:///C:/..." on Windows. jarvis.vlc cuts those three slashes
+    off, so a Linux path, which starts with its own "/", needs that one kept."""
+    uri = path.as_uri()
+    return uri if os.name == "nt" else "file:////" + uri[len("file:///"):]
+
+
 class NextEpisode(unittest.TestCase):
     def setUp(self):
         d = tempfile.TemporaryDirectory()
@@ -31,7 +38,7 @@ class NextEpisode(unittest.TestCase):
             self.addCleanup(p.stop)
 
     def played(self, *names, at=2e9):
-        mrls = ", ".join((self.dir / n).as_uri() for n in names)
+        mrls = ", ".join(mrl(self.dir / n) for n in names)
         self.ini.write_text(f"[RecentsMRL]\nlist={mrls}\ntimes=0\n", encoding="utf-8")
         os.utime(self.ini, (at, at))
 

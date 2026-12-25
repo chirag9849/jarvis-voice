@@ -981,6 +981,9 @@ class Jarvis:
             log.debug("credit check failed", exc_info=True)
             return
         if note:
+            if getattr(getattr(self, "brain", None), "backup", True) is None:   # no local model here
+                from .spend import INSTEAD
+                note = note.replace(INSTEAD["anthropic"] + ". ", "")
             log.info("credit: %s", note)
             if ran_out:
                 # An API ran out (jarvis.spend). The box is the only place he sees it (no
@@ -1850,8 +1853,11 @@ class Jarvis:
         log.exception("the brain failed on %r", text)
         if self.road is not None:
             return self._flash(self.road(), error=True, heard=text)
-        self._flash(f'"{text}"\nI couldn\'t decide this: Claude and the backup brain '
-                    "both failed. Nothing was done.", error=True)
+        why = "I couldn't decide this: Claude and the backup brain both failed. Nothing was done."
+        if getattr(getattr(self, "brain", None), "backup", True) is None:     # no backup brain here
+            from .cloud_brain import trouble
+            why = trouble(err) or "Claude didn't answer, so nothing was done. Say it again."
+        self._flash(f'"{text}"\n{why}', error=True)
 
     def _already_done(self, text: str, hit: tuple, label: str, entry: dict,
                       meta: dict) -> None:
@@ -2758,6 +2764,9 @@ class Jarvis:
             log.info("second try: nothing different to try for %r", text)
             return same
         name2, args2 = picked
+        if name2 == "screen_task" and (meta or {}).get("unsure"):
+            log.info("unsure wake: no screen task from the second try for %r", text)
+            return same                      # rule 27, as for the first action
         if self.control is not None and "control" in (meta or {}) and self._weighed(name2, args2, {}):
             return same
         try:
@@ -3354,7 +3363,7 @@ class Jarvis:
             habits.stop()                         # the habit table's builder thread
         except Exception:
             log.debug("habits stop failed", exc_info=True)
-        self.overlay.message("Turning off. Start me again from the desktop shortcut.",
+        self.overlay.message("Turning off. Start me again from the desktop or the Start menu.",
                              status="Jarvis")
         time.sleep(1.8)
         self.overlay.hide().wait(1.0)
@@ -3628,25 +3637,15 @@ class Jarvis:
 
         if typed:
             msg = "Ready for typed commands."
-        elif voice is not None and voice.enrolled:
-            msg = "Ready. Say \"Hey Jarvis\"."
         else:
-            msg = "Ready, but your voice isn't enrolled yet, so anyone can use me."
+            msg = "Ready. Say \"Hey Jarvis\"."
+            if self.cfg["voice"].get("enabled", True) and not (voice is not None and voice.enrolled):
+                msg += " Until you set up your voice, anyone can use me."
         if typed:
             self._flash(" ".join([msg] + notes), reading=bool(notes))
             self._type_loop()
             return
-        # Mic first, so "Hey Jarvis" works while the Ready note is still up.
-        self.listener.start(self)
-        shown = len(notes)
-        self.overlay.message(" ".join([msg] + notes), status="Jarvis")
-        time.sleep(4.0 if notes else 1.6)
-        if self.listener.state == "idle":   # don't hide a command that has started
-            self.overlay.hide()
-        if brain_thread:
-            brain_thread.join()
-        if notes[shown:] and self.listener.state == "idle" and not self._busy.locked():
-            self._flash(" ".join(notes[shown:]))
+        self._ready(msg, notes, brain_thread)
         if not self.dry_run:
             try:
                 self._start_replay()
@@ -3659,6 +3658,32 @@ class Jarvis:
         if getattr(self.listener, "learner", None) is not None:
             threading.Thread(target=self._wake_learning_loop, daemon=True,
                              name="wake-learning").start()
+
+    def _ready(self, msg: str, notes: list[str], brain_thread) -> None:
+        """The mic opens and the box says Jarvis is ready; on the very first start the
+        listener's card does (jarvis.firstrun)."""
+        # Mic first, so "Hey Jarvis" works while the Ready note is still up.
+        from . import firstrun
+        first = not self.dry_run and firstrun.is_first(self.cfg)
+        shown = len(notes)
+        if first:                           # the listener shows it once the mic delivers
+            self.listener.card = "\n".join([firstrun.CARD] + notes)
+        self.listener.start(self)
+        if not first:
+            self.overlay.message(" ".join([msg] + notes), status="Jarvis")
+            time.sleep(4.0 if notes else 1.6)
+            # don't hide a command that has started, or a note about the mic
+            if self.listener.state == "idle" and not self.listener._hide_at:
+                self.overlay.hide()
+        if brain_thread:
+            brain_thread.join()
+        why = getattr(self.brain, "start_trouble", lambda: None)()
+        if why:
+            notes.append(why)
+        if first and notes[shown:] and self.listener.card:     # not up yet: it carries the note
+            self.listener.card = "\n".join([firstrun.CARD] + notes)
+        elif notes[shown:] and self.listener.state == "idle" and not self._busy.locked():
+            self._flash(" ".join(notes[shown:]))
 
     def _cleanup_loop(self) -> None:
         """Temp-folder cleanup: checked now and then daily, only while Jarvis runs."""
@@ -3765,7 +3790,8 @@ def main(argv: list[str] | None = None) -> None:
         # Design note: start with Windows. Wait for the mic and network first; a
         # Jarvis he started meanwhile wins, and this one leaves without a word.
         from . import autostart
-        go, facts = autostart.wait_for_sign_in(cfg, running=lambda: _is_running(JARVIS_MUTEX))
+        go, facts = autostart.wait_for_sign_in(cfg, running=lambda: _is_running(JARVIS_MUTEX),
+                                               signed_in=autostart.just_signed_in)
         log.info("startup at sign-in: %s %s", "starting" if go else "Jarvis already running;"
                  " leaving", facts)
         if not go:
@@ -3789,7 +3815,8 @@ def main(argv: list[str] | None = None) -> None:
         jarvis._early = early
     except Exception:
         log.exception("Jarvis couldn't start")
-        _notice(cfg, "Jarvis couldn't start. Details are in data/jarvis.log.")
+        _notice(cfg, "Jarvis couldn't start. Try once more. If it fails again, the reason is in "
+                     "data/jarvis.log.")
         sys.exit(1)
     jarvis.run(typed=args.type)
 
@@ -3818,7 +3845,7 @@ def _notice(cfg: dict, text: str, error: bool = True) -> None:
 
     def show() -> None:
         ov.message(text, status="Jarvis", error=error)
-        time.sleep(5)
+        time.sleep(max(5.0, len(text.split()) / 3.0))
         ov.hide().wait(1)
         ov.close()
 

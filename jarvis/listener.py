@@ -76,6 +76,7 @@ REWAKE_AFTER_S = 1.5              # no second "Hey Jarvis" this soon after the f
 NOTE_S = 2.0                      # a note after an unanswered question stays this long
 BUSY_KEEP_S = 15.0                # sound kept while a command is heard, for control mode
 MIC_NOTE_S = 12.0                 # a note about the mic itself (jarvis.micwatch) stays this long
+MIC_HELP_S = 30.0                 # ...and one with something to do or to say first
 MIC_LOOK_MAX_S = 60.0             # slowest look for his mic when switching back keeps failing
 MIC_RETRY_MAX_S = 30.0            # slowest try to open a mic that stays gone
 READ_LOOK_S = 5.0                 # how often the mic read is looked at...
@@ -517,21 +518,39 @@ class Listener(SpeechModels):
         was_fallback, self._mic_name = self._on_fallback, name
         self._on_fallback = bool(wanted) and device is None
         self._named_back = False
-        if self._on_fallback and not was_fallback:
+        if self._on_fallback and not was_fallback and not micwatch.any_mic(wanted):
             # His mic is unplugged (2026-11-20 17:53: Jarvis stayed on NVIDIA Broadcast's
             # mic after the webcam came back). Listen on this one; _run switches back.
             self._mic_note(micwatch.fallback_text(wanted, name))
         # A mic that has been gone for a while: one try each time, not three (the log).
         return open_mic(device, is_wasapi, tries=1 if self._mic_told_at else 3)
 
-    def _mic_note(self, text: str, error: bool = True) -> None:
-        """A note about the mic in the box, hidden after MIC_NOTE_S if nothing else
+    def _mic_note(self, text: str, error: bool = True, seconds: float = MIC_NOTE_S) -> None:
+        """A note about the mic in the box, hidden after `seconds` if nothing else
         started (the box only: no sound, no Windows notification, rule 7)."""
         try:
             self.overlay.message(text, status="Mic", error=error)
-            self._hide_at = time.monotonic() + MIC_NOTE_S
+            self._hide_at = time.monotonic() + seconds
         except Exception:
             log.exception("couldn't show the mic note")
+
+    card = ""                # the first-start card (jarvis.firstrun), until it was shown
+
+    def _mic_opened(self, first: bool) -> None:
+        """The mic delivers. Windows may still hand out silence because its privacy switch is
+        off: said once per opening. Else the first-start card, which asks him to speak, goes up."""
+        if self.state != "idle":
+            return
+        if micwatch.blocked():
+            if first:
+                self._mic_note(micwatch.BLOCKED, seconds=MIC_HELP_S)
+            return
+        if self.card:
+            text, self.card, self._mic_told_at = self.card, "", 0.0
+            self.overlay.message(text, status="Jarvis", full=True)
+            self._hide_at = time.monotonic() + MIC_HELP_S
+            from . import firstrun
+            firstrun.shown()
 
     def _look_for_mic(self) -> None:
         """On the fallback mic: is his own mic back? Asked of Windows on a short thread of
@@ -572,6 +591,8 @@ class Listener(SpeechModels):
     # ---- main loop ----------------------------------------------------------
 
     MIC_GRACE_S = 30   # how long to retry a mic that stopped working before saying so
+    MIC_FIRST_S = 8    # ...and one that hasn't worked since this start
+    _mic_worked = False
     _mic_told_at = 0.0       # when the box last said the mic is gone; 0 = it isn't
     _bad_blocks = 0          # blocks in a row whose processing failed (_block_failed)
     _bad_logged: dict = {}   # what failed -> when it was last logged
@@ -698,7 +719,10 @@ class Listener(SpeechModels):
                         return                   # another thread listens now
                     data, overflow = got
                     good += 1
+                    if good == 2 or (self.card and good % 50 == 0):
+                        self._mic_opened(good == 2)
                     if good == 50:          # ~4 s of real audio: the mic works again
+                        self._mic_worked = True
                         gave_up_at, pause, last_error = None, 2.0, None
                         if self._mic_told_at:
                             self._mic_told_at = 0.0
@@ -739,18 +763,19 @@ class Listener(SpeechModels):
                 self._refresh()
                 continue
             now = time.monotonic()
-            gave_up_at = gave_up_at or now + self.MIC_GRACE_S
+            gave_up_at = gave_up_at or now + (self.MIC_GRACE_S if self._mic_worked else
+                                              self.MIC_FIRST_S)
             try:
                 if now > gave_up_at:
                     pause = min(MIC_RETRY_MAX_S, pause * 2)
-                    self._say_mic_gone(app, now)
+                    self._say_mic_gone(app, now, last_error)
                 time.sleep(pause)
                 self._hide_note()                # no blocks come to do it (_step)
             except Exception:
                 log.exception("couldn't say the mic is gone")
             self._refresh()
 
-    def _say_mic_gone(self, app, now: float) -> None:
+    def _say_mic_gone(self, app, now: float, error: str | None = "") -> None:
         """The mic hasn't come back within MIC_GRACE_S: said in the box, again every
         micwatch.WARN_AGAIN_S while it lasts, never over a command that still runs."""
         if self.state == "listening":            # nothing can be heard: that listen is over
@@ -763,8 +788,7 @@ class Listener(SpeechModels):
         self._mic_told_at = now
         log.warning("mic: still not working; trying again every %.0f s at most",
                     MIC_RETRY_MAX_S)
-        self._mic_note("The microphone isn't working, so I can't hear you. Check that it's "
-                       "plugged in. I'll keep trying.")
+        self._mic_note(micwatch.gone_text(error), seconds=MIC_HELP_S)
 
     def _drop_question(self, app) -> bool:
         """The mic is gone while a listen waits for this thread: that listen is over. It

@@ -93,17 +93,31 @@ def _look_up(host: str, port: int) -> list[str]:
     return [i[4][0] for i in socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)]
 
 
+def connect(scheme: str, host: str, ip: str, port: int, timeout: float,
+            cafile: str | None = None) -> http.client.HTTPConnection:
+    """A connection to exactly `ip`, a checked address: `host` is not looked up again. The
+    certificate, SNI and the Host header http.client writes are still `host`'s."""
+    sock = socket.create_connection((ip, port), timeout=timeout)
+    if scheme == "https":
+        try:
+            sock = ssl.create_default_context(cafile=cafile).wrap_socket(sock, server_hostname=host)
+        except BaseException:
+            sock.close()
+            raise
+    conn = http.client.HTTPConnection(host, port)
+    conn.default_port = 443 if scheme == "https" else 80
+    conn.sock = sock
+    return conn
+
+
 def _get(scheme: str, host: str, ip: str, port: int, path: str, deadline: float):
     """One GET to exactly `ip`. Returns (status, headers, body)."""
     left = deadline - time.monotonic()
     if left <= 0:
         raise Unreachable("the site took too long")
-    sock = socket.create_connection((ip, port), timeout=min(STEP_S, left))
+    conn = connect(scheme, host, ip, port, min(STEP_S, left))
+    sock = conn.sock                            # http.client lets go of it early
     try:
-        if scheme == "https":
-            sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
-        conn = http.client.HTTPConnection(host, port)
-        conn.sock = sock
         shown = f"[{host}]" if ":" in host else host
         conn.putrequest("GET", path, skip_host=True, skip_accept_encoding=True)
         for k, v in (("Host", shown), ("User-Agent", "Mozilla/5.0"), ("Accept-Encoding", "identity"),

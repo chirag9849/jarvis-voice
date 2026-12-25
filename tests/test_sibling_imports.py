@@ -14,7 +14,11 @@ ROOT = os.path.dirname(HERE)
 class SiblingImportTest(unittest.TestCase):
     def test_the_package_puts_the_tests_folder_on_the_path_on_every_platform(self):
         # Pretend to be Windows, so the Linux shim adds nothing: only __init__ may do it.
-        code = ("import sys; sys.platform = 'win32'; "
+        # On Linux the fakes and jarvis.spotify (tests/_real_windows.py) are loaded first:
+        # neither can be once the platform says win32. On Windows the shim does nothing.
+        shim = os.path.join(HERE, "_linux_shim.py")
+        code = ("import runpy, sys; runpy.run_path(%r)['install'](); " % shim +
+                "import jarvis.spotify; sys.platform = 'win32'; "
                 "sys.path[:] = [p for p in sys.path if p.rstrip('/\\\\') != %r]; "
                 "import tests; print(%r in sys.path)" % (HERE, HERE))
         out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True,

@@ -36,6 +36,7 @@ ARGS = "-m jarvis --startup"
 ICON = ROOT / "assets" / "jarvis.ico"
 NET_HOST = "api.anthropic.com"     # Jarvis's brain; reachable = the network is up
 POLL_S = 2.0
+SIGN_IN_S = 300.0                  # just_signed_in: Windows' desktop is younger than this
 
 TASK = "Jarvis at sign-in"
 
@@ -186,6 +187,8 @@ def mic_ready(name_part: str) -> bool:
     """Is his mic in Windows' device list yet? Re-reads the list (PortAudio caches it);
     safe here because no stream is open before Jarvis starts."""
     import sounddevice as sd
+
+    from .micwatch import any_mic
     try:
         try:
             sd._terminate()
@@ -196,7 +199,7 @@ def mic_ready(name_part: str) -> bool:
                        if api["name"] == "Windows WASAPI"), None)
         for d in sd.query_devices():
             if d["max_input_channels"] > 0 and d["hostapi"] == wasapi and (
-                    not name_part or name_part.lower() in d["name"].lower()):
+                    any_mic(name_part) or name_part.lower() in d["name"].lower()):
                 return True
     except Exception:
         log.debug("mic check at sign-in failed", exc_info=True)
@@ -211,12 +214,27 @@ def net_ready(host: str = NET_HOST) -> bool:
         return False
 
 
-def wait_for_sign_in(cfg: dict, *, mic=None, net=None, running=None,
+def just_signed_in() -> bool:
+    """Did Windows' desktop start in the last few minutes? Then the mic and the network may still
+    be coming up. Not for the Start button, which starts Jarvis the same way hours later (25 Dec
+    2026: with no mic a person looked at an empty screen for 90 s). Unclear = yes."""
+    try:
+        import psutil
+        pid = ctypes.c_ulong()
+        user32 = ctypes.windll.user32
+        user32.GetWindowThreadProcessId(ctypes.c_void_p(user32.GetShellWindow()), ctypes.byref(pid))
+        return time.time() - psutil.Process(pid.value).create_time() < SIGN_IN_S if pid.value else True
+    except Exception:
+        log.debug("couldn't tell when he signed in", exc_info=True)
+        return True
+
+
+def wait_for_sign_in(cfg: dict, *, mic=None, net=None, running=None, signed_in=None,
                      sleep=time.sleep, clock=time.monotonic) -> tuple[bool, dict]:
     """Wait before a sign-in start. (go, facts): go is False when another Jarvis came up
     meanwhile (then this one leaves without a word). Waiting too long for the mic or the
     network still starts Jarvis: the listener falls back / Claude's backup takes over,
-    as on any start."""
+    as on any start. signed_in: just_signed_in, or None to wait whatever it says."""
     g = {**DEFAULTS, **(cfg.get("general") or {})}
     name = (cfg.get("audio") or {}).get("device", "")
     mic = mic or (lambda: mic_ready(name))
@@ -240,6 +258,9 @@ def wait_for_sign_in(cfg: dict, *, mic=None, net=None, running=None,
         now = clock()
         if (have_mic or now >= mic_by) and (have_net or now >= net_by):
             break
+        if signed_in is not None and not signed_in():
+            break                        # nothing is still coming up: say what is wrong now
+        signed_in = None                 # asked once
         sleep(POLL_S)
     facts.update(mic=have_mic, net=have_net, waited_s=round(clock() - t0, 1))
     if running():

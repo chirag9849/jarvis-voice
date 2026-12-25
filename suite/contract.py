@@ -48,6 +48,13 @@ Optional field added 2026-12-10 (an add-on the person may leave out; the window 
                                                 says whether the option is on, so a switch made in the app itself shows
                                                 too. Without the file or the key, Nova's own note counts.
 
+Optional field added 2026-12-25 (an app that is still of some use without its required keys):
+    "without_keys": "Without a Claude key, it only does simple orders."
+                                                Nova starts the app although a required key is missing, and shows this
+                                                sentence on its card. The key still counts as missing in the setup
+                                                checks. Without this field the app is not started. A missing required
+                                                input is never let through.
+
 The last four of the first list are optional. source may also be the repository's address, {"github": "https://github.com/owner/repo"}. task_name (added 2026-12-02, because the agents' own suite.json files carry it) is the
 Task Scheduler name of the sign-in task: the Orchestrator finds an agent's task by the prefix "Sub-Agent NN - ", so the
 Suite registers the task under that name instead of its own "Suite - <id>".
@@ -96,7 +103,10 @@ DEVICE_NAMES = {"con", "prn", "aux", "nul", *(f"com{n}" for n in range(10)), *(f
 TASK_NAME_RE = re.compile(r"(?:Suite - |Sub-Agent \d{2} - )\S.*")
 FIELDS = {"id", "title", "about", "python", "requirements", "setup", "start", "stop", "running", "keys",
           "at_sign_in", "default_on", "needs", "platforms", "source", "version", "task_name", "stop_fallback",
-          "icon", "page", "inputs", "after_install", "options"}
+          "icon", "page", "inputs", "after_install", "options", "without_keys"}
+# Jarvis's sentence is here, not in its suite.json: an older Nova refuses a suite.json with a field it doesn't know, so
+# its Update button would stop working for Jarvis.
+WITHOUT_KEYS = {"jarvis": "Without a Claude key, Jarvis only does simple orders, such as the time or opening an app."}
 SHOW_IFS = ("nvidia",)
 MAX_OPTIONS = 6
 MAX_OPTION_STEPS = 6
@@ -141,6 +151,7 @@ class Part:
     keys: list = field(default_factory=list)
     at_sign_in: bool = False
     default_on: bool = True
+    without_keys: str = ""          # what it can do without its required keys; "" = it is not started without them
     needs: list = field(default_factory=list)
     source: dict | None = None
     version: str = ""
@@ -427,6 +438,9 @@ def validate(data, folder) -> Part:
     for name in ("at_sign_in", "default_on"):
         if name in data and not isinstance(data[name], bool):
             raise ContractError(f"{name} must be true or false")
+    without_keys = data.get("without_keys", WITHOUT_KEYS.get(pid, ""))
+    if not isinstance(without_keys, str) or len(without_keys) > 200 or "without_keys" in data and not without_keys.strip():
+        raise ContractError("without_keys must be one plain sentence")
     needs = data.get("needs", [])
     if not isinstance(needs, list) or not all(isinstance(n, str) and ID_RE.fullmatch(n) for n in needs) or pid in needs:
         raise ContractError("needs must be a list of other part ids")
@@ -451,7 +465,7 @@ def validate(data, folder) -> Part:
     return Part(id=pid, title=title.strip(), about=about, start=start, running=running, platforms=list(platforms),
                 folder=Path(folder), python=python, requirements=requirements, setup=setup, stop=stop,
                 keys=clean_keys, at_sign_in=bool(data.get("at_sign_in", False)),
-                default_on=bool(data.get("default_on", True)), needs=list(needs), source=source, version=version,
+                default_on=bool(data.get("default_on", True)), without_keys=without_keys.strip(), needs=list(needs), source=source, version=version,
                 task_name=task_name.strip(), stop_fallback=fallback, icon=icon, page=page, inputs=inputs,
                 after_install=after, options=options)
 

@@ -395,8 +395,10 @@ class Failures(Base):
 
     def test_a_refused_request_keeps_the_windows_code_and_host(self):
         def refuse(n):
+            err = OSError(13, "forbidden", None, 10013)
+            err.winerror = 10013                # Linux drops the 4th argument
             try:
-                raise OSError(13, "forbidden", None, 10013)
+                raise err
             except OSError as e:
                 raise requests.ConnectionError(f"refused {KEY}") from e
         with self.assertRaises(scribe.ScribeError) as cm:

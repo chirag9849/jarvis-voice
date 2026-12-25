@@ -1,7 +1,7 @@
 # Nova window: Jarvis, Second Brain and your agents in one place.
 # It only draws the window. Everything it does is a call to "python -m suite ..." (see suite\cli.py and suite\manage.py).
 #   SuiteApp.ps1 -Pack <unzipped pack> -Target <install folder> -Python <python.exe>
-#        the installer (Install-Nova.cmd, double-clicked): choose apps, keys and details, installing, then the dashboard
+#        the installer (Nova-Setup.exe opened, or Install-Nova.cmd double-clicked): choose apps, keys and details, installing, then the dashboard
 #   SuiteApp.ps1 -Root <install folder> -Python <python.exe>
 #        the dashboard (the Nova icon on the desktop and in the Start menu)
 #   SuiteApp.ps1 -Root <install folder> -Python <python.exe> -Uninstall
@@ -29,7 +29,7 @@ trap {
     try { Tell-Person ($words + "`n`n" + (End-Info "NOVA-34").next + " The log: " + $script:LogPlace + "`n`nCode NOVA-34") }
     catch {
         # InstallLog.ps1 itself could not be read (an antivirus took it): the plainest box Windows has
-        try { (New-Object -ComObject WScript.Shell).Popup($words + "`n`nRun Install-Nova.cmd again.`n`nCode NOVA-34", 0, "Nova", 48) | Out-Null } catch { }
+        try { (New-Object -ComObject WScript.Shell).Popup($words + "`n`nStart the Nova installer again.`n`nCode NOVA-34", 0, "Nova", 48) | Out-Null } catch { }
     }
     exit 1
 }
@@ -58,7 +58,7 @@ if (-not $Python) {
     if ($cmd) { $Python = $cmd.Source }
 }
 if (-not $Python) {
-    Tell-Person "Python, which Nova runs on, was not found. Run Install-Nova.cmd again: it offers to install it. Your apps, keys and PIN stay."
+    Tell-Person "A free helper program that Nova needs (Python) is missing. Start the Nova installer again: it puts it back. Your apps, keys and PIN stay."
     exit 1
 }
 
@@ -499,7 +499,7 @@ $xaml = @"
                    Foreground="$($look.bluetext)"/>
         <StackPanel VerticalAlignment="Center">
           <TextBlock x:Name="HeaderTitle" Text="Nova" FontSize="22" FontFamily="Segoe UI Light"/>
-          <TextBlock x:Name="HeaderSub" Text="Jarvis, Second Brain and your agents" Foreground="$($look.dim)" TextWrapping="Wrap"/>
+          <TextBlock x:Name="HeaderSub" Text="Small helpers for your PC" Foreground="$($look.dim)" TextWrapping="Wrap"/>
         </StackPanel>
       </DockPanel>
     </Border>
@@ -510,7 +510,7 @@ $xaml = @"
           <Button x:Name="SkipKeysBtn" Content="Skip keys for now" Visibility="Collapsed"/>
           <Button x:Name="NextBtn" Content="Next" Visibility="Collapsed" FontWeight="SemiBold"/>
           <Button x:Name="InstallBtn" Content="Install" Visibility="Collapsed" FontWeight="SemiBold"/>
-          <Button x:Name="DoneBtn" Content="Open the dashboard" Visibility="Collapsed" FontWeight="SemiBold"/>
+          <Button x:Name="DoneBtn" Content="Open Nova" Visibility="Collapsed" FontWeight="SemiBold"/>
         </WrapPanel>
         <StackPanel VerticalAlignment="Center">
           <TextBlock x:Name="Message" TextWrapping="Wrap" Margin="0,0,16,6" Foreground="$($look.soft)"/>
@@ -528,7 +528,7 @@ $xaml = @"
         <StackPanel Margin="24,20,24,20">
           <TextBlock Text="Choose your apps" FontSize="26" FontFamily="Segoe UI Light"/>
           <TextBlock x:Name="ChooseText" TextWrapping="Wrap" Margin="0,4,0,18" Foreground="$($look.dim)"
-                     Text="Tick the apps you want on this PC. You can add or remove apps later from the Nova icon."/>
+                     Text="Nova puts small helper apps on your PC. Start with Jarvis: you talk, it does the work. Add or remove apps any time."/>
           <WrapPanel x:Name="ChooseCards" Margin="0,0,-12,0"/>
         </StackPanel>
       </ScrollViewer>
@@ -539,12 +539,30 @@ $xaml = @"
           <TextBlock x:Name="NeededTitle" Text="Needed" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,10" Visibility="Collapsed"/>
           <Border x:Name="PinBox" Visibility="Collapsed" Background="$($look.panel)" BorderBrush="$($look.hair)" BorderThickness="1"
                   CornerRadius="5" Padding="16" Margin="0,0,0,10">
-            <StackPanel>
-              <TextBlock Text="Your PIN" FontSize="15" FontWeight="SemiBold"/>
-              <TextBlock x:Name="PinNotice" TextWrapping="Wrap" Foreground="$($look.dim)" Margin="0,4,0,8"/>
-              <TextBox x:Name="PinText" MaxWidth="340" HorizontalAlignment="Left" MinWidth="340" Padding="6"/>
-              <TextBlock x:Name="PinResult" TextWrapping="Wrap" Margin="0,6,0,0"/>
-            </StackPanel>
+            <DockPanel>
+              <StackPanel DockPanel.Dock="Left" Width="340" Margin="0,0,32,0">
+                <TextBlock Text="Your PIN" FontSize="15" FontWeight="SemiBold"/>
+                <TextBlock Text="It came with your invite: 8 letters and digits, like ABCD-2345." TextWrapping="Wrap" Foreground="$($look.dim)" Margin="0,4,0,8"/>
+                <TextBox x:Name="PinText" Padding="8,6" FontFamily="Consolas" FontSize="18"/>
+                <TextBlock x:Name="PinResult" TextWrapping="Wrap" Margin="0,6,0,0"/>
+              </StackPanel>
+              <StackPanel>
+                <TextBlock Text="What Nova sends" FontSize="12" FontWeight="SemiBold" Foreground="$($look.dim)"/>
+                <Grid Margin="0,8,0,0">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                  <TextBlock Grid.Row="0" Text="&#xE72C;" FontFamily="Segoe MDL2 Assets" FontSize="18" Foreground="$($look.bluetext)" Margin="0,0,0,8"/>
+                  <TextBlock Grid.Row="0" Grid.Column="1" Text="Checks your invite about once an hour" TextWrapping="Wrap" Margin="12,0,0,8"/>
+                  <TextBlock Grid.Row="1" Text="&#xE7E8;" FontFamily="Segoe MDL2 Assets" FontSize="18" Foreground="$($look.bluetext)" Margin="0,0,0,8"/>
+                  <TextBlock Grid.Row="1" Grid.Column="1" Text="The person who invited you can switch it off" TextWrapping="Wrap" Margin="12,0,0,8"/>
+                  <TextBlock Grid.Row="2" Text="&#xE9D9;" FontFamily="Segoe MDL2 Assets" FontSize="18" Foreground="$($look.bluetext)" Margin="0,0,0,8"/>
+                  <TextBlock Grid.Row="2" Grid.Column="1" Text="Sends counts only, never your words" TextWrapping="Wrap" Margin="12,0,0,8"/>
+                </Grid>
+                <Expander x:Name="PinDetails" Header="Details" FontSize="12">
+                  <TextBlock x:Name="PinNotice" TextWrapping="Wrap" Foreground="$($look.dim)" Margin="0,4,0,0"/>
+                </Expander>
+              </StackPanel>
+            </DockPanel>
           </Border>
           <StackPanel x:Name="KeysPanel"/>
           <Expander x:Name="OptionalBox" Header="Optional" FontSize="16" Margin="0,8,0,0" Visibility="Collapsed">
@@ -553,14 +571,22 @@ $xaml = @"
               <StackPanel x:Name="OptionalPanel"/>
             </StackPanel>
           </Expander>
-          <TextBlock x:Name="AdminText" TextWrapping="Wrap" Margin="0,8,0,0" Foreground="$($look.dim)"/>
+          <DockPanel x:Name="AdminBox" Margin="0,8,0,0" Visibility="Collapsed">
+            <TextBlock DockPanel.Dock="Left" Text="&#xEA18;" FontFamily="Segoe MDL2 Assets" FontSize="18" Margin="0,0,10,0" Foreground="$($look.bluetext)"/>
+            <TextBlock x:Name="AdminText" TextWrapping="Wrap" VerticalAlignment="Center" Foreground="$($look.dim)"/>
+          </DockPanel>
         </StackPanel>
       </ScrollViewer>
       <ScrollViewer x:Name="InstallPage" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
         <StackPanel Margin="24,20,24,20">
           <TextBlock x:Name="InstallTitle" Text="Installing" FontSize="26" FontFamily="Segoe UI Light"/>
           <TextBlock x:Name="InstallText" TextWrapping="Wrap" Margin="0,4,0,18" Foreground="$($look.dim)"
-                     Text="This can take a while the first time: it downloads the parts the apps run on. You can leave this window open and do other things."/>
+                     Text="You can keep using your PC. The first time often takes 10 minutes or more."/>
+          <StackPanel x:Name="InstallAll" Margin="0,0,0,18" Visibility="Collapsed">
+            <TextBlock x:Name="InstallCount" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,8"/>
+            <ProgressBar x:Name="InstallBar" Height="10"/>
+          </StackPanel>
+          <StackPanel x:Name="NextPanel"/>
           <CheckBox x:Name="StartBox" Content="Start them now" FontSize="15" IsChecked="True" Margin="0,0,0,18" Visibility="Collapsed"/>
           <StackPanel x:Name="InstallRows"/>
         </StackPanel>
@@ -571,9 +597,9 @@ $xaml = @"
             <Button x:Name="AddAppsBtn" Content="Add apps"/>
             <Button x:Name="KeysBtn" Content="Change keys"/>
             <Button x:Name="UpdateBtn" Content="Update"/>
-            <Button x:Name="SiteBtn" Content="My agent website"/>
-            <Button x:Name="AddBtn" Content="Add an agent"/>
             <Button x:Name="RefreshBtn" Content="Refresh"/>
+            <Button x:Name="SiteBtn" Content="My agent website" ToolTip="Puts your apps' page on the web with your own password, so you can open it on your phone. Needs a free Cloudflare account."/>
+            <Button x:Name="AddBtn" Content="Add an agent" ToolTip="For people who write code: makes a new, empty app to build on."/>
             <TextBlock x:Name="VersionText" VerticalAlignment="Center" Margin="8,0,0,6" Foreground="$($look.dim)" TextWrapping="Wrap"/>
           </WrapPanel>
           <TextBlock x:Name="TodoTitle" Text="To do" FontSize="16" FontWeight="SemiBold" Margin="0,8,0,10"/>
@@ -583,7 +609,12 @@ $xaml = @"
           <Expander x:Name="ChecksBox" Header="Setup checks" Margin="0,12,0,0" FontSize="16">
             <StackPanel x:Name="ChecksPanel" Margin="0,8,0,0" TextElement.FontSize="13"/>
           </Expander>
-          <Button x:Name="RemoveAllBtn" Content="Remove Nova" HorizontalAlignment="Left" Margin="0,18,0,0"/>
+          <WrapPanel x:Name="UsageLine" Margin="0,18,0,0" Visibility="Collapsed">
+            <TextBlock x:Name="UsageText" VerticalAlignment="Center" Margin="0,0,12,6" Foreground="$($look.dim)"/>
+            <Button x:Name="UsageSeeBtn" Content="Show the counts"/>
+            <Button x:Name="UsageBtn" Content="Turn off"/>
+          </WrapPanel>
+          <Button x:Name="RemoveAllBtn" Content="Remove Nova" HorizontalAlignment="Left" Margin="0,12,0,0"/>
         </StackPanel>
       </ScrollViewer>
     </Grid>
@@ -598,9 +629,10 @@ $window.Width = [Math]::Max($window.MinWidth, [Math]::Min($window.Width, $area.W
 $window.Height = [Math]::Max($window.MinHeight, [Math]::Min($window.Height, $area.Height - 40))
 foreach ($name in @("HeaderIcon", "HeaderTitle", "HeaderSub", "StepText", "BackBtn", "NextBtn", "InstallBtn", "SkipKeysBtn", "DoneBtn", "Message", "StopTools", "CopyBtn", "LogBtn",
                     "Banner", "ChoosePage", "ChooseCards", "KeysPage", "KeysTitle", "KeysText", "PinBox", "PinNotice",
-                    "PinText", "PinResult", "NeededTitle", "KeysPanel", "OptionalBox", "OptionalText", "OptionalPanel", "AdminText", "InstallPage", "InstallTitle", "InstallText", "StartBox",
+                    "PinText", "PinResult", "NeededTitle", "KeysPanel", "OptionalBox", "OptionalText", "OptionalPanel", "AdminBox", "AdminText", "InstallPage", "InstallTitle", "InstallText", "InstallAll", "InstallCount", "InstallBar", "NextPanel", "StartBox",
                     "InstallRows", "DashPage", "AddAppsBtn", "KeysBtn", "UpdateBtn", "SiteBtn", "AddBtn", "RefreshBtn",
-                    "VersionText", "DashCards", "TodoTitle", "TodoPanel", "ChecksBox", "ChecksPanel", "RemoveAllBtn")) {
+                    "VersionText", "DashCards", "TodoTitle", "TodoPanel", "ChecksBox", "ChecksPanel", "RemoveAllBtn",
+                    "UsageLine", "UsageText", "UsageSeeBtn", "UsageBtn")) {
     Set-Variable -Name ("ui" + $name) -Value $window.FindName($name) -Scope Script
 }
 $banner = $uiBanner
@@ -657,22 +689,66 @@ function Fit-Cards($panel) {
     }
     if (-not $choosing) { return }
     # 0 in a small window, 1 in a full 1920 one
-    $grow = [Math]::Min(1, [Math]::Max(0, [Math]::Min(($panel.ActualWidth / $columns - 340) / 240, ($high - 190) / 130)))
+    $grow = [Math]::Min(1.0, [Math]::Max(0.0, [Math]::Min(($panel.ActualWidth / $columns - 340) / 240, ($high - 190) / 130)))
     foreach ($c in @($script:choose.Values)) {
-        Size-Icon $c.icon (48 + [Math]::Round(64 * $grow))
+        Size-Icon $c.icon (48 + 8 * [Math]::Round(8 * $grow))     # in steps: a 49 pixel picture is not sharp
         $c.box.FontSize = 16 + [Math]::Round(12 * $grow)
         $c.about.FontSize = 14 + [Math]::Round(6 * $grow)
         $c.note.FontSize = 12 + [Math]::Round(4 * $grow)
+        foreach ($t in @($c.small)) { $t.FontSize = 12 + [Math]::Round(3 * $grow) }
+        if ($c.signs) { $c.signs.Visibility = $(if ($grow -ge 0.7) { "Visible" } else { "Collapsed" }) }
     }
 }
 foreach ($panel in @($uiChooseCards, $uiDashCards)) { $panel.Add_SizeChanged({ param($src, $e) Fit-Cards $src }) }
 $uiChoosePage.Add_SizeChanged({ param($src, $e) Fit-Cards $uiChooseCards })
+$uiKeysPage.Add_SizeChanged({
+    # the PIN and the keys use a wide window too: up to a third larger
+    param($src, $e)
+    $by = [Math]::Min(1.3, [Math]::Max(1.0, $uiKeysPage.ActualWidth / 1450))
+    foreach ($p in @($uiPinBox, $uiKeysPanel)) { $p.LayoutTransform = New-Object System.Windows.Media.ScaleTransform($by, $by) }
+})
 
 function New-Text($text, $size, $color) {
     $t = New-Object System.Windows.Controls.TextBlock
     $t.Text = [string]$text; $t.FontSize = $size; $t.TextWrapping = "Wrap"
     $t.Foreground = Brush $color
     return $t
+}
+
+function New-Sign($sign, $size, $color) {
+    # a small drawn sign from the font Windows has for them (0xE720 is a microphone)
+    $t = New-Text ([string][char]$sign) $size $color
+    $t.FontFamily = "Segoe MDL2 Assets"; $t.HorizontalAlignment = "Center"; $t.VerticalAlignment = "Center"
+    return $t
+}
+
+function New-Steps($steps, $size) {
+    # What to do, side by side: each step is a sign, a few words and one line under them.
+    $grid = New-Object System.Windows.Controls.Grid
+    $at = 0
+    foreach ($s in $steps) {
+        $c = New-Object System.Windows.Controls.ColumnDefinition
+        $c.Width = "*"
+        $grid.ColumnDefinitions.Add($c)
+        $one = New-Object System.Windows.Controls.DockPanel
+        $one.Margin = "0,0,20,0"
+        $tile = New-Object System.Windows.Controls.Border
+        $tile.Width = $size * 3; $tile.Height = $size * 3; $tile.CornerRadius = "8"; $tile.Margin = "0,0,12,0"
+        $tile.VerticalAlignment = "Top"; $tile.Background = Brush $look.well
+        $tile.Child = New-Sign $s.sign ($size * 1.5) "#1A56B0"
+        [System.Windows.Controls.DockPanel]::SetDock($tile, "Left")
+        $one.Children.Add($tile) | Out-Null
+        $words = New-Object System.Windows.Controls.StackPanel
+        $at += 1
+        $head = New-Text ([string]$at + ". " + $s.head) $size "#111111"
+        $head.FontWeight = "SemiBold"
+        $words.Children.Add($head) | Out-Null
+        $words.Children.Add((New-Text $s.words 13 "#5F6368")) | Out-Null
+        $one.Children.Add($words) | Out-Null
+        [System.Windows.Controls.Grid]::SetColumn($one, $at - 1)
+        $grid.Children.Add($one) | Out-Null
+    }
+    return $grid
 }
 
 function New-Button($text, $onClick, $tag) {
@@ -770,7 +846,6 @@ function Show-Page($name) {
         }
         "keys" {
             $uiKeysPage.Visibility = "Visible"; $uiInstallBtn.Visibility = "Visible"
-            if ($script:keysMode -eq "install") { $uiSkipKeysBtn.Visibility = "Visible" }
             $uiBackBtn.Content = "Back"; $uiBackBtn.Visibility = "Visible"
         }
         "install" { $uiInstallPage.Visibility = "Visible"; $uiDoneBtn.Visibility = "Visible" }
@@ -1018,6 +1093,40 @@ function Save-Waiting {
     } catch { Write-Log ("The choice could not be kept: " + $_.Exception.Message) }
 }
 
+# what each app does for a person who has never heard of it (an app that is not here shows its own words)
+function New-Signs($signs) {
+    # What an app is about at a glance: a few signs in a row, a word or two under each.
+    $row = New-Object System.Windows.Controls.WrapPanel
+    $row.Margin = "0,12,0,4"
+    foreach ($s in $signs) {
+        $one = New-Object System.Windows.Controls.StackPanel
+        $one.Width = 100; $one.Margin = "0,0,10,0"
+        $tile = New-Object System.Windows.Controls.Border
+        $tile.Height = 60; $tile.CornerRadius = "8"; $tile.Background = Brush $look.well
+        $tile.Child = New-Sign $s.sign 26 "#1A56B0"
+        $one.Children.Add($tile) | Out-Null
+        $word = New-Text $s.word 14 "#5F6368"
+        $word.HorizontalAlignment = "Center"; $word.Margin = "0,5,0,0"
+        $one.Children.Add($word) | Out-Null
+        $row.Children.Add($one) | Out-Null
+    }
+    return $row
+}
+$plainSigns = @{
+    "jarvis" = @(@{ sign = 0xEC4F; word = "Music" }, @{ sign = 0xE71D; word = "Open apps" }, @{ sign = 0xE916; word = "Timers" })
+    "second-brain" = @(@{ sign = 0xE736; word = "Reading" }, @{ sign = 0xE70F; word = "Notes" }, @{ sign = 0xE721; word = "Find it" })
+    "orchestrator" = @(@{ sign = 0xE715; word = "Mail" }, @{ sign = 0xE9D9; word = "Your shares" })
+    "outlook-tasks-guardian" = @(@{ sign = 0xE715; word = "Mail" }, @{ sign = 0xE9D5; word = "Tasks" }, @{ sign = 0xE787; word = "Your day" })
+    "equity-intelligence" = @(@{ sign = 0xE9D9; word = "Your shares" }, @{ sign = 0xE708; word = "Each evening" })
+}
+$plainWords = @{
+    "jarvis" = 'Talk to your PC. Say "Hey Jarvis" to play music, open things and set timers.'
+    "second-brain" = "Reads the window you work in and sends it to Claude, to save notes on what you read and show tips beside your work. Needs a paid Claude key; at most Rs 10 a day."
+    "orchestrator" = "One page showing what Guardian and Equity found today. Only useful if you add one of those two."
+    "outlook-tasks-guardian" = "Reads your Outlook mail, lists what needs you and reminds you. Needs a work or college Outlook account and Brave, Edge or Chrome."
+    "equity-intelligence" = "For people who own shares: prices, news and a short summary after the market closes. Needs a paid Claude key."
+}
+
 function Open-Choose($preTick) {
     Show-Page "choose"
     Say-Msg "Reading the apps..."
@@ -1041,7 +1150,6 @@ $script:onParts = {
     $script:choose = @{}
     foreach ($p in @($got.parts)) {
         $card = New-Card $p.icon 330
-        $card.border.Child.VerticalAlignment = "Center"
         $card.border.Padding = "20"
         $card.icon.Margin = "0,0,18,0"
         $box = New-Object System.Windows.Controls.CheckBox
@@ -1064,12 +1172,29 @@ $script:onParts = {
             if (-not $script:packMode -and @($script:preTick).Count -eq 0) { $box.IsChecked = $false }
             if (@($p.needs_titles).Count -gt 0) { $note.Text = "Needs " + (@($p.needs_titles) -join " and ") + ", so it adds it too." }
         }
-        $card.body.Children.Add($box) | Out-Null
-        $about = New-Text $p.about 13 "#333333"
+        $line = New-Object System.Windows.Controls.WrapPanel
+        $line.Children.Add($box) | Out-Null
+        if ($p.id -eq "jarvis" -and -not $isIn -and $p.runs_here) {
+            $first = New-Object System.Windows.Controls.Border
+            $first.Background = Brush $look.well; $first.CornerRadius = "8"; $first.Padding = "8,2"; $first.Margin = "10,0,0,0"
+            $first.VerticalAlignment = "Center"
+            $first.Child = New-Text "Start with this one" 12 "#1A56B0"
+            $line.Children.Add($first) | Out-Null
+        }
+        $card.body.Children.Add($line) | Out-Null
+        $does = $plainWords[[string]$p.id]
+        if (-not $does) { $does = $p.about }
+        $about = New-Text $does 13 "#333333"
         $about.Margin = "0,4,0,4"
         $card.body.Children.Add($about) | Out-Null
         $card.body.Children.Add($note) | Out-Null
+        $signs = $null
+        if ($plainSigns[[string]$p.id]) {
+            $signs = New-Signs $plainSigns[[string]$p.id]
+            $card.body.Children.Add($signs) | Out-Null
+        }
         $optBoxes = @()
+        $small = @()
         if (-not $isIn -and $p.runs_here) {
             foreach ($o in @($p.options)) {
                 $ob = New-Object System.Windows.Controls.CheckBox
@@ -1081,11 +1206,14 @@ $script:onParts = {
                 $ob.Tag = $o.id
                 $ob.IsChecked = ([bool]$o.default -or ($script:optIds -contains $o.id))
                 $card.body.Children.Add($ob) | Out-Null
-                $card.body.Children.Add((New-Text ("Optional, can be set up later. " + $o.about) 12 "#5F6368")) | Out-Null
+                $says = New-Text ("Optional, can be set up later. " + $o.about) 12 "#5F6368"
+                $card.body.Children.Add($says) | Out-Null
                 $optBoxes += $ob
+                $small += $says
             }
         }
-        $script:choose[$p.id] = @{ box = $box; row = $p; opts = $optBoxes; icon = $card.icon; about = $about; note = $note }
+        $script:choose[$p.id] = @{ box = $box; row = $p; opts = $optBoxes; icon = $card.icon; about = $about; note = $note
+                                     signs = $signs; small = $small }
         $box.Add_Checked({ param($src, $e) Edge-Card $src.Tag; Tick-Needs $src.Tag })
         $box.Add_Unchecked({ param($src, $e) Edge-Card $src.Tag; Untick-Users $src.Tag })
         $script:choose[$p.id].border = $card.border
@@ -1159,13 +1287,13 @@ function Open-Keys($ids) {
     $uiNeededTitle.Visibility = "Collapsed"
     $uiOptionalBox.Visibility = "Collapsed"
     $uiPinBox.Visibility = "Collapsed"
-    $uiAdminText.Text = ""
+    $uiAdminBox.Visibility = "Collapsed"
     $uiInstallBtn.IsEnabled = $false
     if ($script:keysMode -eq "change") {
         $uiKeysTitle.Text = "Change keys"
         $uiInstallBtn.Content = "Save"
     } else {
-        $uiKeysTitle.Text = "Your keys"
+        $uiKeysTitle.Text = "Almost there"
         $uiInstallBtn.Content = "Install"
     }
     $uiKeysText.Text = "Reading what the apps need..."
@@ -1195,9 +1323,12 @@ $script:onNeeds = {
         foreach ($a in @($n.added)) { $lines += ($a.title + " is added too: " + (@($a.because) -join " and ") + " needs it.") }
         foreach ($s in @($n.skipped)) { $lines += $s.why }
         foreach ($t in @($n.notes)) { $lines += $t }
-        if (@($n.keys).Count -gt 0 -or @($n.inputs).Count -gt 0) {
-            $lines += "A key is a long password that lets an app use a service on the internet. Press Get one beside a box: it opens the page where you make the key. A Claude key needs its own credit there: a Claude subscription does not count. Each key is saved only on this PC, for your Windows account."
-        } else { $lines += "These apps need nothing more from you." }
+        if (@($n.keys).Count -gt 0 -or @($n.inputs).Count -gt 0) { $lines += "What you type here is saved only on this PC, for your Windows account." }
+        else { $lines += "These apps need nothing more from you." }
+        $asks = @()
+        if ($n.pin.needed) { $asks += "PIN" }
+        if (@($n.keys | Where-Object { $_.test -eq "anthropic" -and $_.need -eq "required" }).Count -gt 0) { $asks += "Claude key" }
+        if ($asks.Count -gt 0) { $uiKeysTitle.Text = "Your " + ($asks -join " and ") }
     }
     $uiKeysText.Text = ($lines -join "`n")
     if ($n.pin.needed -and $script:keysMode -ne "change") {
@@ -1208,7 +1339,7 @@ $script:onNeeds = {
     foreach ($k in @($n.keys)) { Add-KeyRow $k }
     foreach ($i in @($n.inputs)) { Add-InputRow $i }
     Show-Groups
-    if ($n.admin -and $script:keysMode -ne "change" -and -not (Is-Admin)) { $uiAdminText.Text = $n.admin }
+    if ($n.admin -and $script:keysMode -ne "change" -and -not (Is-Admin)) { $uiAdminText.Text = $n.admin; $uiAdminBox.Visibility = "Visible" }
     Check-Ready
 }
 
@@ -1242,24 +1373,47 @@ function Add-KeyRow($k) {
     $card.border.ClearValue([System.Windows.FrameworkElement]::WidthProperty)
     $card.border.Margin = "0,0,0,10"
     ($card.border.Child.Children[0]).Visibility = "Collapsed"
+    $claude = ($k.test -eq "anthropic")
     $head = New-Text $k.name 15 "#111111"
+    if ($claude) { $head.Text = "Claude key (paid by use)" }
     $head.FontWeight = "SemiBold"
     $card.body.Children.Add($head) | Out-Null
-    $card.body.Children.Add((New-Text (Used-By $k) 13 "#5F6368")) | Out-Null
     $line = New-Object System.Windows.Controls.WrapPanel
     $line.Margin = "0,8,0,0"
     $box = New-Object System.Windows.Controls.PasswordBox
     $box.Width = 340; $box.Padding = "6"; $box.Margin = "0,0,8,6"
+    $short = $k.name
+    if ($claude) { $short = "Claude key" }
+    $row = @{ env = $k.env; name = $short; need = $k.need; test = $k.test; saved = [bool]$k.saved; box = $box;
+              state = ""; result = $null; get = $null; long = 0; turn = 0; asked = -1; hint = "" }
+    if ($claude) {
+        # the one key a beginner has to make: what it is, three steps, and the page they happen on
+        $card.body.Children.Add((New-Text "Claude is the AI your apps think with. One key works for all of them." 13 "#5F6368")) | Out-Null
+        if (-not $k.saved) {
+            if ($script:needs.mode -eq "friend") { $row.hint = "Stuck? Ask the person who invited you." }
+            $steps = New-Steps @(
+                @{ sign = 0xE77B; head = "Sign in"; words = "Make an account with Anthropic, who make Claude." },
+                @{ sign = 0xE8C7; head = "Add a little credit"; words = "Under Billing. A Claude subscription does not count here." },
+                @{ sign = 0xE8D7; head = "Create a key"; words = "Press Create Key, copy it and paste it below." }) 15
+            $steps.Margin = "0,14,0,10"
+            $card.body.Children.Add($steps) | Out-Null
+            # the one price that was measured (suite.json, control mode), and only for what it was measured on
+            if (@($k.ids) -contains "jarvis") {
+                $card.body.Children.Add((New-Text "How much? 100 orders in Jarvis's control mode use about 10 US cents (9 rupees)." 13 "#5F6368")) | Out-Null
+            }
+        }
+        $row.get = New-Button "Get your key" { param($src, $e) Start-Process $src.Tag } ([string]$k.get_url)
+        $row.get.FontWeight = "SemiBold"
+        $line.Children.Add($row.get) | Out-Null
+    } else { $card.body.Children.Add((New-Text (Used-By $k) 13 "#5F6368")) | Out-Null }
     $line.Children.Add($box) | Out-Null
-    $row = @{ env = $k.env; name = $k.name; need = $k.need; test = $k.test; saved = [bool]$k.saved; box = $box;
-              state = ""; result = $null }
     if ($k.test) { $line.Children.Add((New-Button "Test" { param($src, $e) Test-Key $src.Tag } $row)) | Out-Null }
-    if ($k.get_url) {
+    if ($k.get_url -and -not $claude) {
         $url = [string]$k.get_url
         $line.Children.Add((New-Button "Get one" { param($src, $e) Start-Process $src.Tag } $url)) | Out-Null
     }
     $card.body.Children.Add($line) | Out-Null
-    $result = New-Text "" 12 "#5F6368"
+    $result = New-Text $row.hint 13 "#5F6368"
     if ($k.saved) { $result.Text = "Saved already. Leave the box empty to keep it." ; $result.Foreground = Brush "#2E7D32" }
     $card.body.Children.Add($result) | Out-Null
     $row.result = $result
@@ -1267,10 +1421,14 @@ function Add-KeyRow($k) {
     $box.Add_PasswordChanged({
         param($src, $e)
         $r = $src.Tag
-        $r.state = ""
+        $r.state = ""; $r.turn += 1
+        $pasted = ($src.Password.Length - $r.long -ge 8)
+        $r.long = $src.Password.Length
         if ($src.Password) { $r.result.Text = ""; $r.result.Foreground = Brush "#5F6368" }
         elseif ($r.saved) { $r.result.Text = "Saved already. Leave the box empty to keep it."; $r.result.Foreground = Brush "#2E7D32" }
-        Check-Ready
+        else { $r.result.Text = $r.hint; $r.result.Foreground = Brush "#5F6368" }
+        # a pasted Claude key is tested at once: nobody has to know what Test is for
+        if ($pasted -and $r.test -eq "anthropic") { Test-Key $r } else { Check-Ready }
     })
     $script:keyRows += $row
     (Panel-For $k.need).Children.Add($card.border) | Out-Null
@@ -1279,6 +1437,14 @@ function Add-KeyRow($k) {
 function Test-Key($row) {
     $value = $row.box.Password.Trim()
     if (-not $value) { $row.result.Text = "Paste the key first."; $row.result.Foreground = Brush "#8A1C1C"; return }
+    if ($row.test -eq "anthropic" -and $value -cnotmatch "^sk-ant-\S+$") {     # another text was copied: said here, sent nowhere
+        $row.state = "bad"
+        $row.result.Text = "This is not a Claude key: a key starts with sk-ant-. Copy the key again and paste it here. Nothing was sent."
+        $row.result.Foreground = Brush "#8A1C1C"
+        Check-Ready
+        return
+    }
+    $row.asked = $row.turn
     $row.state = "testing"
     $row.result.Text = "Testing..."
     $row.result.Foreground = Brush "#5F6368"
@@ -1288,6 +1454,7 @@ function Test-Key($row) {
 
 $script:onTested = {
     param($text, $code, $row)
+    if ($row.asked -ne $row.turn) { return }      # the box was changed while its old text was being tested
     $got = Parse $text
     if ($null -eq $got) { $row.state = "bad"; $row.result.Text = "The test did not answer. Try again."; Check-Ready; return }
     if ($got.usable) { $row.state = "ok"; $row.result.Foreground = Brush "#2E7D32" }
@@ -1351,12 +1518,31 @@ function Input-Value($row) {
     return $row.control.Text.Trim()
 }
 
+function Pin-Look($typed) {
+    # The shape only, the same as suite\friend.py normalize_pin: whether it is a real PIN is asked when Install is pressed.
+    $bare = ($typed -replace "[\s\-\u2010-\u2015\u2212\u200b-\u200d\u2060\ufeff]", "").ToUpperInvariant()
+    if (-not $bare) { return @{ ok = $false; words = "" } }
+    if ($bare -cmatch "[01OIL]") { return @{ ok = $false; words = "A PIN never has 0, O, 1, I or L in it. Look at your PIN again." } }
+    if ($bare -cmatch "[^2-9A-Z]" -or $bare.Length -gt 8) { return @{ ok = $false; words = "A PIN is 8 letters and digits, like ABCD-2345." } }
+    if ($bare.Length -lt 8) { return @{ ok = $false; words = "" } }
+    return @{ ok = $true; words = "This looks like a PIN. It is checked when you press Install." }
+}
+
+function Show-PinLook {
+    $look8 = Pin-Look $uiPinText.Text
+    $uiPinResult.Text = $look8.words
+    if ($look8.ok) { $uiPinResult.Foreground = Brush "#2E7D32" } else { $uiPinResult.Foreground = Brush "#8A1C1C" }
+}
+
 function Check-Ready {
     # Install stays switched off until every required key and detail is there, and every typed key with a test passed it.
     $missing = @()
     $other = @()     # what Skip keys for now cannot skip: the PIN, required details, a key being tested
+    if ($uiPinBox.Visibility -eq "Visible" -and -not (Pin-Look $uiPinText.Text).ok) { $missing += "your PIN"; $other += "your PIN" }
     foreach ($r in $script:keyRows) {
         $typed = $r.box.Password.Trim()
+        # Get your key is the page's blue button until there is a key
+        if ($r.get) { if ($r.state -eq "ok" -or $r.saved) { $r.get.FontWeight = "Normal" } else { $r.get.FontWeight = "SemiBold" } }
         if ($r.state -eq "testing") { $missing += ($r.name + " (being tested)"); $other += $r.name; continue }
         if ($typed -and $r.test -and $r.state -eq "bad") { $missing += ($r.name + " (the test did not pass)"); continue }
         if ($r.need -eq "required" -and -not $r.saved) {
@@ -1367,11 +1553,13 @@ function Check-Ready {
     foreach ($r in $script:inputRows) {
         if ($r.need -eq "required" -and -not (Input-Value $r)) { $missing += $r.label; $other += $r.label }
     }
-    if ($uiPinBox.Visibility -eq "Visible" -and -not $uiPinText.Text.Trim()) { $missing += "your PIN"; $other += "your PIN" }
     $uiInstallBtn.IsEnabled = ($missing.Count -eq 0 -and $null -ne $script:needs -and -not $script:busy)
     # Skip keys for now: install without the keys (a friend without a key yet, a test PC). Shown only while a key is
     # still missing; the dashboard then says which key each app needs, and Change keys adds it later.
-    $uiSkipKeysBtn.IsEnabled = ($missing.Count -gt 0 -and $other.Count -eq 0 -and $null -ne $script:needs -and -not $script:busy)
+    # Not there at all while it could do nothing: a grey button would need a reason.
+    $skip = ($script:page -eq "keys" -and $script:keysMode -eq "install" -and $missing.Count -gt 0 -and $other.Count -eq 0 -and $null -ne $script:needs -and -not $script:busy)
+    $uiSkipKeysBtn.IsEnabled = $skip
+    if ($skip) { $uiSkipKeysBtn.Visibility = "Visible" } else { $uiSkipKeysBtn.Visibility = "Collapsed" }
     if ($script:page -eq "keys" -and -not $script:busy) {
         if ($missing.Count -gt 0) { Say-Msg ("Still needed: " + ($missing -join ", ") + ".") } else { Say-Msg "" }
     }
@@ -1515,11 +1703,12 @@ function Saved-Next {
 
 # ---------------------------------------------------------------- page 3: installing
 
-$script:rows = @{}           # part id (or "suite") -> row controls and counts
+$script:rows = [ordered]@{}  # part id (or "suite") -> row controls and counts
 $script:stepPart = @{}       # step id -> row key
 $script:stepWords = @{}      # step id -> plain words
 $script:lastDone = $null
 $script:ending = $null       # how the last long step ended when it gave no "done" of its own (End-Of)
+$script:stops = 0            # how often it stopped half way since this window opened
 $script:endBox = $null       # the card that says why an install stopped
 $script:lastStep = ""        # the step the install is at, in words
 $script:waitText = $uiInstallText.Text
@@ -1547,11 +1736,23 @@ function Show-Waiting {
     }
 }
 
+function Download-Words($ids) {
+    # What is known: Jarvis's models, and the size each ticked add-on gives. Nobody
+    # measured the rest, so it says "more than".
+    $mb = 0
+    if (@($ids) -contains "jarvis") { $mb += 1000 }
+    foreach ($o in @($script:needs.options)) { if ($o -and @($script:optIds) -contains $o.id -and -not $o.installed) { $mb += $o.size_mb } }
+    if ($mb -lt 1000) { return "" }
+    return (" It downloads more than " + [Math]::Floor($mb / 1000) + " GB.")
+}
+
 function Run-Install($ids) {
     Show-Page "install"
     Clear-Ending
     $uiDoneBtn.IsEnabled = $false
     $uiInstallTitle.Text = "Installing"
+    $uiInstallText.Text += Download-Words $ids
+    if ($script:skipped -and @($ids) -contains "jarvis") { $uiInstallText.Text += "`n" + $script:withoutKey + " Add it later with Change keys." }
     $script:lastDone = $null
     $desk = [Environment]::GetFolderPath("Desktop")
     $progs = [Environment]::GetFolderPath("Programs")
@@ -1564,8 +1765,17 @@ function Run-Install($ids) {
         $elevate $script:onEvent $script:onInstalled $null
 }
 
+function Show-Count {
+    # the whole install in one bar: how many of its steps are done
+    $total = 0; $done = 0
+    foreach ($r in @($script:rows.Values)) { $total += $r.total; $done += $r.done }
+    $uiInstallBar.Maximum = [Math]::Max(1, $total); $uiInstallBar.Value = $done
+    $uiInstallCount.Text = [string]$done + " of " + $total + " steps done"
+    $uiInstallAll.Visibility = "Visible"
+}
+
 function Install-Row($key, $title, $icon) {
-    if ($script:rows.ContainsKey($key)) { return $script:rows[$key] }
+    if ($script:rows.Contains($key)) { return $script:rows[$key] }
     $card = New-Card $icon 0
     $card.border.ClearValue([System.Windows.FrameworkElement]::WidthProperty)
     $card.border.Margin = "0,0,0,10"
@@ -1583,7 +1793,7 @@ function Install-Row($key, $title, $icon) {
     $retry.Margin = "0,8,0,0"
     $retry.Visibility = "Collapsed"
     $card.body.Children.Add($retry) | Out-Null
-    $row = @{ key = $key; title = $title; bar = $bar; status = $st; retry = $retry; total = 0; done = 0; failed = $false }
+    $row = @{ key = $key; title = $title; bar = $bar; status = $st; retry = $retry; total = 0; done = 0; failed = $false; card = $card.border }
     $script:rows[$key] = $row
     $uiInstallRows.Children.Add($card.border) | Out-Null
     return $row
@@ -1607,7 +1817,7 @@ $script:onEvent = {
         foreach ($p in @($ev.parts)) { $named[$p.id] = $true }
         foreach ($s in @($ev.steps)) {
             $key = $s.part
-            if (-not $key) { $key = "suite"; [void](Install-Row "suite" "Nova: icons, shortcuts and Windows Settings" "") }
+            if (-not $key) { $key = "suite"; [void](Install-Row "suite" "Nova itself: its icon and shortcuts" "") }
             $named[$key] = $true
         }
         # this run starts the rows it names again (a Retry names one app); the other rows keep what they showed
@@ -1629,6 +1839,7 @@ $script:onEvent = {
             if ($r.total -eq 0) { $r.status.Text = "Nothing to do"; $r.bar.Value = 1 }
         }
         foreach ($s in @($ev.skipped)) { Say-Msg $s.why }
+        Show-Count
         return
     }
     if ($ev.event -eq "step") {
@@ -1639,6 +1850,7 @@ $script:onEvent = {
         if ($ev.state -eq "running") {
             $script:lastStep = $r.title + ": " + $script:stepWords[$ev.id]
             $script:stepRow = $r; $script:stepNow = $script:stepWords[$ev.id]; $script:stepLooks = 0
+            $r.card.BringIntoView()
         }
         Write-Log ("Step " + $ev.id + ": " + $ev.state + ". " + $ev.why)
         switch ($ev.state) {
@@ -1654,6 +1866,7 @@ $script:onEvent = {
                 if ($key -ne "suite") { $r.retry.Visibility = "Visible" }
             }
         }
+        Show-Count
         return
     }
     if ($ev.event -eq "done") { $script:lastDone = $ev }
@@ -1663,6 +1876,7 @@ $script:onInstalled = {
     param($code, $last, $tag)
     $script:busy = $false
     $script:stepRow = $null
+    $uiInstallAll.Visibility = "Collapsed"
     $uiDoneBtn.IsEnabled = $true
     if ($null -eq $script:lastDone) {
         $e = $script:ending
@@ -1683,16 +1897,18 @@ $script:onInstalled = {
         Show-Ending "NOVA-21" ((@($open | ForEach-Object { $_.title }) -join " and ") + " did not finish yet.") $code
     } elseif ($script:lastDone.ok) {
         $uiInstallTitle.Text = "All set"
-        $uiInstallText.Text = "Your apps are installed. Press Open the dashboard to see them."
+        $script:stops = 0
+        $uiInstallText.Text = "Your apps are installed. What to do now:"
         $script:startIds = @($script:rows.Values | Where-Object { $_.key -ne "suite" } | ForEach-Object { $_.key })
         $names = @($script:rows.Values | Where-Object { $_.key -ne "suite" } | ForEach-Object { $_.title })
         $uiStartBox.Content = "Start " + ($names -join ", ") + " now"
         if ($names.Count -gt 3) { $uiStartBox.Content = "Start all " + $names.Count + " apps now" }
         $uiStartBox.IsChecked = $true
         $uiStartBox.Visibility = "Visible"
+        Show-Next
         $own = $script:rows["suite"]
         if ($own -and $own.failed) { Say-Msg ($script:lastDone.words + " One small thing: " + $own.status.Text) $true }
-        else { Say-Msg ($script:lastDone.words + " Open Nova from your desktop or Start menu any time.") }
+        else { Say-Msg $script:lastDone.words }
     } else {
         $ended = [string]$script:lastDone.code
         if (-not $ended) { $ended = "NOVA-15" }
@@ -1704,7 +1920,26 @@ $script:onInstalled = {
     }
 }
 
+function Show-Next {
+    # "All set": the first thing to do with what was just installed, and where Nova is later.
+    $steps = @(@{ sign = 0xE768; head = "Press Open Nova"; words = "It starts your apps. The first time takes up to a minute." })
+    if ($script:startIds -contains "jarvis") {
+        $steps += @{ sign = 0xE720; head = 'Say "Hey Jarvis, what time is it?"'; words = "You need a microphone. A small box at the bottom of the screen shows what Jarvis heard." }
+    }
+    $steps += @{ sign = 0xE735; head = "Come back any time"; words = "Nova's star is on your desktop and in the Start menu." }
+    $card = New-Card "" 0
+    $card.border.ClearValue([System.Windows.FrameworkElement]::WidthProperty)
+    $card.border.Margin = "0,0,0,18"
+    $card.border.Padding = "20"
+    $card.border.BorderBrush = Brush $look.blue
+    ($card.border.Child.Children[0]).Visibility = "Collapsed"
+    $card.body.Children.Add((New-Steps $steps 18)) | Out-Null
+    $uiNextPanel.Children.Add($card.border) | Out-Null
+}
+
 function Clear-Ending {
+    $uiNextPanel.Children.Clear()
+    $uiDoneBtn.FontWeight = "SemiBold"
     if ($script:endBox) { $uiInstallRows.Children.Remove($script:endBox) }
     $script:endBox = $null
     $script:lastStep = ""
@@ -1715,35 +1950,56 @@ function Clear-Ending {
 function Show-Ending($code, $words, $exit) {
     # Every end that is not "All set": what happened, at which step, the code, what to do next, and three buttons.
     Clear-EndBoxOnly
+    $uiNextPanel.Children.Clear()
     $uiStartBox.Visibility = "Collapsed"
+    $uiInstallAll.Visibility = "Collapsed"
+    $uiDoneBtn.FontWeight = "Normal"                             # here Try again is the blue button
     $info = End-Info $code
+    $halfway = [bool]$info.again
+    if ($halfway) { $script:stops += 1 }
+    $first = ($halfway -and $script:stops -eq 1)
     $lines = @()
     if (-not ([string]$words).StartsWith($info.what)) { $lines += $info.what }
     if ($words) { $lines += (Hide-Private $words) }
+    $log = $lines
+    # the first time only a reason that says more than "it stopped" is shown; the log and Copy the details have it all
+    if ($first) { $lines = @(@([string]$words) | Where-Object { $_ -and -not $_.StartsWith($info.what) } | ForEach-Object { Hide-Private $_ }) }
     $free = Free-MB $Root
     if ($free -ge 0 -and $free -lt 200 -and $code -in @("NOVA-14", "NOVA-15", "NOVA-16", "NOVA-17", "NOVA-21")) {
-        $lines += ("The disk is full (" + $free + " MB free). Free some space first: Jarvis needs about 3 GB.")
+        $full = "The disk is full (" + $free + " MB free). Free some space first: Jarvis needs about 3 GB."
+        $lines += $full
+        if ($first) { $log += $full } else { $log = $lines }
     }
-    $script:endInfo = @{ code = $code; words = ($lines -join " "); step = $script:lastStep; "exit" = $exit }
-    Write-Log ("Shown to the person: " + $code + ". " + ($lines -join " ") + " Step: " + $script:lastStep + ". Exit code: " + $exit + ".")
+    $script:endInfo = @{ code = $code; words = ($log -join " "); step = $script:lastStep; "exit" = $exit }
+    Write-Log ("Shown to the person: " + $code + ". " + ($log -join " ") + " Step: " + $script:lastStep + ". Exit code: " + $exit + ".")
     $uiInstallTitle.Text = $info.title
     $uiInstallText.Text = ""
     $card = New-Card "" 0
     $card.border.ClearValue([System.Windows.FrameworkElement]::WidthProperty)
-    $card.border.Margin = "0,0,0,10"
-    $card.body.Children.Add((New-Text ($lines -join "`n") 14 "#111111")) | Out-Null
-    if ($script:lastStep) { $card.body.Children.Add((New-Text ("It was at: " + $script:lastStep + ".") 13 "#333333")) | Out-Null }
-    $card.body.Children.Add((New-Text ("What to do: " + $info.next) 13 "#333333")) | Out-Null
-    $card.body.Children.Add((New-Text ("Code " + $code + " (" + $exit + ")") 12 "#5F6368")) | Out-Null
+    $card.border.Margin = "0,0,0,18"
+    $card.border.Padding = "20"
+    $card.icon.Children.Add((New-Sign 0xE7BA 32 "#E37400")) | Out-Null
+    if ($lines.Count -gt 0) { $card.body.Children.Add((New-Text ($lines -join "`n") 14 "#333333")) | Out-Null }
+    $do = New-Text $info.next 16 "#111111"
+    if ($halfway -and -not $first) { $do.Text += " " + $info.again }
+    if ($lines.Count -gt 0) { $do.Margin = "0,8,0,0" }
+    $card.body.Children.Add($do) | Out-Null
     $buttons = New-Object System.Windows.Controls.WrapPanel
-    $buttons.Margin = "0,10,0,0"
-    $buttons.Children.Add((New-Button "Try again" { param($src, $e) Guarded { if (-not $script:busy) { Run-Install $script:chosen } } } $null)) | Out-Null
-    $buttons.Children.Add((New-Button "Copy the details" { param($src, $e) Copy-Details } $null)) | Out-Null
-    $buttons.Children.Add((New-Button "Open the log" { param($src, $e) Open-Log } $null)) | Out-Null
+    $buttons.Margin = "0,14,0,4"
+    $again = New-Button "Try again" { param($src, $e) Guarded { if (-not $script:busy) { Run-Install $script:chosen } } } $null
+    $again.FontWeight = "SemiBold"
+    $buttons.Children.Add($again) | Out-Null
+    if (-not $first) { $buttons.Children.Add((New-Button "Copy the details" { param($src, $e) Copy-Details } $null)) | Out-Null }
+    $openLog = New-Button "Open the log" { param($src, $e) Open-Log } $null
+    if ($first) { $openLog.FontSize = 12; $openLog.Padding = "10,4"; $openLog.VerticalAlignment = "Center" }
+    $buttons.Children.Add($openLog) | Out-Null
     $card.body.Children.Add($buttons) | Out-Null
+    $small = "Code " + $code + " (" + $exit + ")"
+    if ($script:lastStep) { $small = "It was at: " + $script:lastStep + ".  " + $small }
+    $card.body.Children.Add((New-Text $small 12 "#5F6368")) | Out-Null
     $script:endBox = $card.border
     $uiInstallRows.Children.Insert(0, $card.border)
-    Say-Msg ($info.title + ". Code " + $code + ".") $true
+    Say-Msg ($info.title.TrimEnd(".") + ". Code " + $code + ".") $true
 }
 
 function Clear-EndBoxOnly {
@@ -1815,7 +2071,9 @@ $script:onStarted = {
     if ($null -eq $got) { Say-Msg ("Nova could not tell whether the apps started." + (Call-Why) + " Each card says it; press Start where one is stopped.") $true }
     else {
         foreach ($r in @($got.rows)) { Write-Log ("Start of " + $r.id + ": " + $r.words) }
-        Say-Msg $got.words (-not $got.ok)
+        $said = $got.words
+        if ($got.ok -and $script:startIds -contains "jarvis") { $said += " " + $script:jarvisStarts }
+        Say-Msg $said (-not $got.ok)
     }
     Refresh-All
 }
@@ -1826,7 +2084,7 @@ function Open-Dashboard {
     $script:endBox = $null
     Show-Page "dash"
     $uiInstallRows.Children.Clear()
-    $script:rows = @{}
+    $script:rows = [ordered]@{}
     Refresh-All
 }
 
@@ -1869,6 +2127,8 @@ function Show-GoOn($waiting) {
     if ($null -eq $waiting -or @($waiting.parts | Where-Object { $_ }).Count -eq 0) { return }
     $card = New-Card "" 0
     $card.border.ClearValue([System.Windows.FrameworkElement]::WidthProperty)
+    $card.border.Margin = "0,0,0,12"
+    $card.icon.Visibility = "Collapsed"
     if ($waiting.working) {
         # its window was closed, or its step was ended, and the install itself goes on: never a second one next to it
         $head = New-Text "The install is still working" 16 "#111111"
@@ -1964,10 +2224,14 @@ function Draw-Dashboard($s, $quick) {
         $dot.Fill = Brush (Status-Color $c.status)
         $line.Children.Add($dot) | Out-Null
         $word = New-Text $c.status 13 "#333333"
+        if ($c.action) { $word.Text = $c.action }        # "Sign in to Outlook" says more than "Needs attention"
         $word.FontWeight = "SemiBold"
         $line.Children.Add($word) | Out-Null
         $card.body.Children.Add($line) | Out-Null
         $card.body.Children.Add((New-Text $c.why 12 "#5F6368")) | Out-Null
+        if ($c.id -eq "jarvis" -and $c.status -eq "Running") {
+            $card.body.Children.Add((New-Text 'To stop it: say "Hey Jarvis, shut down", or press Stop.' 12 "#5F6368")) | Out-Null
+        }
         if ($c.version) { $card.body.Children.Add((New-Text ("Version " + $c.version) 11 "#80868B")) | Out-Null }
         $buttons = New-Object System.Windows.Controls.WrapPanel
         $buttons.Margin = "0,10,0,0"
@@ -1992,6 +2256,7 @@ function Draw-Dashboard($s, $quick) {
             if ($o.can_remove) { $oinfo.way = "remove"; $obtn = New-Button $offWord { param($src, $e) Option-Action $src.Tag } $oinfo }
             elseif ($o.can_add) { $obtn = New-Button $onWord { param($src, $e) Option-Action $src.Tag } $oinfo }
             if ($obtn) {
+                $obtn.VerticalAlignment = "Top"
                 [System.Windows.Controls.DockPanel]::SetDock($obtn, "Right")
                 $orow.Children.Add($obtn) | Out-Null
             }
@@ -2000,7 +2265,10 @@ function Draw-Dashboard($s, $quick) {
             if ($o.installed) { $state = "added" }
             if ($o.switch) { $state = "off"; if ($o.installed) { $state = "on" } }
             $otext.Children.Add((New-Text ($o.label + ": " + $state) 13 "#333333")) | Out-Null
-            $otext.Children.Add((New-Text $o.about 12 "#5F6368")) | Out-Null
+            # its first sentence; the choose page has all of it, and so does the line under the mouse
+            $line1 = New-Text (([string]$o.about) -replace "(?s)(?<=\.) .*$", "") 12 "#5F6368"
+            $line1.ToolTip = [string]$o.about
+            $otext.Children.Add($line1) | Out-Null
             $orow.Children.Add($otext) | Out-Null
             $card.body.Children.Add($orow) | Out-Null
         }
@@ -2014,29 +2282,32 @@ function Draw-Dashboard($s, $quick) {
     }
     $todo = @($s.todo)
     Fit-Cards $uiDashCards
-    if ($todo.Count -eq 0) { $uiTodoTitle.Visibility = "Collapsed" } else { $uiTodoTitle.Visibility = "Visible" }
-    $undone = @($todo | Where-Object { -not $_.done }).Count
-    if ($undone -gt 0) { $uiTodoTitle.Text = "To do first, in this order" } else { $uiTodoTitle.Text = "To do (all done)" }
-    $stepNo = 0
-    foreach ($t in $todo) {
-        $stepNo += 1
-        $grid = New-Object System.Windows.Controls.DockPanel
-        $grid.Margin = "0,0,0,8"
-        $label = "Do it"
-        if ($t.done) { $label = "Do it again" }
-        $b = New-Button $label { param($src, $e) Run-InConsole ("todo " + (Quote $src.Tag.part) + " " + (Quote $src.Tag.id)) } $t
-        [System.Windows.Controls.DockPanel]::SetDock($b, "Right")
-        $grid.Children.Add($b) | Out-Null
-        $left = New-Object System.Windows.Controls.StackPanel
-        $mark = "Step " + $stepNo + ": "
-        $color = "#111111"
-        if ($t.done) { $mark = "Done (step " + $stepNo + "): "; $color = "#2E7D32" }
-        $head = New-Text ($mark + $t.label + " (" + $t.part_title + ")") 14 $color
-        $left.Children.Add($head) | Out-Null
-        if ($t.why) { $left.Children.Add((New-Text $t.why 12 "#5F6368")) | Out-Null }
-        $grid.Children.Add($left) | Out-Null
-        $uiTodoPanel.Children.Add($grid) | Out-Null
+    # Jarvis works without his own steps (they only make him hear better), so they are never called "first"
+    $better = @($todo | Where-Object { $_ -and $_.part -eq "jarvis" })
+    $needed = @($todo | Where-Object { $_ -and $_.part -ne "jarvis" })
+    if ($needed.Count -eq 0) { $uiTodoTitle.Visibility = "Collapsed" } else { $uiTodoTitle.Visibility = "Visible" }
+    $uiTodoTitle.Text = "To do first"
+    if (@($needed | Where-Object { -not $_.done }).Count -eq 0) { $uiTodoTitle.Text = "To do (all done)" }
+    Add-Todos $needed $true
+    if (@($better | Where-Object { -not $_.done }).Count -gt 0) {
+        if (@($s.cards | Where-Object { $_.id -eq "jarvis" -and $_.status -eq "Running" }).Count -gt 0) {
+            $ready = New-Object System.Windows.Controls.StackPanel
+            $ready.Orientation = "Horizontal"; $ready.Margin = "0,8,0,8"
+            $ready.Children.Add((New-Sign 0xE720 22 "#1A56B0")) | Out-Null
+            $say = New-Text 'Jarvis is ready: say "Hey Jarvis, what time is it?"' 16 "#111111"
+            $say.Margin = "10,0,0,0"
+            $ready.Children.Add($say) | Out-Null
+            $uiTodoPanel.Children.Add($ready) | Out-Null
+        }
     }
+    if ($better.Count -gt 0) {
+        $title = New-Text "Makes Jarvis hear you better" 16 "#111111"
+        $title.FontWeight = "SemiBold"; $title.Margin = "0,8,0,10"
+        if (@($better | Where-Object { -not $_.done }).Count -eq 0) { $title.Text += " (all done)" }
+        $uiTodoPanel.Children.Add($title) | Out-Null
+        Add-Todos $better $false
+    }
+    if ($s.usage) { Show-Usage $s.usage.on; $uiUsageLine.Visibility = "Visible" } else { $uiUsageLine.Visibility = "Collapsed" }
     $open = 0
     foreach ($row in @($s.checks)) {
         $fixLabel = ""
@@ -2055,6 +2326,73 @@ function Draw-Dashboard($s, $quick) {
     if (-not $quick -and -not $s.trial) {
         Start-Call "root" @("update", "--status", "--json") "" $script:onUpdate $null
     }
+}
+
+$script:jarvisStarts = "Jarvis is starting. Look at the bottom of your screen: a small box says when it is ready."
+$script:withoutKey = "Without a Claude key, Jarvis only does simple orders, such as the time or opening an app."
+
+function Do-Todo($t) {
+    # Jarvis's steps say everything in his own box, so nothing else opens. Another app's step may talk in a console.
+    if ($t.part -ne "jarvis") {
+        Say-Msg "A text window opens for this step. Do what it says there."
+        Run-InConsole ("todo " + (Quote $t.part) + " " + (Quote $t.id))
+        return
+    }
+    if ($script:todoBusy) { Say-Msg "A step is still open. Look at the bottom of your screen."; return }
+    $script:todoBusy = $true
+    Say-Msg "Look at the bottom of your screen: a small box tells you what to do."
+    Start-Call "root" @("todo", $t.part, $t.id) "" $script:onTodo $t 0
+}
+
+$script:skipped = $false     # Skip keys for now was pressed
+$script:todoBusy = $false
+$script:onTodo = {
+    param($text, $code, $t)
+    $script:todoBusy = $false
+    if ($code -eq 0) { Say-Msg ("Done: " + $t.label + ".") } else { Say-Msg (([string]$text).Trim() + (Call-Why)) $true }
+    Refresh-All
+}
+
+function Add-Todos($items, $named) {
+    # The rows of one To do list. $named: say which app each step is for.
+    $stepNo = 0
+    foreach ($t in @($items)) {
+        $stepNo += 1
+        $grid = New-Object System.Windows.Controls.DockPanel
+        $grid.Margin = "0,0,0,8"
+        $label = "Do it"
+        if ($t.done) { $label = "Do it again" }
+        $b = New-Button $label { param($src, $e) Guarded { Do-Todo $src.Tag } } $t
+        $b.VerticalAlignment = "Top"
+        [System.Windows.Controls.DockPanel]::SetDock($b, "Right")
+        $grid.Children.Add($b) | Out-Null
+        $left = New-Object System.Windows.Controls.StackPanel
+        $mark = ""
+        if (@($items).Count -gt 1) { $mark = "Step " + $stepNo + ": " }
+        $color = "#111111"
+        if ($t.done) { $mark = "Done: "; $color = "#2E7D32" }
+        $for = ""
+        if ($named) { $for = " (" + $t.part_title + ")" }
+        $left.Children.Add((New-Text ($mark + $t.label + $for) 14 $color)) | Out-Null
+        if ($t.why) { $left.Children.Add((New-Text $t.why 12 "#5F6368")) | Out-Null }
+        $grid.Children.Add($left) | Out-Null
+        $uiTodoPanel.Children.Add($grid) | Out-Null
+    }
+}
+
+function Show-Usage($on) {
+    $script:usageOn = [bool]$on
+    if ($on) { $uiUsageText.Text = "Use counts sent to the person who invited you: on"; $uiUsageBtn.Content = "Turn off" }
+    else { $uiUsageText.Text = "Use counts sent to the person who invited you: off"; $uiUsageBtn.Content = "Turn on" }
+}
+
+$script:onUsage = {
+    param($text, $code, $way)
+    $got = Parse $text
+    if ($null -eq $got -or $code -ne 0) { Say-Msg ("Nova could not do that. Try again." + (Call-Why)) $true; return }
+    Show-Usage $got.on
+    if ($way -eq "status") { [System.Windows.MessageBox]::Show($got.words, "What Nova sends") | Out-Null; return }
+    if ($got.on) { Say-Msg "Use counts are on again." } else { Say-Msg "Off. No use counts are sent any more." }
 }
 
 function Add-Row($panel, $title, $subtitle, $status, $buttonText, $onClick, $tag) {
@@ -2101,12 +2439,20 @@ $script:onUpdate = {
 
 function Part-Action($action, $info) {
     Say-Msg ($info.title + ": " + $action + "...")
-    Start-Call "root" @($action, $info.id) "" $script:onPartDone $info
+    $done = $script:onPartDone
+    if ($action -eq "start" -and $info.id -eq "jarvis") { $done = $script:onJarvisStarted }
+    Start-Call "root" @($action, $info.id) "" $done $info
 }
 
 $script:onPartDone = {
     param($text, $code, $info)
     Say-Msg $text.Trim() ($code -ne 0)
+    Refresh-All
+}
+
+$script:onJarvisStarted = {
+    param($text, $code, $info)
+    if ($code -eq 0) { Say-Msg $script:jarvisStarts } else { Say-Msg $text.Trim() $true }
     Refresh-All
 }
 
@@ -2207,12 +2553,13 @@ function Guarded($block) {
 }
 
 $uiNextBtn.Add_Click({ Guarded { Choose-Next } })
-$uiInstallBtn.Add_Click({ Guarded { Begin-Install } })
+$uiInstallBtn.Add_Click({ Guarded { $script:skipped = $false; Begin-Install } })
 $uiSkipKeysBtn.Add_Click({
     Guarded {
         # Keys typed but not passed are not sent: only the PIN and the details go on, then the install.
         foreach ($r in $script:keyRows) { $r.box.Clear() }
         Say-Msg "Installing without keys. Add them later with Change keys on the dashboard."
+        $script:skipped = $true
         Begin-Install
     }
 })
@@ -2227,9 +2574,11 @@ $uiBackBtn.Add_Click({
 $uiDoneBtn.Add_Click({ Guarded { Leave-Install } })
 $uiCopyBtn.Add_Click({ Guarded { Copy-Details } })
 $uiLogBtn.Add_Click({ Guarded { Open-Log } })
-$uiPinText.Add_TextChanged({ Check-Ready })
+$uiPinText.Add_TextChanged({ Show-PinLook; Check-Ready })
 $uiAddAppsBtn.Add_Click({ Guarded { Open-Choose @() } })
 $uiKeysBtn.Add_Click({ Guarded { $script:keysMode = "change"; Open-Keys $script:installed } })
+$uiUsageSeeBtn.Add_Click({ Guarded { Start-Call "root" @("usage", "status", "--json") "" $script:onUsage "status" } })
+$uiUsageBtn.Add_Click({ Guarded { $way = "on"; if ($script:usageOn) { $way = "off" }; Start-Call "root" @("usage", $way, "--json") "" $script:onUsage $way } })
 $uiRemoveAllBtn.Add_Click({ Guarded { Remove-Everything } })
 $updateBtn.Add_Click({ Run-InConsole "update" })        # in a trial these are hidden, and the commands refuse anyway
 $siteBtn.Add_Click({ Run-InConsole "site" })
@@ -2266,9 +2615,10 @@ $window.Dispatcher.Add_UnhandledException({
 })
 $window.Add_Closing({
     param($src, $e)
-    if ($script:busy) {
-        $ask = "Nova is still getting ready. If you close this window now, the install stops here, and Install-Nova.cmd starts it again. Close anyway?"
+    if ($script:busy -or $script:todoBusy) {
+        $ask = "Nova is still getting ready. If you close this window now, the install stops here. To go on later, start the Nova installer again. Close anyway?"
         if ($script:answers.Count -gt 0) { $ask = "Nova is still working. If you close this window now, it goes on in the background. Close anyway?" }
+        if (-not $script:busy) { $ask = "A step for Jarvis is still open at the bottom of your screen. If you close this window now, that step goes on. Close anyway?" }
         $q = [System.Windows.MessageBox]::Show($ask, "Nova", "YesNo")
         if ($q -ne "Yes") { $e.Cancel = $true } else { Write-Log "The window was closed while it was working." }
     }

@@ -14,7 +14,7 @@ import time
 import tomllib
 from pathlib import Path, PureWindowsPath
 
-from . import friend, guard, icons, keys, status, tasks, updates
+from . import friend, guard, icons, keys, status, tasks, updates, usage
 from .layout import install_lock, install_working, read_json, write_json
 from .plan import (apply_plan, build_plan, option_on, option_steps, resolve_argv, select, set_option,
                    venv_looks_made)
@@ -41,7 +41,7 @@ SOME_FAILED = "NOVA-21"
 WORKING = ("Another Nova install is still working on this PC (it goes on when its window is closed). Give it a few "
            "minutes, then press Try again.")
 DAMAGED_RECORD = ("Nova's own record of this install cannot be read (the PC may have lost power while it was written), so "
-                  "nothing was changed. Delete this file, then run Install-Nova.cmd again: {path}. Your keys, your PIN "
+                  "nothing was changed. Delete this file, then start the Nova installer again: {path}. Your keys, your PIN "
                   "and what is downloaded stay.")
 MIN_FREE_MB = 1000                    # below this not even the smallest app's Python packages fit
 
@@ -77,6 +77,10 @@ def _shown_order(ctx, installed=()) -> list:
     """The apps in the order a person sees them: the installed ones, Jarvis, Second Brain, then the agents by name."""
     return sorted(ctx.parts, key=lambda p: (p.id not in installed,
                                             FIRST.index(p.id) if p.id in FIRST else len(FIRST), p.title.lower()))
+
+
+def _in_order(ctx, ids) -> list:
+    return [p.id for p in _shown_order(ctx) if p.id in ids]
 
 
 def _and(names) -> str:
@@ -221,7 +225,7 @@ def admin_why(ctx, ids) -> str:
         words.append("Nova checks its access once an hour")
     if not words:
         return ""
-    return ("Windows will ask you once for permission. It is needed for this: "
+    return ("Windows will ask once for your permission: choose Yes. It is needed for this: "
             + ", and ".join(words) + ".")
 
 
@@ -331,15 +335,15 @@ def _step_words(step) -> str:
     if step.kind == "venv":
         return "Making its own folder"
     if step.kind == "deps":
-        return "Downloading the parts it runs on (a few minutes the first time)"
+        return "Downloading what it needs (a few minutes the first time)"
     if step.kind == "setup":
         if any("model" in a.lower() for a in step.argv):
             return "Downloading its bigger files (this can take a while)"
-        return "Running a setup step"
+        return "Getting it ready"
     if step.kind == "runtime":
-        return "Checking a free part of Windows, Visual C++ (installed if missing)"
+        return "Checking a free part from Microsoft that the apps need"
     if step.kind == "task":
-        return "Setting up the hourly access check" if not step.part else "Setting it to start when you sign in"
+        return "Setting up the hourly check of your access" if not step.part else "Setting it to start when you sign in"
     return step.title
 
 
@@ -396,7 +400,7 @@ def _install(ctx, ids, emit, skip_setup, desktop, programs, options) -> int:
     except OSError:
         pics = {}
     emit({"event": "plan", "parts": [{"id": i, "title": by_id[i].title, "icon": pics.get(i, {}).get("png", "")}
-                                     for i in plan.selected],
+                                     for i in _in_order(ctx, plan.selected)],
           "steps": rows, "notes": plan.notes, "skipped": [{"part": p, "why": w} for p, w in plan.skipped]})
     if ctx.mode == "friend":
         ctx.state.set_flag("mode", "friend")
@@ -613,6 +617,8 @@ def _todo_shown(ctx, part, item) -> bool:
 
 def _why_line(ctx, part, word, row, checks) -> str:
     if word == "Running":
+        if part.without_keys and set(status.missing_keys(ctx, part)) & {k["env"] for k in part.keys}:
+            return part.without_keys + " Add it with Change keys."
         return "Running now." + (" Press Open to see its page." if part.page else "")
     if word == "Stopped":
         return "Not running. Press Start." + (" It also starts when you sign in." if part.at_sign_in else "")
@@ -630,6 +636,19 @@ def _why_line(ctx, part, word, row, checks) -> str:
     if word == "Trial":
         return "A trial install: it is set up but never started."
     return row.get("note") or ""
+
+
+def _action(part, checks, todo) -> str:
+    """What "Needs attention" asks for, in a few words ("Sign in to Outlook"), or "" when the app gives nothing."""
+    open_ = [c for c in checks if c["part"] == part.id and c["status"] == "NOT YET"]
+    for c in open_:
+        kind, _, env = c["id"].partition(":")
+        if kind in ("key", "input"):
+            name = next((k.get("name") or k.get("label") for k in list(part.keys) + list(part.inputs) if k["env"] == env), "")
+            return f"Add: {name or env}"
+    # Jarvis's own steps only make him hear better: he works without them, so they are never what is wrong
+    step = next((t["label"] for t in todo if t["part"] == part.id and part.id != "jarvis" and not t["done"]), "")
+    return step or next((c["label"].split(": ", 1)[-1][:1].upper() + c["label"].split(": ", 1)[-1][1:] for c in open_), "")
 
 
 def dashboard(ctx, quick=False) -> dict:
@@ -670,6 +689,7 @@ def dashboard(ctx, quick=False) -> dict:
                     continue
                 todo.append({"part": p.id, "part_title": p.title, "id": item["id"], "label": item["label"],
                              "why": item.get("why", ""), "done": _todo_done(ctx, p, item)})
+        cards[-1]["action"] = _action(p, s["checks"], todo) if word == "Needs attention" else ""
     suite_png = pics / "suite.png"
     return {"mode": ctx.mode, "trial": ctx.trial, "access": s["access"], "message": s["message"],
             "platform": ctx.platform, "cards": cards, "todo": todo, "checks": s["checks"],
@@ -679,6 +699,8 @@ def dashboard(ctx, quick=False) -> dict:
             "can_add_apps": not ctx.trial and any(c["status"] == "Not installed" for c in cards),
             "can_change_keys": not ctx.trial and any(p.keys or p.inputs for p in ctx.selected()),
             "can_add_agent": s["can_add_agent"], "can_make_site": s["can_make_site"],
+            # the switch for the daily use counts; None where nothing is ever sent (no invite, a trial)
+            "usage": {"on": usage.switched_on(ctx)} if ctx.mode == "friend" and not ctx.trial else None,
             "icon": str(suite_png) if suite_png.is_file() else ""}
 
 
@@ -716,6 +738,14 @@ def run_todo(ctx, part_id: str, todo_id: str, say=print) -> int:
     if blocked:
         say(blocked)
         return 1
+    tell = say
+
+    def say(words):
+        """The window that reads these words may be closed by now: the step and the restart still have to happen."""
+        try:
+            tell(words)
+        except OSError:
+            pass
     say(f"{part.title}: {item['label']}")
     was_running = bool(item.get("stop_first")) and status.is_running(ctx, part)
     if was_running:

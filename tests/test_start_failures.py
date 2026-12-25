@@ -51,7 +51,8 @@ class StartFailureTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Jarvis couldn't start", logged)
         self.assertIn("damaged data file", logged)
-        self.assertEqual(self.notices, ["Jarvis couldn't start. Details are in data/jarvis.log."])
+        self.assertEqual(self.notices, ["Jarvis couldn't start. Try once more. If it fails again, the "
+                                        "reason is in data/jarvis.log."])
 
 
 if __name__ == "__main__":

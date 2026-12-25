@@ -24,6 +24,15 @@ def check(text, rows):
         return pt.run(Path(d), ASOF)[0]
 
 
+class ResultsFile(unittest.TestCase):
+    def test_a_file_excel_saved_outside_utf8_is_still_read(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "actuals.csv"
+            path.write_bytes("period,metric,value,unit,note\nFY26,revenue growth,16,%,audited \u2013 final\n".encode("cp1252"))
+            values, _, problems = pt.read_actuals(path)
+        self.assertEqual((len(values), problems), (1, []))
+
+
 class Numbers(unittest.TestCase):
     def test_ranges(self):
         for s in ("15% to 17%", "15-17%", "15\u201317%", "between 15% and 17%", "15 to 17 per cent"):

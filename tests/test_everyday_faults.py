@@ -2,6 +2,7 @@
 real window, tab, file search or screen."""
 from __future__ import annotations
 
+import os
 import sys
 import threading
 import time
@@ -38,7 +39,7 @@ class FullIsNotBrightness(unittest.TestCase):
 class HisFileBehindAppFiles(unittest.TestCase):
     def test_newer_app_files_do_not_hide_his_own(self):
         newest_first = [rf"C:\Users\x\AppData\Local\App\report {i}.txt" for i in range(60)]
-        newest_first += [r"E:\Docs\Report 2026.pdf"]
+        newest_first += [os.path.join("E:" + os.sep, "Docs", "Report 2026.pdf")]
 
         def es(args, timeout=8.0):               # like es.exe: at most -n lines
             return 0, "\r\n".join(newest_first[:int(args[args.index("-n") + 1])]).encode()

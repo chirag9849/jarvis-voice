@@ -220,10 +220,10 @@ class OpenStatusForTheWindowTests(unittest.TestCase):
         write_part(self.root, "jarvis")
         data = self.status()
         self.assertFalse(data["can_update"])
-        self.assertIn("SuitePack", data["how"])
+        self.assertIn("download the newest Nova", data["how"])
         code, out = run_cli(["update"], self.world, self.root)
         self.assertEqual(code, 1)
-        self.assertIn("Install-Nova.cmd again", out)
+        self.assertIn("start the Nova installer again", out)
         self.assertNotIn("No part names", out)
 
 

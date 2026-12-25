@@ -33,6 +33,7 @@ from pathlib import Path
 import numpy as np
 
 from . import control_voice as cv
+from . import micwatch
 from .config import ROOT, load_config
 from .phrase_train import MISSES_TO_STOP, SHORTCUT_DIR, check_take, make_recorder, take_line
 
@@ -188,12 +189,12 @@ def run(ov, cfg: dict, rec=None, voice=None, sleep=time.sleep, clock=time.monoto
         return end(f"Saved, but only {r['passed']} of the {n} test lines passed as your voice. "
                    "Jarvis will still ask you to repeat often. The bar stays where it is, to "
                    "keep others out. Try again closer to the mic, in a quiet room.")
-    except Exception:
+    except Exception as e:
         log.exception("control voice setup failed")
         what = "Your lines are saved." if r["saved"] else "Nothing was saved."
-        ov.message(f"Control voice setup failed. {what} Details are in data/jarvis.log.",
+        ov.message(f"{micwatch.setup_failed('Voice setup', e)} {what}",
                    status=STATUS, error=True)
-        sleep(6)
+        sleep(15)
         return r
     finally:
         ov.hide().wait(1)

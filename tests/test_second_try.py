@@ -635,6 +635,19 @@ class SecondTryAppTest(unittest.TestCase):
         go(a)
         self.assertEqual(a._ask_back.call_args.args[1], "Which Fred again song?")
 
+    def test_no_screen_task_from_the_retry_after_an_unsure_wake(self):
+        # Rule 27: a wake that couldn't be confirmed never starts the screen agent.
+        ran = []
+        plans = {"spotify_play": Plan("first", lambda: FAILED),
+                 "screen_task": Plan("screen", lambda: ran.append("screen"))}
+        a, _ = make_app(plans, retry=("screen_task", {"goal": "play the top songs"}))
+        entry = {}
+        with mock.patch.object(second_try, "decide", a._second):
+            a._decide_and_act(SAID, 0, None, entry, {"unsure": True})
+        self.assertEqual(ran, [])
+        self.assertEqual(entry["tool"], "spotify_play")
+        self.assertTrue(entry["outcome"].startswith("failed"))
+
     def test_a_retry_the_tools_refuse_is_dropped(self):
         def plan(name, args):
             if name == "spotify_play":

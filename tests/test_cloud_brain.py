@@ -196,8 +196,7 @@ class ClaudeBrainTest(unittest.TestCase):
         # 2026-11-17: one slow first call left Claude off for the whole session.
         b = cloud_brain.ClaudeBrain({"port": 0})
         b.claude_ok = False
-        b._last_try = b.clock.now() - b.RETRY_S - 1   # the last try was long ago (not
-        # "at clock 0": a CI machine booted under 120 s ago would count that as recent)
+        b._last_try = b.clock.now() - b.DOWN_RETRY_S - 1   # the last try was long ago
         b.backup = SimpleNamespace(decide=lambda *a, **k: ("media", {"action": "pause"}))
         from unittest import mock
         with mock.patch.object(cloud_brain.threading, "Thread") as th:
@@ -205,6 +204,19 @@ class ClaudeBrainTest(unittest.TestCase):
             b.decide("pause", None)
         th.assert_called_once()                       # once, not on every command
         self.assertEqual(th.call_args.kwargs["target"], b._start_claude)
+
+    def test_claude_is_tried_again_seconds_after_a_try_not_minutes(self):
+        b = cloud_brain.ClaudeBrain({"port": 0})
+        b.claude_ok = False
+        from unittest import mock
+        with mock.patch.object(b.clock, "now", lambda: 1000.0), \
+                mock.patch.object(cloud_brain.threading, "Thread") as th:
+            b._last_try = 999.0
+            b._retry_claude()
+            th.assert_not_called()
+            b._last_try = 996.0
+            b._retry_claude()
+        th.assert_called_once()
 
     def test_no_backup_and_claude_down_raises(self):
         class Down(FakeClient):

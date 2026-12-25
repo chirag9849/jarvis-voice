@@ -185,27 +185,30 @@ function End-Info($code) {
         "NOVA-12" { return @{ title = "The install could not start"
             what = "The install step was closed before it could begin."
             next = "Most often an antivirus or a rule of a work or school PC closes it. Look in the antivirus history, allow Nova, then press Try again." } }
-        "NOVA-13" { return @{ title = "Python did not start"
-            what = "Python, which Nova runs on, could not be started."
-            next = "Close Nova and run Install-Nova.cmd again: it looks for Python and offers to install it." } }
+        "NOVA-13" { return @{ title = "A helper program did not start"
+            what = "The free helper program that Nova runs on (Python) could not be started."
+            next = "Close Nova, then start the Nova installer again: it puts the helper back." } }
         "NOVA-14" { return @{ title = "The install stopped"
             what = "Nova's installer stopped before its first step."
             next = "Press Try again. If it stops again, press Copy the details and send them to the person who gave you Nova." } }
-        "NOVA-15" { return @{ title = "The install stopped"
+        # 15 and 16, half way: "again" is said only when it stops a second time
+        "NOVA-15" { return @{ title = "It stopped halfway. Nothing is lost."
             what = ("The install stopped before it finished." + $kept)
-            next = "Press Try again to go on where it stopped. If it stops again, press Copy the details and send them to the person who gave you Nova." } }
-        "NOVA-16" { return @{ title = "The install was closed"
+            next = "Press Try again: it goes on where it stopped."
+            again = "It stopped more than once, so also press Copy the details and send them to the person who gave you Nova." } }
+        "NOVA-16" { return @{ title = "It stopped halfway. Nothing is lost."
             what = ("The install was closed before it finished: by an antivirus, by Windows, or in Task Manager." + $kept)
-            next = "Press Try again to go on where it stopped. If it is closed again, look in the antivirus history and allow Nova." } }
+            next = "Press Try again: it goes on where it stopped."
+            again = "It was closed more than once: look in the antivirus history and allow Nova, or press Copy the details and send them to the person who gave you Nova." } }
         "NOVA-17" { return @{ title = "The install ended, but its answer could not be read"
             what = "The window could not read what the install step wrote."
-            next = "Press Open the dashboard to see what is there, or Try again to go on." } }
+            next = "Press Try again to go on, or Open Nova to see what is there." } }
         "NOVA-18" { return @{ title = "The install could not start"
             what = "Nova's installer did not understand the window. This is a mistake in Nova, not on your PC."
             next = "Press Copy the details and send them to the person who gave you Nova." } }
         "NOVA-19" { return @{ title = "This copy of Nova is damaged"
             what = "Some of Nova's own files are missing or changed."
-            next = "Download Nova again, extract the whole zip, and run Install-Nova.cmd. Your PIN and keys stay." } }
+            next = "Close Nova, then download it again from where you got it, and start the new installer. Your PIN and keys stay." } }
         "NOVA-20" { return @{ title = "Nova did not start the install"
             what = "Something on this PC has to be put right first."
             next = "Do what the line above says, then press Try again." } }
@@ -228,7 +231,7 @@ function End-Info($code) {
             next = "Press the same button again. If it happens again, press Copy the details and send them to the person who gave you Nova." } }
         "NOVA-36" { return @{ title = "Nova gave no answer"
             what = "One of Nova's own quick steps gave no answer the window could read."
-            next = "Try once more. If it stays like this, run Install-Nova.cmd from the newest download: your apps, keys and PIN stay." } }
+            next = "Try once more. If it stays like this: close Nova, then download it again and start the new installer: your apps, keys and PIN stay." } }
     }
     return @{ title = "The install stopped"; what = "The install stopped."; next = "Press Try again." }
 }

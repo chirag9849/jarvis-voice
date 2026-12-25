@@ -324,6 +324,9 @@ def main(argv=None) -> int:
                 failed += 1
                 print(f"FAIL  {jobs[job]}: {e}", flush=True)
     print(f"finished in {time.time() - t0:.0f} s, {failed} failed", flush=True)
+    if failed:
+        print(f"{failed} of {len(items)} downloads did not finish. Check the internet and the free disk space, then "
+              "run this again: what is here already is kept.", flush=True)
     return 1 if failed else 0
 
 

@@ -24,6 +24,7 @@ import numpy as np
 import sherpa_onnx
 from livekit.wakeword import WakeWordModel
 
+from . import micwatch
 from .config import DATA_DIR, ROOT, final_dirs, load_config
 from .listener import BLOCK, RATE, WAKE_CLIP_S, _path, find_input_device, light_onnx, open_mic
 from .overlay import Overlay
@@ -302,12 +303,13 @@ def run(ov: Overlay, cfg: dict, stream, done: threading.Event) -> None:
             time.sleep(0.35)
 
         if len(wake_clips) < 6 or len(cmd_clips) < 5:
-            ov.message("Not enough clear recordings. Check the mic and run voice setup again.",
+            ov.message("I couldn't hear you clearly enough. Sit closer to the microphone, in a quiet "
+                       "room, and start this again.",
                        status="Jarvis voice setup", error=True)
             time.sleep(6)
             return
 
-        ov.thinking("Building your voiceprint…")
+        ov.thinking("Saving your voice…")
         vid = VoiceID(cfg["voice"])
         imp_w, imp_c = _impostor_clips(cfg, getattr(rec.stream, "voice", None))
         r = calibrate(vid, wake_clips, cmd_clips, imp_w, imp_c)
@@ -332,17 +334,17 @@ def run(ov: Overlay, cfg: dict, stream, done: threading.Event) -> None:
         (DATA_DIR / "voice_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
         log.info("enrollment: %s", report)
 
-        warn = "  Other voices came close to yours; tell me if strangers get through." \
+        warn = " Another voice sounds close to yours, so someone else may get through." \
             if r["overlap"] else ""
-        ov.message(f"Done. Your voice is saved. The wake word caught {caught} of "
-                   f"{len(wake_scores)} tries at the normal setting.{warn}",
+        ov.message(f"Done. Your voice is saved. I heard your \"Hey Jarvis\" {caught} of "
+                   f"{len(wake_scores)} times.{warn}",
                    status="Jarvis voice setup")
         time.sleep(6)
-    except Exception:
+    except Exception as e:
         log.exception("voice setup failed")
-        ov.message("Voice setup failed. Details are in data/jarvis.log.",
+        ov.message(micwatch.setup_failed("Voice setup", e),
                    status="Jarvis voice setup", error=True)
-        time.sleep(6)
+        time.sleep(15)
     finally:
         done.set()
         ov.hide().wait(1)

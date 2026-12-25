@@ -93,7 +93,8 @@ class StartupOrder(unittest.TestCase):
     """_startup touches the real PC, so its order is read, not run."""
 
     def test_lanes_then_mic_then_claude(self):
-        src = inspect.getsource(app.Jarvis._startup)
+        src = inspect.getsource(app.Jarvis._startup).replace(
+            "self._ready(msg, notes, brain_thread)", inspect.getsource(app.Jarvis._ready))
         at = [src.index(s) for s in (
             "make_scribe(", "self._start_learning()", "self._start_habits()",
             "from .listener import Listener", "self.extras_on = True",

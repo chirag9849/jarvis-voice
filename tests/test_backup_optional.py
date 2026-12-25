@@ -128,7 +128,7 @@ class MissingBackupTests(unittest.TestCase):
             b.no_key = True
             out = b._decide("pause", None, {}, {})
             self.assertEqual(out[0], "answer")                # the existing one-line box message, not an error loop
-            self.assertIn("backup brain", out[1]["text"])
+            self.assertEqual(out[1]["text"], cloud_brain.NO_KEY)
 
 
 if __name__ == "__main__":

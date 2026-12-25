@@ -124,6 +124,53 @@ def fallback_text(wanted: str, using: str) -> str:
             f"until it's back.")
 
 
+def any_mic(name_part: str) -> bool:
+    """Is the mic name in the settings just "Microphone" (config.example.toml), no mic of its own?
+    A headset is called "Headset (...)", so nobody's mic is missing when that name isn't there."""
+    return str(name_part or "").strip().lower() in ("", "microphone")
+
+
+BLOCKED = ("Windows is blocking your microphone. Open Settings, Privacy & security, Microphone, and "
+           "turn on \"Microphone access\" and \"Let desktop apps access your microphone\".")
+NO_MIC = "I can't find a microphone. Plug one in, or connect your headset. I'll keep looking."
+GONE = ("The microphone isn't working, so I can't hear you. Check that it's plugged in. I'll keep "
+        "trying.")
+_CONSENT = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+
+
+def blocked() -> bool:
+    """Is the microphone switched off for apps like this one in Windows' privacy settings? Reads
+    three registry values; anything unclear = no."""
+    try:
+        import winreg
+    except ImportError:
+        return False
+    for root, path in ((winreg.HKEY_LOCAL_MACHINE, _CONSENT), (winreg.HKEY_CURRENT_USER, _CONSENT),
+                       (winreg.HKEY_CURRENT_USER, _CONSENT + r"\NonPackaged")):
+        try:
+            with winreg.OpenKey(root, path) as key:
+                if winreg.QueryValueEx(key, "Value")[0] == "Deny":
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def gone_text(error="") -> str:
+    """The box text for a mic that can't be opened: what is wrong and what to do."""
+    if blocked():
+        return BLOCKED
+    return NO_MIC if "querying device -1" in str(error) else GONE     # PortAudio: no default mic
+
+
+def setup_failed(what: str, error) -> str:
+    """The last words of a voice set-up window that failed."""
+    text = gone_text(error)
+    if text != GONE:
+        return text.replace(" I'll keep looking.", "") + " Then start this again."
+    return f"{what} failed. Start it again. If it fails again, the reason is in data/jarvis.log."
+
+
 def capture_names() -> list[str]:
     """Names of the active Windows recording devices (Core Audio, pycaw)."""
     import comtypes

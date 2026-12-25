@@ -48,7 +48,8 @@ def missing_keys(ctx: Ctx, part) -> list:
 
 
 def start_part(ctx: Ctx, part, wait_s: float = 8) -> tuple[bool, str]:
-    """(ok, plain words). Refuses when access is switched off, the part is not set up, or a required key is missing."""
+    """(ok, plain words). Refuses when access is switched off, the part is not set up, or a required key is missing
+    (unless the part says it is of use without its keys: suite.json "without_keys")."""
     if ctx.trial:
         return False, TRIAL_NOTE
     blocked = ctx.access.block_message()
@@ -63,6 +64,8 @@ def start_part(ctx: Ctx, part, wait_s: float = 8) -> tuple[bool, str]:
         from . import manage
         manage.fill_shared_keys(ctx, [part])      # the key another app already has, when they share it
         need = missing_keys(ctx, part)
+    if part.without_keys:
+        need = [e for e in need if e not in {k["env"] for k in part.keys}]
     if need:
         names = {k["env"]: k.get("name") or k.get("label") or k["env"] for k in list(part.keys) + list(part.inputs)}
         return False, (f"{part.title} needs {', '.join(names[e] for e in need)} first. Use Change keys, or Fix in "

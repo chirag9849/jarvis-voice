@@ -390,7 +390,7 @@ NOTICE = (
     "The person who invited you can switch your access off.",
     f"If Nova cannot check for {LEASE_DAYS} days (for example with no internet), it switches off until it can.",
     "With the check it sends daily use counts for the apps you installed: numbers only, such as commands per day.",
-    "Never what you said or typed, no titles, no file names. See or stop them: python -m suite usage (or usage off).",
+    "Never what you said or typed, no titles, no file names. See or stop them in Nova.",
 )
 
 

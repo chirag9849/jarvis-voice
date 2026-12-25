@@ -355,8 +355,8 @@ class HeldNothingLeaks(Attack):
         conv = cb.Conversation(script, [Screen(), hands], front)
         script.replies["read this mail message here"] = [*steps, [("say", {"text": "done"})]]
         script.replies["and now"] = [[("say", {"text": "ok"})]]
+        self.addCleanup(logging.disable, logging.root.manager.disable)     # as it was, for the files after this one
         logging.disable(logging.NOTSET)
-        self.addCleanup(logging.disable, logging.CRITICAL)
         with self.assertLogs("jarvis", 1) as logs:
             logging.getLogger("jarvis").info("start")
             conv.turn(Said("read this mail message here", at=time.monotonic()))
