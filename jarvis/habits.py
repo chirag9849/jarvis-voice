@@ -961,7 +961,7 @@ class Table:
             return None
         found: dict[str, tuple[str, Hit]] = {}
         for key, sw in self._shapes.get((fw[0], len(fw)), ()):
-            if all(a == b or (len(a) >= 3 and len(b) >= 3 and
+            if all(a == b or (len(a) >= 3 and len(b) >= 3 and not soundalike.differs(a, b) and
                               soundalike.score(a, b) >= SOUND_NEAR)
                    for a, b in zip(fw[1:], sw[1:])):
                 h = self.phrases[key]
@@ -1135,7 +1135,7 @@ def _other_request(hit: Hit, other: str) -> bool:
 def _hears_same(known: str, hit: Hit, other_raw: str, other: str) -> bool:
     """Is `other` a hearing of the same request as `known` (whose habit is `hit`)? A
     hearing with several more words may ask for more ("Open Spotify and play X")."""
-    if len(other.split()) > len(known.split()) + 2:
+    if len(other.split()) > len(known.split()) + 2 or soundalike.differs(known, other):
         return False
     vk, vo = verb(known), verb(other)
     if vk and vo:
@@ -1222,6 +1222,39 @@ def _asks(text: str, alt: str | None, hit: Hit) -> bool:
         return False
 
 
+# Words whose habit he just undid or corrected -> when. The table is rebuilt from the log only
+# every rebuild_s (10 min); until then these words go to Claude (25 Dec 2026).
+_HELD: dict[str, float] = {}
+_PREV: dict = {}
+
+
+def saw(entry: dict) -> None:
+    """app._log_command, and Telegram's lines through selflearn: does this command undo or
+    correct the one before it? Telegram and the PC apart: "not that one" typed on his phone
+    is not about what he last said at the PC."""
+    from . import selflearn
+    if not _ON or not entry.get("heard") and entry.get("source") != "wake":
+        return
+    where = "telegram" if entry.get("source") == "telegram" else "pc"
+    t, prev = _ts(entry.get("t")), _PREV.get(where)
+    if prev is not None:
+        why = selflearn._contradicts(prev, entry, t - _ts(prev.get("t")))
+        if why:
+            for h in (prev.get("heard"), prev.get("heard_2")):
+                k = squash(phrase(h)) if h else ""
+                e = _TABLE.raw_phrases.get(k) if _TABLE else None
+                acts = list(e.acts.values()) if e else []
+                if k and not (len(acts) == 1 and _TABLE.proven_uses and e.last != "wrong" and
+                              acts[0][0] >= _TABLE.proven_uses):      # as Table.proven: once is a mood
+                    _HELD[k] = t
+            log.info("habits: %r goes to Claude until the next build (%s)", prev.get("heard"), why)
+    if selflearn.worked(entry):
+        _PREV[where] = dict(entry)
+    elif entry.get("source") != "wake" and (entry.get("tool") != "ignore" or
+                                            confirm.corrects(entry.get("heard", ""))):
+        _PREV.pop(where, None)
+
+
 def decide(text: str, alt: str | None = None, state=None, *, answering: bool = False,
            unsure: bool = False, waiting: bool = False, source: str = "voice") \
         -> tuple[str, dict] | None:
@@ -1243,7 +1276,10 @@ def decide(text: str, alt: str | None = None, state=None, *, answering: bool = F
     else:
         try:
             _maybe_reload()
-            hit, why = decide_with(_TABLE, text, alt, state)
+            if any(h and squash(phrase(h)) in _HELD for h in (text, alt)):
+                why = "he corrected it just now"
+            else:
+                hit, why = decide_with(_TABLE, text, alt, state)
         except Exception:
             log.exception("habits: deciding %r failed", text)
             hit, why = None, "error"
@@ -1316,6 +1352,7 @@ def rebuild(data_dir: Path | None = None, path: Path | None = None,
             write_file: bool = True) -> dict:
     """Build the table from the logs, write it, load it (a dry run: only load it)."""
     global _TABLE
+    began = int(clock())                 # the log's times are whole seconds
     data = build_from(data_dir or DATA_DIR, cfg=_CFG)
     if write_file:
         write(data, Path(path) if path else _PATH)
@@ -1323,6 +1360,8 @@ def rebuild(data_dir: Path | None = None, path: Path | None = None,
             load()
     else:
         _TABLE = Table(data, _CFG)
+    for k in [k for k, t in list(_HELD.items()) if t < began]:
+        _HELD.pop(k, None)               # this build has read that correction
     tab = Table(data, _CFG)
     log.info("habits: built from %d commands and %d Telegram lines in %.0f ms: %d phrases, "
              "%d families, %d songs qualify", data["counts"]["commands"],

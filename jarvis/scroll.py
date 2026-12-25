@@ -78,10 +78,11 @@ def enabled() -> bool:
 _SCROLL = r"scro{1,2}l{1,3}"                       # scroll, scrol, scrolll, scrool (typed)
 _SCROLLING = r"scro{1,2}l{1,3}ing"
 _N = (r"\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|a|an|ek|teen|char|chaar|"
-      r"paanch|panch")
+      r"paanch|panch|a few|few|a couple of|a couple")
 _NUM = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
         "eight": 8, "nine": 9, "ten": 10, "a": 1, "an": 1, "ek": 1, "do": 2, "teen": 3,
-        "char": 4, "chaar": 4, "paanch": 5, "panch": 5}
+        "char": 4, "chaar": 4, "paanch": 5, "panch": 5,
+        "a few": 3, "few": 3, "a couple of": 2, "a couple": 2}     # as commands._word_number
 
 # (kind, regex) tried in order at the start of what's left; each must end at a word end.
 _PIECES = [
@@ -94,7 +95,8 @@ _PIECES = [
               r"(?: notch(?:es)?)?"),
     ("bit", r"(?:just )?(?:a )?(?:tiny |little |small |wee )*(?:bit|little|touch|notch|smidge)"
             r"(?: (?:more|aur))?|slightly|thoda(?: sa)?(?: (?:aur|more))?|halka sa"),
-    ("more", r"(?:some |a few |a little |aur )?more|again|further|aur|phir se|ek baar aur"),
+    ("times", r"(?P<n>a few|a couple) more"),      # 2026-12-25: was one page
+    ("more", r"(?:some |a little |aur )?more|again|further|aur|phir se|ek baar aur"),
     ("obj", r"(?:(?:the|this|that|my|current) )?(?:tabs?|tav|page|window|screen|list|feed|"
             r"chat|document|doc|app|thing|site|website|pdf|article)|it|this|that|here"),
     ("hindi", r"kar(?:o|do|de|dena|en|ein|iye|na)?(?: (?:do|de|dena|na|dijiye))?|kijiye|"
@@ -108,7 +110,8 @@ _LEAD = re.compile(r"^(?:(?:can you|could you|please|just|jarvis|okay|ok|go|hey|
 
 # "page down", "go down a page", "move one page up", "press page down"
 _PAGE_KEY = re.compile(rf"^(?:(?:go|move|press|hit|do) )?(?:(?:one|a|1|ek) )?page "
-                       rf"(?P<d>down|up)(?: (?:key|button))?(?: (?P<n>{_N}) times?)?$")
+                       rf"(?P<d>down|up)(?: (?:key|button))?"
+                       rf"(?: (?:(?P<n>{_N}) times?|(?P<n2>\d{{1,2}}|twice)))?$")
 _GO_PAGE = re.compile(rf"^(?:go|move|jump) (?P<d>down|up) (?:by )?(?P<n>{_N}) pages?$|"
                       rf"^(?:go|move|jump) (?P<n2>{_N}) pages? (?P<d2>down|up)$")
 
@@ -128,7 +131,7 @@ def _count(word: str | None) -> int | None:
 
 
 def _result(direction: str, pages: int, bit: bool) -> tuple[str, dict]:
-    pages = max(1, min(int(pages or 1), MAX_PAGES))
+    pages = max(1, int(pages or 1))                  # plan() keeps to MAX_PAGES and says so
     return "scroll", {"direction": direction, "pages": pages,
                       "amount": "bit" if bit else "page"}
 
@@ -175,7 +178,8 @@ def _parse(t: str) -> tuple[str, dict] | None:
     for form in (t, _LEAD.sub("", t).strip()):
         m = _PAGE_KEY.match(form)
         if m:
-            return _result(m.group("d"), _count(m.group("n")) or 1, False)
+            n = m.group("n") or m.group("n2")
+            return _result(m.group("d"), 2 if n == "twice" else _count(n) or 1, False)
         m = _GO_PAGE.match(form)
         if m:
             d = m.group("d") or m.group("d2")
@@ -500,6 +504,10 @@ def plan(name: str, args: dict | None = None):
     except (TypeError, ValueError):
         pages = 1
     how = "a bit" if amount == "bit" else ("1 page" if pages == 1 else f"{pages} pages")
+    if amount == "bit" and pages > 1:
+        how += f" ×{pages}"
+    if str(a.get("pages") or "").isdigit() and int(a["pages"]) > MAX_PAGES:
+        how += ", the most at once"
     return Plan(f"Scroll  ·  {direction} {how}",
                 lambda: run(direction, pages, amount))
 

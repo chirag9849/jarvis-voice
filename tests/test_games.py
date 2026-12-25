@@ -581,6 +581,13 @@ class ModuleApiTest(unittest.TestCase):
         self.assertFalse(games.is_gaming())
         self.assertEqual(self.src.list_calls, 2)
 
+    def test_ravescreen_full_screen_is_not_playing(self):
+        self.src.add(20, "RaveScreen.exe", r"D:\Apps\RaveScreen\RaveScreen.exe")
+        self.src.fg, self.src.quns = 20, games.QUNS_RUNNING_D3D_FULL_SCREEN
+        self.assertTrue(games.is_gaming())                 # marked as running: the card is its own
+        self.assertIn("full-screen Direct3D", self.d.why)
+        self.assertFalse(games.is_playing())               # but keys and typing still work
+
     def test_gpu_game_never_raises(self):
         self.src.fail = True
         with self.assertLogs("jarvis", level="WARNING"):

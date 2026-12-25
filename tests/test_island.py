@@ -70,6 +70,8 @@ class OverlayStateTest(unittest.TestCase):
                                          (img.size, x, y)) or True),
                    mock.patch.object(overlay.user32, "SetWindowPos"),
                    mock.patch.object(overlay.user32, "ShowWindow"),
+                   # the box keeps off the text box he types in: not the real one here
+                   mock.patch.object(overlay.Overlay, "_text_box", return_value=None),
                    mock.patch.object(overlay, "screen",
                                      return_value=((0, 0, 1920, 1040), 1.25))]
         for p in patches:
@@ -405,6 +407,27 @@ class RealWindowsCallsTest(unittest.TestCase):
         from jarvis import eyes
         a = eyes.capture((0, 0, 4, 4))
         self.assertEqual(a.shape, (4, 4, 3))
+
+
+class PollTest(unittest.TestCase):
+    """One bad update must not freeze the box (25 Dec 2026): the next look is always booked."""
+
+    def test_the_updates_after_a_bad_one_still_run(self):
+        import queue
+        ov = overlay.Overlay.__new__(overlay.Overlay)
+        ov._q, booked, done = queue.Queue(), [], []
+        ov.root = mock.Mock(after=lambda ms, fn: booked.append(fn))
+        ov._do_level = mock.Mock(side_effect=ValueError("bad"))
+        ov._do_hide = lambda ev: done.append(ev)
+        for item in (("level", (1,)), ("level", (1,)), ("hide", ("e",))):
+            ov._q.put(item)
+        with self.assertLogs("jarvis", "ERROR") as logs:
+            ov._poll()
+            for _ in range(3):
+                booked.pop()()
+        self.assertEqual(done, ["e"])
+        self.assertEqual(len(booked), 1)                 # and it goes on
+        self.assertEqual(len(logs.records), 1)           # the same failure: one line
 
 
 if __name__ == "__main__":

@@ -25,7 +25,8 @@ class Doubt(unittest.TestCase):
     def test_many_ways_to_say_that_it_goes(self):
         for w in ("close it", "shut that", "get rid of it", "I'm done with it", "isko hata do", "band karo",
                   "uda de", "I don't need this any more", "iski zaroorat nahi", "you can let it go", "that can go",
-                  "khatam karo isko", "ab ye nahi chahiye", "take that one out", "clothes the essay"):
+                  "khatam karo isko", "ab ye nahi chahiye", "take that one out", "clothes the essay",
+                  "clause the essay"):
             self.assertFalse(self.doubt(w), w)
 
     def test_one_thing_said_and_several_to_go(self):

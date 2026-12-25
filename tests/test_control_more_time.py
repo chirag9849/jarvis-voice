@@ -5,7 +5,7 @@ import unittest
 
 import tests  # noqa: F401
 from jarvis import control_mode as cm
-from test_control_live import WAIT, Live, Scribe
+from test_control_live import WAIT, Live, QuietNow, Scribe
 from test_control_talk import TalkBase, opens
 
 
@@ -210,6 +210,40 @@ class Early(Time):
         self.ends()
         self.assertEqual(self.fed()[-1].asked, 1)
         self.fed()[-1].comes()
+
+    def test_nothing_was_heard_yet_in_the_short_pause(self):
+        """No live text of the cloud and no local Whisper in the short pause, so Claude wasn't asked then: it is asked
+        as the final text comes, not when the longer silence is over (0.6 s of 2 of 6 orders, his PC, 25 Dec 2026)."""
+        self.quiet = QuietNow(self.lis.vad)
+        self.lis.voice.cfg, self.lis.voice.enrolled = {"enabled": False}, False      # as his is
+        self.begin_with(pause_s=30.0)
+        self.claude.replies["open calculator and paint"] = [opens("calculator", "paint")]
+        self.speak("open calculator and paint")
+        self.blocks(3)
+        threading.Event().wait(0.2)
+        self.assertEqual(self.claude.requests, [])
+        self.fed()[-1].comes()
+        self.until(lambda: self.claude.requests, "Claude to be asked while he still has time")
+        self.assertIsNotNone(self.app.control._u)        # his turn all the same
+        self.assertEqual(self.open_ids()[0], {"w1", "w2"})       # and nothing is done yet
+        self.ends()
+        self.settle()
+        self.idle()
+        self.assertEqual(sum(self.claude.said(r) == ("open calculator and paint", 0) for r in self.claude.requests), 1)
+        self.assertIn("paint", " ".join(w.title for w in self.fake.windows).lower())
+
+    def test_talk_in_the_room_is_not_asked_then_either(self):
+        self.quiet = QuietNow(self.lis.vad)
+        self.lis.voice.cfg, self.lis.voice.enrolled = {"enabled": False}, False      # as his is
+        self.begin_with(pause_s=30.0)
+        self.speak("open calculator and paint")
+        self.blocks(3)
+        asked = []
+        self.app.control.gate = lambda t: bool(asked.append(t))
+        self.fed()[-1].comes("she said dinner is ready")
+        threading.Event().wait(0.2)
+        self.assertEqual((len(asked), self.claude.requests), (1, []))
+        self.ends()
 
     def test_off_without_a_longer_silence(self):
         self.begin_with(pause_s=0.0)

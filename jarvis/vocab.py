@@ -634,6 +634,29 @@ def memory_names(memory) -> list[str]:
         return []
 
 
+# Parakeet v3's hotwords (2026-12-25): his apps and the names he has said, not the whole
+# dictionary. Measured on 303 of his clips: 51, 401 and 921 names did equally well (the long
+# list costs 16 ms a command), and 2.0 instead of 1.5 made up more names (4.0 made up 140).
+HOTWORD_SCORE = 1.5
+HOTWORD_CHARS, HOTWORD_WORDS = (3, 30), 4
+
+
+def hotwords(names: Iterable[str], pieces: set[str]) -> tuple[str, int, int]:
+    """(sherpa-onnx's hotword string, names in it, names left out). Every name is checked by
+    itself: one the model cannot spell (a letter that is not among its `pieces`) makes
+    sherpa-onnx drop the whole list without an error."""
+    good: dict[str, str] = {}
+    bad = 0
+    for n in [*APP_NAMES, *LIBRARY_APPS, *names]:
+        n = " ".join(re.sub(r"[/:|()\[\]]+", " ", str(n).replace("&", " and ")).split())
+        if HOTWORD_CHARS[0] <= len(n) <= HOTWORD_CHARS[1] and len(n.split()) <= HOTWORD_WORDS \
+                and n.isascii() and all(c in pieces for c in n.replace(" ", "")):
+            good.setdefault(n.lower(), n)
+        else:
+            bad += 1
+    return "/".join(f"{n} :{HOTWORD_SCORE}" for n in good.values()), len(good), bad
+
+
 def better_second(first: str, again: str, prompt: str, ents: list[Entry]) -> bool:
     """Keep Whisper's prompted second hearing only when it is a hearing (not the
     prompt read back) and one of the prompted names now sounds closer in it than in the

@@ -271,14 +271,6 @@ _ADDRESS = re.compile(r"^[a-z][a-z0-9+.-]*:\S{1,4000}$", re.I)
 UNREAD = "(filled in, never read)"
 
 
-# How browsers mark a private window in other languages, and Tor: at the end of the title, or in brackets there.
-_PRIVATE_MARK = re.compile(
-    r"(?:[-\u2013\u2014(\[]\s*|^)(?:tor browser|(?:mozilla |firefox |brave |opera |google chrome |microsoft edge )*(?:\w+ )?"
-    r"(?:private|incognito|inprivate|inkognito\w*|inc[o\u00f3]gnit[oa]\w*|priv[e\u00e9]e?|privad[oa]|privat(?:e[rsn]?)?|anonym\w*|"
-    r"\u043f\u0440\u0438\u0432\u0430\u0442\u043d\w*|\u0438\u043d\u043a\u043e\u0433\u043d\u0438\u0442\u043e|\u9690\u79c1|\u65e0\u75d5|\u7121\u75d5|\u30b7\u30fc\u30af\u30ec\u30c3\u30c8|"
-    r"\u30d7\u30e9\u30a4\u30d9\u30fc\u30c8|\uc2dc\ud06c\ub9bf|\u0917\u0941\u092a\u094d\u0924|\u0928\u093f\u091c\u0940)"
-    r"(?: (?:browsing|window|tab|mode|with tor|fenster|modus|surfen|navigation|\w*\u0432\u043a\u043b\u0430\u0434\w*))*)\s*[)\]]?\s*$", re.I)
-
 # ---- a page that shows his own money, whatever its site ----
 _HOLDS = re.compile(     # "Balance", "Net worth", "Kontostand": the name of what is his
     r"(?<!new )\bbalance\b(?! (?:bike|board|ball|beam|sheet|training|pad))|\bbal\b|\bnet ?worth\b|\bholdings?\b|\bportfolio\b|\b(?:amount|total|payment|emi|bill|over)?[ -]?dues?\b(?! date)|"
@@ -429,8 +421,7 @@ def window_kinds(exe: str, title: str, name: str = "") -> tuple[str, ...]:
     from . import agent, control_kinds, history, livestate, summarize
     exe = (exe or "").lower()
     if exe in livestate.BROWSER_EXES or exe in agent.BROWSERS or exe.startswith("tor"):
-        out = ["private window"] if any(livestate.PRIVATE.search(t or "") or _PRIVATE_MARK.search(t or "")
-                                        for t in (title, name)) or exe.startswith("tor") else []
+        out = ["private window"] if livestate.private_mark(title, name) or exe.startswith("tor") else []
         page = agent.BROWSER_SUFFIX.sub("", title or "").strip()
         return tuple(out + [k for k, p in _TITLES if p.match(page)])
     if exe in _CHAT_EXES:                      # his phone's SMS, other messengers
@@ -1749,7 +1740,11 @@ SPECS = [
          "with these words, also further down the page. colour: true only when he names a "
          "colour. With no hit it says what there is instead: pick from that. "
          "On a sign-in page it lists the boxes and buttons without what is in them. "
-         "Call it again after the page changed."),
+         "Call it again after the page changed. "
+         "His counting (the first link, second video, last result) means what is on screen, top "
+         "to bottom then left to right: the rows marked main part; with none marked, those not "
+         "in a menu or advert. No row marked at all and more than one could be it: ask which. "
+         "Names sent with his request are only some, so count here."),
      "input_schema": {"type": "object", "properties": {
          "match": {"type": "string"}, "part": {"type": "integer"},
          "all": {"type": "boolean", "description": "the whole of a long page, slower"},
@@ -3368,8 +3363,8 @@ def _row(el: El, colour: str | None = None) -> str:
         state.append("open" if el.open else "closed")
     if not el.enabled:
         state.append("disabled")
-    if el.zone in ("menu", "ad", "dialog"):
-        state.append({"menu": "in a menu", "ad": "advert", "dialog": "in a dialog"}[el.zone])
+    if el.zone in ("main", "menu", "ad", "dialog"):
+        state.append({"main": "main part", "menu": "in a menu", "ad": "advert", "dialog": "in a dialog"}[el.zone])
     return out + (f" [{', '.join(state)}]" if state else "") + \
         (f" {el.place}" if el.place else "") + (f", {colour}" if colour else "")
 

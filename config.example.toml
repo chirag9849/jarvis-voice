@@ -47,8 +47,9 @@ local_model = ""           # its .gguf file; "" = [llm] model_path (needs an NVI
 local_slow_s = 4.0         # local_first: Claude takes the turn when there is no first step after this long
 
 [realtime]
-# Faster ways through a command (jarvis/realtime.py says what each does). All off.
+# Faster ways through a command (jarvis/realtime.py says what each does). All off; "on" takes only commit.
 mode = "off"               # off | on | mix (a coin per command, to compare the two)
+commit = true              # with mode "on": the final hearings start during the last silence
 prepare = false
 ask_early = false          # sends some requests to Claude that are then thrown away
 smart_end = false
@@ -94,6 +95,7 @@ by_refresh = []   # your screen numbers by refresh rate in Hz, e.g. [144, 240, 6
 
 [spend]
 usd_to_inr = 88            # only changes how the spend report shows costs in rupees
+credit_ends = ""           # the last day of your Claude credit, e.g. "2027-01-31": the box tells you in the last week
 
 [telegram_link]
 # Only used once you set up the Telegram bot (docs/PHONE_SETUP.md).
@@ -101,6 +103,9 @@ usd_to_inr = 88            # only changes how the spend report shows costs in ru
 # "allowed, allowed"). true: the phone can also send email, type a password into a
 # sign-in box and delete after a typed "allowed, allowed". Read the guide first.
 full_access = false
+# Share a link, PDF, photo or text to the bot and it is filed in Second Brain. Does nothing
+# without the separate Second Brain app.
+second_brain = true
 # true (only together with full_access = true): whatever you TYPE in that chat just runs, with
 # no refusal and no "allowed, allowed": passwords, card numbers, payments, public posts, calls,
 # deletes and a PC shutdown too. Anyone holding your unlocked phone can then do all of that.

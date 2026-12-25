@@ -28,7 +28,7 @@ Actions (`ACTIONS`), each a fixed phrase (`match`) and a plan (`plan`):
   looks like a password / code / key (`looks_secret`) is never shown or logged.
 - screenshot {target}: a screen by his number, "this window", or all screens, saved as
   PNG in his Pictures\\Screenshots (known folder, may be on OneDrive), never AppData.
-- find_file {query} / {open: n}: Everything's es.exe (voidtools), top results in the box;
+- find_file {query} / {open: n} / {latest, kind} (the newest file in Downloads): Everything's es.exe (voidtools), top results in the box;
   "open the first one" opens it through open_place (media / documents only).
 
 Tiers (rule 6, owner to confirm): all free. Brightness and input are like volume
@@ -51,6 +51,8 @@ from datetime import datetime
 from pathlib import Path
 
 from . import timing
+from .commands import _WORDNUM
+from .files import NUMBER_WORD, NUMBERS
 
 log = logging.getLogger("jarvis.pccontrol")
 
@@ -84,7 +86,7 @@ _x: dict = {}
 def enable(cfg: dict | None = None, **fakes) -> None:
     """Turn the module on (the app calls it at startup). `fakes` replace exits:
     monitors, front_hwnd, ddc, bt, set_primary, set_output, clip, lock, capture, window_rect,
-    pictures, write, now, clock, sleep, run, es_path, open_path, monitor_of."""
+    pictures, write, now, clock, sleep, run, es_path, open_path, monitor_of, downloads."""
     global _cfg, _on
     _cfg = dict(DEFAULTS)
     _cfg.update(cfg or {})
@@ -241,7 +243,10 @@ def resolve_screens(spec: str, mons: list[dict]) -> list[dict] | str:
     if spec.isdigit():
         n = int(spec)
         hit = [m for m in mons if m.get("number") == n]
-        return hit or f"You have {len(mons)} screens: say 1 to {len(mons)}."
+        if hit:
+            return hit
+        from .control import no_screen
+        return no_screen(n, mons)
     if spec == "main":
         hit = [m for m in mons if m.get("number") == int(_cfg.get("main_screen") or 0)]
         hit = hit or [m for m in mons if m.get("primary")]
@@ -277,17 +282,48 @@ def set_primary_screen(spec: str) -> str:
         return hit
     if len(hit) != 1:
         return "Say one screen to make your main display."
-    n = hit[0]["number"]
+    from . import stage
+    stage.forget()
+    n, new = hit[0]["number"], hit[0]["device"]
     if hit[0].get("primary"):
         return f"Screen {n} is already your main display."
-    result = _get("set_primary")(hit[0]["device"])
-    if result == "done":
-        for _ in range(10):                  # Windows takes a moment to rearrange
-            if any(m.get("number") == n and m.get("primary") for m in _monitors()):
-                return f"Screen {n} is now your main display."
-            _get("sleep")(0.3)
+    old = _main_device(mons)
+    if not _make_primary(hit[0]):
+        return f"Windows didn't make screen {n} your main display."
+    if old:
+        stage.note("primary_monitor", "main display", lambda: _main_device(_monitors()) == new,
+                   lambda: _primary_back(old))
+    return f"Screen {n} is now your main display."
+
+
+def _main_device(mons: list[dict]) -> str | None:
+    return next((m["device"] for m in mons if m.get("primary")), None)
+
+
+def _make_primary(mon: dict) -> bool:
+    n = mon["number"]
+    result = _get("set_primary")(mon["device"])
+    if result in ("done", "already"):
+        for _ in range(60):                  # Windows takes a moment to rearrange
+            if _main_device(_monitors()) == mon["device"]:
+                timing.saw(True)
+                from . import livestate      # every screen's place is counted from the main one
+                livestate.WORLD._mons = None
+                return True
+            _get("sleep")(0.05)
+    timing.saw(False)
     log.warning("primary display: screen %s not switched (%s)", n, result)
-    return f"Windows didn't make screen {n} your main display."
+    return False
+
+
+def _primary_back(device: str) -> str:
+    """ "Undo" (jarvis.stage): the screen that was the main display before."""
+    mon = next((m for m in _monitors() if m["device"] == device), None)
+    if mon is None:
+        return "The screen that was your main display isn't connected any more."
+    if not _make_primary(mon):
+        return f"Windows didn't make screen {mon['number']} your main display again."
+    return f"Screen {mon['number']} is your main display again."
 
 
 # ---- DDC/CI (dxva2), with explicit argtypes ---------------------------------------------
@@ -889,6 +925,11 @@ def screenshot(target: str = "front") -> str:
         if not hwnd:
             return "There's no window in front."
         rect = _get("window_rect")(hwnd)
+        # Only its part on a screen: a minimised window sits at -32000 and gave an empty picture.
+        rs = [m["rect"] for m in _monitors()]
+        if rs:
+            rect = (max(rect[0], min(r[0] for r in rs)), max(rect[1], min(r[1] for r in rs)),
+                    min(rect[2], max(r[2] for r in rs)), min(rect[3], max(r[3] for r in rs)))
         what = "window"
     else:
         mons = _monitors()
@@ -904,7 +945,7 @@ def screenshot(target: str = "front") -> str:
                     max(r[2] for r in rs), max(r[3] for r in rs))
             what = "all screens"
     if rect[2] <= rect[0] or rect[3] <= rect[1]:
-        return "That window has no size to capture."
+        return "That window isn't on a screen (it may be minimized), so there's nothing to capture."
     img = _get("capture")(rect)
     folder = screenshot_dir()
     path = folder / f"Jarvis {stamp} {what}.png"
@@ -958,8 +999,9 @@ _EXT_WORDS = {"pdf": "pdf", "pdfs": "pdf", "word": "docx;doc", "doc": "docx;doc"
               "song": "mp3;flac;m4a;wav", "mp3": "mp3", "mp4": "mp4", "mkv": "mkv",
               "photo": "jpg;jpeg;png;heic", "picture": "jpg;jpeg;png;heic",
               "image": "jpg;jpeg;png;heic", "screenshot": "png;jpg"}
+_UNFINISHED = {".crdownload", ".part", ".partial", ".opdownload"}
 _FILLER = {"the", "my", "a", "an", "file", "files", "document", "doc", "called", "named",
-           "titled", "of", "for", "on", "pc", "computer", "is", "that"}
+           "titled", "of", "for", "on", "in", "from", "pc", "computer", "is", "that"}
 _SKIP_PATH = re.compile(r"(?i)\\(?:appdata|\$recycle\.bin|windows|program files(?: \(x86\))?|"
                         r"programdata|node_modules|\.git|system volume information)\\")
 
@@ -967,7 +1009,8 @@ _SKIP_PATH = re.compile(r"(?i)\\(?:appdata|\$recycle\.bin|windows|program files(
 def _es_terms(query: str) -> list[str]:
     # A word never starts with "-": es.exe reads that as an option ("-export-txt FILE"
     # writes a file; hunt 2 2026-12-03). The word is still searched without it.
-    words = [w.lstrip("-") for w in re.findall(r"[\w'&+.-]+", query.lower())]
+    # "Asha's notes" is saved as "Asha notes" or "Ashas notes": both hold "asha".
+    words = [re.sub(r"'s$", "", w.lstrip("-")) for w in re.findall(r"[\w'&+.-]+", query.lower())]
     words = [w for w in words if w]
     exts = [_EXT_WORDS[w] for w in words if w in _EXT_WORDS]
     rest = [w for w in words if w not in _FILLER and w not in _EXT_WORDS]
@@ -975,10 +1018,29 @@ def _es_terms(query: str) -> list[str]:
         rest = [w for w in words if w in _EXT_WORDS and w not in ("pdf", "pdfs", "docx", "xlsx",
                                                                    "pptx", "csv", "txt", "mp3",
                                                                    "mp4", "mkv", "epub")][:1]
-    terms = list(dict.fromkeys(rest))
+    # "chapter two" is also "Chapter 2" ("|" is Everything's "or").
+    terms = list(dict.fromkeys(f"{w}|{NUMBERS[w]}" if w in NUMBERS else
+                               f"{w}|{NUMBER_WORD[w]}" if w in NUMBER_WORD else w for w in rest))
     if exts:
         terms.append("ext:" + ";".join(dict.fromkeys(";".join(exts).split(";"))))
     return terms
+
+
+def _near(query: str, terms: list[str]) -> list[str]:
+    """Files with at least half of the words in their name, from Jarvis's own index: one
+    word heard wrong or left out must not hide the file."""
+    from . import files
+    exts = {"." + e for t in terms if t.startswith("ext:") for e in t[4:].split(";")}
+    words = [t.split("|") for t in terms if not t.startswith("ext:")]
+    if files.SHARED is None or len(words) < 2:
+        return []
+    out = []
+    for h in files.SHARED.search(query, "file", limit=20):
+        name = Path(h.path).name.lower()
+        hits = sum(any(w in name for w in alts) for alts in words)
+        if hits * 2 >= len(words) and (not exts or Path(name).suffix in exts):
+            out.append(h.path)
+    return out
 
 
 def find_file(query: str) -> str:
@@ -990,7 +1052,9 @@ def find_file(query: str) -> str:
     if not [t for t in terms if not t.startswith("ext:")]:
         raise tools.ToolError("Which file? Say its name.")
     try:
-        code, out = _get("run")([es, "-n", "40", "-sort", "date-modified-descending", *terms])
+        # 1000, not 40 (2026-12-25): his newest 40 "report" files were nearly all app internals,
+        # skipped below, so his own weren't in the list. No slower (about 0.15 s).
+        code, out = _get("run")([es, "-n", "1000", "-sort", "date-modified-descending", *terms])
     except subprocess.TimeoutExpired:
         return "Everything didn't answer in time."
     except Exception as e:
@@ -1004,6 +1068,9 @@ def find_file(query: str) -> str:
         text = out.decode("mbcs", "replace")
     paths = [p.strip() for p in text.splitlines() if p.strip()]
     paths = [p for p in paths if not _SKIP_PATH.search(p + "\\")]
+    head = "Found:"
+    if not paths:
+        paths, head = _near(query, terms), "No file has all of those words. The closest:"
     n = int(_cfg.get("find_results", 5))
     paths = paths[:n]
     if not paths:
@@ -1012,7 +1079,7 @@ def find_file(query: str) -> str:
     _found.clear()
     _found.update(paths=paths, at=_get("clock")())
     lines = [f"{i}. {Path(p).name}  ({Path(p).parent})" for i, p in enumerate(paths, 1)]
-    return "Found:\n" + "\n".join(lines) + "\nSay \"open the first one\" to open one."
+    return head + "\n" + "\n".join(lines) + "\nSay \"open the first one\" to open one."
 
 
 def _recent_found() -> list[str]:
@@ -1025,6 +1092,8 @@ def _recent_found() -> list[str]:
 
 def _open_path_real(path: str):
     from .files import safe_to_open
+    if not os.path.exists(path):
+        return f"{Path(path).name} isn't there any more."
     if not safe_to_open(path):
         return "I only open folders, videos, music and documents."
     timing.effect()
@@ -1042,8 +1111,43 @@ def open_found(n: int):
     path = paths[n - 1]
     if Path(path).suffix and Path(path).suffix.lower() not in SAFE_EXT:
         return "I only open folders, videos, music and documents."
+    return _open(path)
+
+
+def _open(path: str) -> str:
     out = _get("open_path")(path)
     return out if out else f"Opened {Path(path).name}."
+
+
+def open_latest(kind: str = "") -> str:
+    """The newest file in his Downloads (of that kind: "pdf", "video"...)."""
+    from .files import SAFE_EXT
+    exts = {"." + e for e in _EXT_WORDS.get(kind, "").split(";") if e}
+    found = []
+    try:
+        with os.scandir(_get("downloads")()) as it:
+            for e in it:
+                ext = Path(e.name).suffix.lower()
+                if not e.is_file() or ext == ".tmp" or e.name.startswith("~$"):     # Office's lock file
+                    continue
+                # Of an unfinished one, the kind it will be ("ubuntu.iso.crdownload"), if it says.
+                kind_of = Path(e.name[:-len(ext)]).suffix.lower() if ext in _UNFINISHED else ext
+                if exts and kind_of not in exts and (kind_of or ext not in _UNFINISHED):
+                    continue
+                st = e.stat()
+                if st.st_file_attributes & 0x6 or (not st.st_size and ext not in _UNFINISHED):
+                    continue                          # hidden, a system file, or empty
+                found.append((max(st.st_mtime, st.st_ctime), e.path, ext))
+    except OSError:
+        return "I can't read your Downloads folder."
+    if not found:
+        return f"There's no {kind + ' ' if exts else ''}file in your Downloads folder."
+    _, path, ext = max(found)
+    if ext in _UNFINISHED:
+        return "Your newest download isn't finished yet."
+    if ext not in SAFE_EXT:
+        return f"Your newest download is {Path(path).name}. I only open folders, videos, music and documents."
+    return _open(path)
 
 
 # ---- the real exits ----------------------------------------------------------------------
@@ -1104,6 +1208,7 @@ _REAL = {
     "run": lambda: _run_real,
     "es_path": lambda: _es_path_real,
     "open_path": lambda: _open_path_real,
+    "downloads": lambda: lambda: Path.home() / "Downloads",
 }
 
 
@@ -1147,7 +1252,8 @@ _B_RULES = [
     # "all screens to 30%", "set the middle screen to 40 percent brightness"
     rf"(?:(?:set|put|change|make|turn|dim|brighten) )?(?:the )?(?P<scr>{_SCREEN}) {_TO} (?P<lvl>\d{{1,3}}) percent(?: {_BRIGHT})?",
     rf"(?:(?:set|put|change|make|turn) )?(?:the )?(?P<scr>{_SCREEN}) {_TO} (?P<lvl>\d{{1,3}})(?: percent)? {_BRIGHT}",
-    rf"(?:(?:set|put|turn) )?(?:the )?(?:{_BRIGHT} )?(?P<lvl>max|maximum|full|min|minimum|lowest|highest)(?: {_BRIGHT})?(?: (?:on|for) (?P<scr>{_SCREEN}))?",
+    # The word brightness must be there (2026-12-25: "Full." and "put full on the third monitor" set 100%).
+    rf"(?:(?:set|put|turn) )?(?:the )?(?=.*\b{_BRIGHT}\b)(?:{_BRIGHT} )?(?P<lvl>max|maximum|full|min|minimum|lowest|highest)(?: {_BRIGHT})?(?: (?:on|for) (?P<scr>{_SCREEN}))?",
 ]
 _B_STEP = [
     # "dim the middle screen", "make screen 2 darker", "brighter", "turn down the brightness"
@@ -1159,6 +1265,12 @@ _B_STEP = [
     rf"(?P<dir>increase|decrease|raise|lower|reduce|turn up|turn down) (?:the )?(?P<scr>{_SCREEN})(?:'s)? {_BRIGHT}",
     rf"(?:(?P<scr>{_SCREEN}) ki )?{_BRIGHT} (?P<dir>kam|badha|badhao|zyada|jyada|thodi kam|thoda kam|thodi zyada)(?: (?:karo|kar do|kardo|do|kar))?",
 ]
+# How much, anywhere in those (2026-12-25: "down by 20" went to Claude, which has no brightness
+# tool; "dim screen 2 a bit" went the full 30). Taken out first, the rest must fit _B_STEP.
+_B_NUM = rf"(\d{{1,3}}|{_WORDNUM})(?: percent)?"
+_B_AMOUNT = re.compile(rf" to {_B_NUM}(?= |$)| by {_B_NUM}(?= |$)|(?:(?<=brightness up)|(?<=brightness down)) {_B_NUM}$|"
+                       r" (\d{1,3}) percent(?= (?:brighter|darker|dimmer))|"
+                       r"(?:^| )(?:(a lot|much)|(a (?:little )?bit|a little|slightly))(?= |$)")
 _B_RX = [re.compile(rf"^(?:{p})$") for p in _B_RULES]
 _BS_RX = [re.compile(rf"^(?:{p})$") for p in _B_STEP]
 
@@ -1281,6 +1393,13 @@ _FIND_RX = [re.compile(rf"^(?:{p})$") for p in (
 )]
 _OPEN_RX = re.compile(r"^open (?:the )?(?P<n>first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th|"
                       r"top|number (?:one|two|three|four|five|1|2|3|4|5))(?: one| result| file| match)?$")
+_NEWEST = r"(?:last|latest|newest|most recent)"
+_KIND = r"(?P<kind>pdf|word|excel|powerpoint|ppt|csv|video|movie|song|mp3)"
+_LATEST_RX = [re.compile(rf"^(?:please )?open (?:up )?{p}$") for p in (
+    rf"(?:the |my )?{_NEWEST} (?:{_KIND} )?download(?:ed (?:file|document|thing|one|(?P<kind2>pdf|video|movie|song)))?",
+    rf"(?:the |my )?{_NEWEST} (?:file|document|thing|{_KIND}(?: file| document)?) (?:that )?(?:i|i've|i have) (?:just )?downloaded",
+    rf"(?:the (?:file|thing) |what )(?:that )?(?:i|i've|i have) just downloaded",
+)]
 _OPEN_N = {"first": 1, "1st": 1, "top": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3,
            "fourth": 4, "4th": 4, "fifth": 5, "5th": 5}
 
@@ -1341,15 +1460,27 @@ def _one(text: str):
             scr = g.get("scr")
             spec = _screen_spec(re.match(rf"^(?:{_SCREEN})$", scr)) if scr else "front"
             return "brightness", {"screen": spec, "level": lvl}
+    how = list(_B_AMOUNT.finditer(t))
+    how = how[0] if len(how) == 1 else None
+    bare = (t[:how.start()] + t[how.end():]).strip() if how else t
     for rx in _BS_RX:
-        m = rx.match(t)
+        m = rx.match(bare)
         if m:
             d = m.group("dir")
             down = bool(re.search(r"dim|dark|down|decrease|lower|reduce|kam", d))
             step = int(_cfg.get("dim_step" if d.startswith("dim") else "brightness_step", 15))
+            if how:
+                to, *by = (_level(x) if x else None for x in how.groups()[:4])
+                by = next((n for n in by if n), None)
+                step = by or int(_cfg.get("dim_step", 30) if how[5] else
+                                 _cfg.get("brightness_step", 15) if how[6] else step)
+                if not how[5] and not how[6] and by is None and to is None:
+                    return None                     # "by 300"
             g = m.groupdict()
             scr = g.get("scr")
             spec = _screen_spec(re.match(rf"^(?:{_SCREEN})$", scr)) if scr else "front"
+            if how and to is not None:
+                return "brightness", {"screen": spec, "level": to}      # "down to 40"
             return "brightness", {"screen": spec, "step": -step if down else step}
     for rx in _IN_RX:
         m = rx.match(t)
@@ -1394,6 +1525,11 @@ def _one(text: str):
         w = m.group("n").replace("number ", "")
         n = _OPEN_N.get(w) or _NUM.get(w) or 1
         return "find_file", {"open": n}
+    for rx in _LATEST_RX:
+        m = rx.match(t)
+        if m:
+            g = m.groupdict()
+            return "find_file", {"latest": True, "kind": g.get("kind") or g.get("kind2") or ""}
     for rx in _FIND_RX:
         m = rx.match(t)
         if m:
@@ -1419,12 +1555,12 @@ def match(text: str, alt: str | None = None):
     got = _one(text)
     if got is None:
         return None
-    if alt and alt.strip() and got[0] != "find_file":
+    if alt and alt.strip() and (got[0] != "find_file" or got[1].get("latest")):
         other = _one(alt)
         if got[0] == "primary_monitor":
             if other is not None and other != got:      # another screen or another action
                 return None
-        elif other is None or other[0] != got[0]:
+        elif other is None or other[0] != got[0] or got[1].get("latest") and other != got:
             return None
     return got
 
@@ -1492,6 +1628,9 @@ def plan(name: str, args: dict | None = None):
         target = str(a.get("target") or "front")
         return tools.Plan("📸  Screenshot", guarded(lambda: screenshot(target)))
     if name == "find_file":
+        if a.get("latest"):
+            kind = str(a.get("kind") or "")
+            return tools.Plan("📂  Open the newest download", guarded(lambda: open_latest(kind)))
         if a.get("open"):
             n = int(a["open"])
             return tools.Plan(f"📂  Open result {n}", guarded(lambda: open_found(n)))
@@ -1545,7 +1684,7 @@ COMMANDS = [
      "notes": ["Jarvis's own box is never in it"]},
     {"bucket": "pc", "action": "find_file",
      "say": ["find the file called budget", "where is my resume pdf", "find my tax pdf",
-             "open the first one"],
+             "open the first one", "open the last download"],
      "does": "Finds files by name with Everything and lists the top 5; opens one you pick.",
      "notes": ["needs Everything (voidtools)", "opens only videos, music, documents and folders"]},
 ]

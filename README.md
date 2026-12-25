@@ -1,6 +1,6 @@
 # Jarvis
 
-Version 0.1.7 (see `CHANGELOG.md`). **Windows 11 only**: it does not run on macOS or Linux.
+Version 0.1.8 (see `CHANGELOG.md`). **Windows 11 only**: it does not run on macOS or Linux.
 
 Jarvis is a voice assistant for a Windows 11 PC. You say "Hey Jarvis", a small box at the
 bottom of the screen shows what it heard, and then it does the job: play a song, open a

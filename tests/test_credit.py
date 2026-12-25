@@ -1,5 +1,6 @@
 """The Claude credit count and its low-credit note (design note: "give me a text
 warning when only $2 or $3 remains in my Claude API"). Never the owner's real file."""
+import datetime
 import tempfile
 import unittest
 from pathlib import Path
@@ -31,6 +32,29 @@ class CreditTest(unittest.TestCase):
         self.assertIsNone(credit.remaining())
         self.assertIsNone(credit.warning())
         self.assertFalse(credit.FILE.exists())
+
+    def test_the_last_day_of_the_credit(self):
+        def says(y, m, d, h=10):
+            return credit.warning(now=datetime.datetime(y, m, d, h).timestamp())
+        self.assertIsNone(says(2027, 1, 1))                       # no date set: nothing
+        self.addCleanup(setattr, credit.spend, "credit_ends", credit.spend.credit_ends)
+        credit.spend.credit_ends = "2027-01-02"
+        self.assertIsNone(says(2026, 12, 26))                     # 7 days left: not yet
+        self.assertIn("in 6 days, on 2 January", says(2026, 12, 27))
+        self.assertIsNone(says(2026, 12, 27, 20))                 # once a day
+        self.assertIn("tomorrow", says(2027, 1, 1))
+        self.assertIn("today", says(2027, 1, 2))
+        self.assertIsNone(says(2027, 1, 3))
+        credit.spend.credit_ends = "2 Jan"
+        self.assertIsNone(says(2027, 1, 2, 12))                   # not a date: nothing
+
+    def test_the_last_day_comes_from_the_settings(self):
+        self.addCleanup(setattr, credit.spend, "credit_ends", credit.spend.credit_ends)
+        self.addCleanup(credit.spend.disable)
+        d = Path(credit.FILE).parent
+        for cfg, end in (({"credit_ends": "2027-01-02"}, "2027-01-02"), ({}, ""), (None, "")):
+            credit.spend.enable(cfg, ledger=d / "l", state=d / "s", command_log=d / "c")
+            self.assertEqual(credit.spend.credit_ends, end)
 
     def test_count_down_and_warn_once_per_dollar_or_3_hours(self):
         credit.set_balance(3.2)

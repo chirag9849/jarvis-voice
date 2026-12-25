@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from jarvis import browser, eyes, memory, netflix_flow as nf, tools
+from jarvis import answers, browser, eyes, memory, netflix_flow as nf, tools
 from jarvis.media import Session
 
 ON = Session("Brave", "Playing", "Netflix")
@@ -1049,11 +1049,105 @@ class LearnTitleTest(unittest.TestCase):
         self.assertEqual(nf.learn(m, "Dark", self.notes("Netflix")), "70281312")
 
 
+def ocr_line(text, x, y, h=30):
+    out, words = x, []
+    for w in text.split():
+        words.append([w, out, y, 15 * len(w), h])
+        out += 15 * len(w) + 10
+    return {"t": text, "w": words}
+
+
+class SearchDesk(FakeDesk):
+    """Netflix's search page: `looks` = what each OCR look reads (the last one stays)."""
+
+    def __init__(self, looks, opens="netflix.com/search?q=x&jbv=70281312", after=0.4):
+        super().__init__(url="netflix.com/search?q=x")
+        self.looks, self.opens, self.after, self.at_points = list(looks), opens, after, []
+
+    def page_area(self, win):
+        return (0, 100, 1900, 1000)
+
+    def ocr(self, region):
+        self.t += 0.2                                          # what a real look takes
+        return self.looks.pop(0) if len(self.looks) > 1 else self.looks[0]
+
+    def click_result(self, hwnd, point, what):
+        self.at_points.append(point)
+        self.at(self.after, url=self.opens)
+        return True
+
+
+class OpenResultTest(unittest.TestCase):
+    """25 Dec 2026: 17 s median to find a title, all of it paid eyes; now OCR looks first."""
+
+    HEAD = ocr_line("Brooklyn Nine-Nine", 900, 20)                 # his words in the search box
+    ART = ocr_line("BROOKLYN NINE-NINE", 200, 400)
+
+    def go(self, d, title="Brooklyn Nine-Nine", cancel=None):
+        notes = nf.IdNotes(lambda h: True, read=lambda h: d.url(None))
+        return nf.open_result(77, title, notes, d=d, cancel=cancel), notes
+
+    def test_the_title_read_twice_is_clicked_and_its_details_noted(self):
+        d = SearchDesk([[], [self.HEAD, self.ART]])
+        got, notes = self.go(d)
+        self.assertEqual((got, notes.found), ("opened", "70281312"))
+        self.assertEqual(len(d.at_points), 1)
+        self.assertGreater(d.at_points[0][1], 480)             # the picture, not the box
+        self.assertLess(d.elapsed(), 2.0)
+
+    def test_an_episode_asked_looks_for_the_show(self):
+        got, _ = self.go(SearchDesk([[self.ART]]), "Brooklyn Nine-Nine Season 6 Episode 5")
+        self.assertEqual(got, "opened")
+
+    def test_a_near_match_alone_is_never_clicked(self):
+        for asked, seen in (("Squid Game", "SQUID GAME: THE CHALLENGE"),
+                            ("Money Heist", "Money Heist: Korea"),
+                            ("Kung Fu Panda 4", "KUNG FU PANDA 2"),
+                            ("Extraction 2", "EXTRACTION"), ("Monster", "MONSTERS")):
+            d = SearchDesk([[ocr_line(seen, 200, 400)]])
+            got, notes = self.go(d, asked)
+            self.assertEqual((got, d.at_points, notes.found), ("", [], None), asked)
+        d = SearchDesk([[ocr_line("SQUID GAME: THE CHALLENGE", 200, 400),
+                         ocr_line("SQUID GAME", 900, 600)]])
+        self.assertEqual(self.go(d, "Squid Game")[0], "opened")
+        self.assertGreater(d.at_points[0][1], 680)             # the show itself
+
+    def test_only_in_the_search_box_is_not_a_result(self):
+        d = SearchDesk([[self.HEAD]])
+        self.assertEqual(self.go(d)[0], "")
+        self.assertEqual(d.at_points, [])
+        self.assertLessEqual(d.elapsed(), nf.RESULTS_S + 0.5)
+
+    def test_a_loaded_page_without_the_title_ends_the_look_at_once(self):
+        d = SearchDesk([[ocr_line(f"Other show {i}", 100, 300 + 60 * i) for i in range(9)]])
+        self.assertEqual(self.go(d)[0], "")
+        self.assertLess(d.elapsed(), 0.7)
+
+    def test_a_page_still_moving_is_not_clicked(self):
+        d = SearchDesk([[ocr_line("BROOKLYN NINE-NINE", 200, 300 + 90 * i)] for i in range(6)] + [[]])
+        self.assertEqual(self.go(d)[0], "")
+        self.assertEqual(d.at_points, [])
+
+    def test_whos_watching_and_a_stop_never_click(self):
+        d = SearchDesk([[ocr_line("Who's watching?", 700, 300), self.ART]])
+        self.assertEqual(self.go(d)[0], "gate")
+        stop = mock.Mock()
+        stop.is_set.return_value = True
+        d2 = SearchDesk([[self.ART]])
+        self.assertEqual(self.go(d2, cancel=stop)[0], "")
+        self.assertEqual(d.at_points + d2.at_points, [])
+
+    def test_a_click_that_opens_nothing_leaves_it_to_the_eyes(self):
+        d = SearchDesk([[self.ART]], opens="netflix.com/search?q=x")
+        self.assertEqual(self.go(d)[0], "")
+        self.assertLess(d.elapsed(), 3.0)
+
+
 class FindAndPlayTest(unittest.TestCase):
     """tools._netflix_find_and_play: the eyes open the title, Jarvis plays /watch/<id>."""
 
     def run_find(self, res_for, urls, title="Brooklyn Nine-Nine",
-                 shown="Brooklyn Nine-Nine - Netflix - Brave", stop=False):
+                 shown="Brooklyn Nine-Nine - Netflix - Brave", stop=False, look=None):
         import threading
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -1083,6 +1177,7 @@ class FindAndPlayTest(unittest.TestCase):
                 mock.patch.object(browser, "netflix_page_ok", return_value=True), \
                 mock.patch.object(browser, "netflix_playing", return_value=False), \
                 mock.patch.object(nf, "showing_search", return_value=False), \
+                mock.patch.object(nf, "open_result", side_effect=look or (lambda *a, **k: "")), \
                 mock.patch.object(nf, "_read_url", side_effect=lambda h: next(it)), \
                 mock.patch.object(nf, "_read_title", return_value=shown), \
                 mock.patch.object(nf, "play_id", return_value=None) as play:
@@ -1107,10 +1202,21 @@ class FindAndPlayTest(unittest.TestCase):
         out, play, m, _, _ = self.run_find(
             lambda n: eyes.Result(ok=False, stopped="took too long"),
             ["netflix.com/search?q=Brooklyn"] * 3)
-        self.assertIn("took too long", out)
-        self.assertIn("search is open", out)
+        # 25 Dec 2026: no more searching in silence, he is asked over the open results.
+        self.assertIsInstance(out, tools.Question)
+        self.assertIn("results are open", out.text)
+        self.assertEqual(answers.slot_for(out.text, "play Brooklyn Nine-Nine")["site"], "netflix")
         play.assert_not_called()
         self.assertEqual(m.data["shows"], {})
+
+    def test_details_that_open_after_the_last_look_still_play(self):
+        search = "netflix.com/search?q=Brooklyn"
+        out, play, m, *_ = self.run_find(
+            lambda n: eyes.Result(ok=False, stopped="took too long"),
+            [search, search, search + "&jbv=70281312"])
+        self.assertIsNone(out)
+        self.assertEqual(play.call_args.args[0], "70281312")
+        self.assertIn("Brooklyn Nine-Nine", m.data["shows"])
 
     def test_too_long_after_opening_it_still_plays_it(self):
         def res(n):
@@ -1128,6 +1234,30 @@ class FindAndPlayTest(unittest.TestCase):
         out, play, *_ = self.run_find(res, ["netflix.com/search?q=Brooklyn"] * 3)
         play.assert_not_called()
         self.assertIn("stopped", out)
+
+        self.assertIn("Brooklyn Nine-Nine", self.stopped_after("Brooklyn Nine-Nine - Netflix"))
+        self.assertEqual(self.stopped_after("The Good Place - Netflix"), {})
+
+    def stopped_after(self, shown):
+        """He stopped it with the details open: what is remembered for the next time."""
+        def res(n):
+            n.details.append("70281312")
+            n.titles["70281312"] = shown
+            return eyes.Result(ok=False, stopped="stopped by the stop word")
+        _, play, m, *_ = self.run_find(res, ["netflix.com/search?q=Brooklyn"] * 3)
+        play.assert_not_called()
+        return m.data["shows"]
+
+    def test_found_by_the_free_look_no_eyes_and_learned(self):
+        def look(hwnd, title, notes, **k):
+            notes.details.append("70281312")
+            notes.titles["70281312"] = "Brooklyn Nine-Nine - Netflix"
+            return "opened"
+        out, play, m, seen, _ = self.run_find(None, [], look=look)
+        self.assertIsNone(out)
+        self.assertEqual(seen, {})                             # the eyes never ran
+        self.assertEqual(play.call_args.args[0], "70281312")
+        self.assertIn("Brooklyn Nine-Nine", m.data["shows"])
 
     def test_another_shows_details_play_but_arent_learned(self):
         out, play, m, *_ = self.run_find(

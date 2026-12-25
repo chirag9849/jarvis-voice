@@ -393,6 +393,17 @@ class Failures(Base):
             self.make_scribe(always).transcribe(tone())
         self.assertEqual(len(always.posts), 2)
 
+    def test_a_refused_request_keeps_the_windows_code_and_host(self):
+        def refuse(n):
+            try:
+                raise OSError(13, "forbidden", None, 10013)
+            except OSError as e:
+                raise requests.ConnectionError(f"refused {KEY}") from e
+        with self.assertRaises(scribe.ScribeError) as cm:
+            self.make_scribe(FakeSession(refuse)).transcribe(tone())
+        self.assertEqual(str(cm.exception),
+                         "network error (ConnectionError), WinError 10013, api.elevenlabs.io")
+
     def test_warm_up_sends_no_key_and_no_audio(self):
         session = FakeSession()
         sc = self.make_scribe(session)

@@ -8,7 +8,7 @@ from unittest import mock
 
 from tests.test_control_hands import E, OTHER, PAGE, Ctl, FakeDesk, FakeSee
 
-from jarvis import agent, control_chat as cc, control_hands as ch, control_see, control_talk as ct, eyes, tools
+from jarvis import agent, control_chat as cc, control_hands as ch, control_see, control_talk as ct, control_tier, eyes, tools
 from jarvis.control_parts import Own, Said
 
 ROW, CELL, TEXT = "ListItemControl", "DataItemControl", "TextControl"
@@ -225,6 +225,19 @@ class Chat(unittest.TestCase):
         self.go("Rohan")
         self.opened("Rohan Sharma")
 
+    def test_a_surname_with_one_chat_and_with_two(self):
+        for said in ("Sharma", "Sharma ji"):
+            self.d = WhatsApp()
+            self.go(said)
+            self.opened("Rohan Sharma")
+            self.assertNotIn("ji", " ".join(self.typed()).lower().split())       # WhatsApp's search finds nothing with it
+        for said in ("Sharma", "Sharma ji", "Sharma sir"):
+            self.d = WhatsApp([*CHATS, ("Neha Sharma", "Monday", "ok")])
+            got = self.go(said)
+            self.assertIsInstance(got, tools.Question, said)
+            self.assertIn("Which one", got.text)
+            self.assertEqual(self.d.open, "")
+
     def test_a_name_that_only_sounds_like_it_is_asked_about(self):
         got = self.go("Priya")
         self.assertIsInstance(got, tools.Question)
@@ -350,6 +363,135 @@ class Chat(unittest.TestCase):
         self.assertEqual(self.d.search.facts["value"], "")
 
 
+class PressTheRow(unittest.TestCase):
+    """The row of a chat, pressed by its id (25 Dec 2026): one that fits opens without a question, also by its surname; two that
+    fit are asked about, which the time in the row had hidden."""
+    TWO = [*CHATS, ("Neha Sharma", "Monday", "ok")]
+
+    def press(self, said, title, chats=CHATS, bare=False, few=True, timed=True):
+        self.d = d = WhatsApp(chats, shown=9)
+        for c in d.rows_now:
+            if bare and c.role != TEXT:
+                c.name = next(x[0] for x in chats if c.name.startswith(x[0]))
+        if not timed:
+            d.rows_now = [c for c in d.rows_now if c.role != TEXT]
+        row = next(c for c in d.rows_now if c.role == ROW and c.name.startswith(title))
+        control_tier.set_from({"asks": "few" if few else "careful"})
+        self.addCleanup(control_tier.set_from, {})
+        h = ch.Hands(None, None, FakeSee(d, e1=row), desk=d, known=lambda: [])
+        return h.run("click", {"id": "e1"}, said if isinstance(said, Said) else Said(said), None)
+
+    def test_the_only_one_that_fits_opens(self):
+        for few in (True, False):
+            for said in ("open Sharma", "Sharma ji ka chat kholo", "message Sharma that I am late", "open Rohan", "tell Rohan I am late"):
+                for bare in (True, False):
+                    r = self.press(said, "Rohan Sharma", bare=bare, few=few)
+                    self.assertEqual((r.ok, self.d.open), (True, "Rohan Sharma"), (said, bare, few, r.ask or r.text))
+
+    def test_two_that_fit_are_asked_about(self):
+        for said in ("open Sharma", "Sharma ji ka chat kholo", "message Sharma that I am late", "ask Sharma if he is coming"):
+            for bare in (True, False):
+                r = self.press(said, "Rohan Sharma", self.TWO, bare)
+                self.assertEqual((r.need, r.ask, self.d.open), ("choice", 'Which one: "Rohan Sharma" or "Neha Sharma"?', ""), (said, bare))
+        for said in ("open Rohan Sharma", "message Rohan Sharma hi", Said("the first", asked='Which one: "Rohan Sharma" or "Neha Sharma"?', request="open Sharma")):
+            self.assertTrue(self.press(said, "Rohan Sharma", self.TWO).ok, said)
+        self.assertTrue(self.press("open Mom", "Mom", [*CHATS, ("Mom office", "18:10", "x")]).ok)       # the whole name
+
+    def test_a_title_or_another_name_is_not_this_one(self):
+        some = [("Karan Singh", "18:02", "ok"), ("Dr Mehta", "17:00", "ok")]
+        for said, title in (("open Sahib Singh", "Karan Singh"), ("message Dr Rao I am late", "Dr Mehta"), ("open doctor saab", "Dr Mehta")):
+            r = self.press(said, title, some, bare=True, few=False)
+            self.assertEqual((r.ok, self.d.open), (False, ""), said)
+
+    def test_what_he_did_not_name_and_what_may_be_no_chat(self):
+        self.assertEqual(self.press("open Neha", "Rohan Sharma", bare=True, few=False).step.kind, "B")
+        self.assertEqual(self.press("open Sharma", "Rohan Sharma", bare=True, timed=False, few=False).step.kind, "B")   # no time beside it: it may be a command
+        self.assertEqual(self.d.open, "")
+
+
+class SendToWhom(unittest.TestCase):
+    """Before a message goes out: is the open chat the one of the person he named (25 Dec 2026)? "Tell Priya I'm late" went to Karan."""
+
+    def send(self, said, open_="Karan Mehta", text="I'm late", few=True, named=True, header=True, press=False):
+        control_tier.set_from({"asks": "few" if few else "careful"})
+        self.addCleanup(control_tier.set_from, {})
+        self.d = d = WhatsApp([("Karan Mehta", "18:02", "hi"), ("Priya", "17:00", "yo"), ("Mummy", "16:00", "ok")])
+        d.open, d.named, d.header = open_, named, header
+        d.right()
+        self.h = ch.Hands(None, None, FakeSee(d, e5=d.box), desk=d, known=lambda: [])
+        said = said if isinstance(said, Said) else Said(said)
+        if not press:
+            return self.h.run("type_text", {"id": "e5", "text": text, "enter": True}, said, None)
+        self.h.run("type_text", {"id": "e5", "text": text}, said, None)
+        return self.h.run("press_keys", {"keys": "enter"}, said, None)
+
+    def entered(self):
+        return [x for x in self.d.log if x == ("key", "enter")]
+
+    def test_another_person_is_asked_about_first(self):
+        for said in ("tell Priya I'm late", "go to the whatsapp tab and tell Priya I'm late", "Priya ko bolo I'm late", "message mom I'm late",
+                     "send a message to Priya that I'm late", "open Priya's chat and write I'm late", "tell priya i'm late",
+                     "Text Priya, I'm late.", "send this to Priya", "Send Priya I'm late", "open Priya and write I'm late", "tell Rohan Mehta I'm late"):
+            for press in (False, True):
+                r = self.send(said, press=press)
+                self.assertFalse(r.ok, (said, press))
+                self.assertIn("This is Karan Mehta's chat", r.ask, said)
+                self.assertFalse(control_tier.passes(r.step), said)
+                self.assertEqual(self.entered(), [], said)
+        self.assertTrue(r.go() is not None and self.entered())              # his yes sends it, once
+
+    def test_no_name_to_be_read_is_asked_about_too(self):
+        r = self.send("tell Priya I'm late", named=False)
+        self.assertIn("This is Karan Mehta's chat", r.ask)                  # the name stands over the chat
+        # Nowhere to be read: only where sending is asked about anyway, or a page that never says it would always ask.
+        r = self.send("tell Priya I'm late", named=False, header=False, few=False)
+        self.assertIn("I can't read whose chat this is", r.ask)
+        self.assertEqual(self.entered(), [])
+
+    def test_no_needless_question(self):
+        for said, open_ in (("tell Karan I'm late", "Karan Mehta"), ("tell Mehta ji I'm late", "Karan Mehta"), ("tell Karen I'm late", "Karan Mehta"),
+                            ("tell Kan Mehta I'm late", "Karan Mehta"), ("Send I'm late to Karan on WhatsApp.", "Karan Mehta"), ("send it to myself", "Karan Mehta"),
+                            ("wahi message dobara bhej de", "Karan Mehta"), ("aur message mein likho I'm late", "Karan Mehta"), ("seed packets wale ko bolna I'm late", "Karan Mehta"),
+                            ("stop count wali chat mein likho I'm late", "Karan Mehta"),
+                            ("mummy ko bolo I'm late", "Mummy"), ("tell mom I'm late", "Mummy"), ("message my brother I'm late", "Karan Mehta"),
+                            ("type I'm late and send", "Karan Mehta"), ("tell him I'm late", "Karan Mehta"), ("tell this one I'm late", "Karan Mehta"),
+                            ("send I'm late", "Karan Mehta"), ("tell Priya and Karan I'm late", "Karan Mehta"), ("press enter", "Karan Mehta"),
+                            (Said("tell Karin I'm late", alt="tell Karan I'm late"), "Karan Mehta"), (Said("the first one", request="tell Karan I'm late"), "Karan Mehta")):
+            r = self.send(said, open_)
+            self.assertEqual(r.ask, "", said)
+            self.assertTrue(self.entered(), said)
+        r = self.send("type I am going to Goa and send", text="I am going to Goa")
+        self.assertEqual(r.ask, "")
+
+    def test_a_name_that_only_sounds_like_it(self):
+        rows = ("Priyal 18:02 Priya is here", "Priya 17:00 yo", "Karan Mehta Yesterday thanks")
+        for said, whose, asks in (("tell Priya hi", "Priyal", True), ("tell Priyal hi", "Priyal", False), ("tell Priya Shah hi", "Priya Sharma", True),
+                                  ("tell Amit Kumar hi", "Amit Kapoor", True), ("tell Rohan Verma hi", "Rohan Varma", False), ("tell Ada Mehta hi", "Asha Mehta", False),
+                                  ("tell Karen hi", "Karan", False), ("tell Riya Office hi", "Riya", True), ("tell Priya hi", "Priya Sharma", False)):
+            self.assertEqual(bool(cc.not_theirs(said, "hi", [whose], rows)), asks, (said, whose))
+        self.assertEqual(cc.not_theirs("tell Priya hi", "hi", ["Priyal"], rows[:1]), "")
+
+    def test_words_that_are_no_name(self):
+        rows = ("Karan Mehta 18:02 thanks", "Priya 17:00 good morning")
+        for said, text in (("message thanks", "thanks"), ("text good morning", "Good morning!"), ("ask can we meet", "Can we meet?"), ("message daalo ki late hoon", "Late hoon"),
+                           ("tell my landlord I will pay", "I will pay."), ("tell Karan Happy birthday", "Happy birthday!"), ("tell Karan Yes I will come", "Yes, I will come.")):
+            self.assertEqual(cc.not_theirs(said, text, ["Karan Mehta"], rows), "", said)
+        self.assertEqual(cc.not_theirs("tell priya hi", "hi", ["Karan Mehta"], rows), "priya")
+
+    def test_a_site_is_nobody(self):
+        for t in ("Instagram \u2022 Messages", "Inbox \u2022 Chats", "(2) Messaging", "LinkedIn", "Google Messages for web", "Facebook"):
+            self.assertTrue(ch._NO_CHAT.fullmatch(t), t)
+        for t in ("Priya", "Priya (DM)", "Home Group Mumbai", "@Priya"):
+            self.assertFalse(ch._NO_CHAT.fullmatch(t), t)
+
+    def test_the_question_that_was_there_stays(self):
+        for said in ("tell Karan I'm late", "type I'm late and send"):
+            self.assertIn("Send \"I'm late\" to Karan Mehta", self.send(said, few=False).ask)
+        r = self.send(Said("tell Priya I'm late", allowed=True), few=False)
+        self.assertIn("This is Karan Mehta's chat", r.ask)
+        self.assertFalse(r.step.targets)                                    # no "allowed" in the order counts for it
+
+
 class Names(unittest.TestCase):
     def test_how_well_a_name_fits(self):
         for said, title, least, most in (
@@ -362,6 +504,27 @@ class Names(unittest.TestCase):
             with self.subTest(f"{said} / {title}"):
                 n, _ = cc.rank(said, title)
                 self.assertTrue(least <= n <= most, n)
+
+    def test_a_surname_as_he_says_it_to_him(self):
+        """25 Dec 2026: "Sharma ji" found no chat, though one Sharma was there."""
+        all_ = ("Rohan Sharma", "Dr. Meera Pillai", "Kabir Mehta", "Asha")
+        for said, title in (("Sharma", "Rohan Sharma"), ("Sharma ji", "Rohan Sharma"), ("sharma ji ka chat", "Rohan Sharma"), ("Doctor Pillai", "Dr. Meera Pillai"),
+                            ("Asha ji", "Asha")):
+            n, _, fit = cc.best(cc._called(said), all_)
+            self.assertEqual((n >= cc.PART, fit), (True, [title]), said)
+        for said, title in (("Mehta sir", "Kabir Mehta"), ("Mr Mehta", "Kabir Mehta"), ("Pillai ma'am", "Dr. Meera Pillai")):
+            self.assertEqual(cc.best(cc._called(said), all_), (cc.WEAK, False, [title]), said)       # it may be somebody else: he is asked
+        two = ("Rohan Sharma", "Neha Sharma")
+        for said in ("Sharma", "Sharma ji", "Mr Sharma"):
+            self.assertEqual(sorted(cc.best(said, two)[2]), sorted(two), said)                        # two fit: which one
+        self.assertEqual(cc.best("Sharma ji", (*two, "Sharma ji"))[2], ["Sharma ji"])
+        for said, title in (("Sahib Singh", "Karan Singh"), ("Doctor saab", "Dr Mehta"), ("saab", "Dr Mehta"), ("Dr Rao", "Dr Mehta")):
+            self.assertEqual(cc.best(cc._called(said), [title])[0], 0, said)         # somebody else, or nobody in particular
+        self.assertEqual(cc.best("Doctor", ["Dr Mehta"])[0], cc.WEAK)
+        self.assertEqual(cc.best("Sahib Singh", ("Karan Singh", "Sahib Singh"))[2], ["Sahib Singh"])
+        self.assertEqual([cc._no_ji(x) for x in ("Sahib Singh", "Sharma ji", "ji")], ["Sahib Singh", "Sharma", "ji"])
+        for said in ("Verma ji", "ji", "sir", "Sharma uncle", "Rohan bhai"):
+            self.assertEqual(cc.best(said, two)[0], 0, said)
 
     def test_the_title_of_a_row(self):
         for name, texts, title in (

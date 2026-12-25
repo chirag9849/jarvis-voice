@@ -26,12 +26,15 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, field
+import unicodedata
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
+
+from . import wintext
 
 # The wave's colours, from the owner's picture.
 VIOLET = np.array((124, 92, 246), np.float32)
@@ -42,7 +45,7 @@ RED = np.array((236, 64, 64), np.float32)          # restricted (design note): r
 WAVE = [VIOLET, PINK, ICE, VIOLET]
 FROST = np.array((246, 246, 250), np.float32)      # the frost over the backdrop
 PLAIN = np.array((232, 232, 238), np.float32)      # body colour when nothing is behind
-DARK_TEXT = ((24, 24, 32, 255), (78, 78, 92, 235), (82, 56, 170, 255))
+DARK_TEXT = ((24, 24, 32, 255), (58, 58, 72, 255), (76, 29, 149, 255))
 LIGHT_TEXT = ((250, 250, 253, 255), (222, 222, 232, 225), (236, 226, 255, 255))
 FONTS = Path("C:/Windows/Fonts")
 
@@ -120,6 +123,54 @@ def use_open_fonts() -> bool:
 def _wlen(f, text: str) -> float:
     """Width of one word in a font (cached: wrapping long text tries many widths)."""
     return f.getlength(text)
+
+
+@lru_cache(maxsize=20000)
+def _tlen(f, text: str) -> float:
+    """The same for text that may need other fonts (Hindi, symbols; see _draw_line)."""
+    return _wlen(f, text) if text.isascii() else _runs_width(text, f)
+
+
+def _draw_line(d, xy: tuple, text: str, f, fill) -> None:
+    """One line, each part in a font that has its letters (2026-12-25: Hindi words came out
+    as empty boxes in the ordinary box; the written answers had this already)."""
+    if isinstance(f, wintext.Font):               # a part already split off (_wrap_runs)
+        f.draw(d, xy, text, fill)
+        return
+    if text.isascii():
+        d.text(xy, text, font=f, fill=fill)
+        return
+    x, base = xy[0], xy[1] + f.getmetrics()[0]        # one baseline for every font
+    for t, g in _runs(text, f):
+        if isinstance(g, wintext.Font):
+            g.draw(d, (x, base - g.getmetrics()[0]), t, fill)
+        else:
+            d.text((x, base), t, font=g, fill=fill, anchor="ls")
+        x += g.getlength(t)
+
+
+def _symbol_lead(line: str) -> bool:
+    """Does an action line start with a sign (▶ ♫) for the symbol font? Not a letter of
+    another script; an emoji only when it stands alone and that font has it."""
+    if "\u2000" < line[:1] < "\u2c00":
+        return line[1:2] != "\ufe0f"
+    return bool(line) and _plain_sign(_PARTS.match(line).group())
+
+
+def _plain_sign(part: str) -> bool:
+    """A lone emoji the symbol font has (\U0001f4f8 \U0001f4c2 \U0001f50a): drawn solid by it, as before."""
+    if len(part) != 1 or part < "\U0001f000":
+        return False
+    f = _named_font("seguisym.ttf", 16)
+    return f is not None and _has(f, part)
+
+
+def _not_before_mark(piece: str, n: int) -> int:
+    """A break inside a long word goes before a letter, not between it and its vowel sign."""
+    m = n
+    while m > 1 and unicodedata.category(piece[m])[0] == "M":
+        m -= 1
+    return m
 
 
 @dataclass
@@ -265,7 +316,7 @@ class Island:
         self.max_h = max(self.h0 * 2, round(0.9 * screen_h)) if screen_h else 10**6
         self.orb = round(18 * s)
         self.right_extra = 0
-        self.vpad = round(16 * s)
+        self.vpad = round(24 * s)
         self.f_status, self.f_text, self.f_action = self._fonts(1.0)
         if self.theme == "sui":
             self.h0 = round(46 * s)
@@ -280,10 +331,10 @@ class Island:
         """(status, text, action) fonts, all scaled by k (1.0 = the normal size)."""
         s = self.s * k
         if self.theme == "sui":
-            return (mono_font(round(9.5 * s)), font(round(15 * s), "light"),
-                    mono_font(round(10.5 * s)))
-        return (font(round(10.5 * s), "semibold"), font(round(14.5 * s), "semibold"),
-                font(round(12 * s), "regular"))
+            return (mono_font(round(12 * s)), font(round(16 * s), "regular"),
+                    mono_font(round(13 * s)))
+        return (font(round(12 * s), "semibold"), font(round(16 * s), "semibold"),
+                font(round(13 * s), "regular"))
 
     # ---- layout --------------------------------------------------------------------
 
@@ -294,7 +345,7 @@ class Island:
         sp = _wlen(f, " ")
         lines, cur, cur_w = [], "", 0.0
         for w in text.split():
-            ww = _wlen(f, w)
+            ww = _tlen(f, w)
             if not cur:
                 cur, cur_w = w, ww
             elif cur_w + sp + ww <= width:         # word widths summed: much faster than
@@ -305,29 +356,32 @@ class Island:
             while cur_w > width and len(cur) > 1:
                 # the longest prefix that fits: guess from the average letter, then adjust
                 n = min(len(cur) - 1, max(1, int(width / (cur_w / len(cur)))))
-                while n > 1 and f.getlength(cur[:n]) > width:
+                while n > 1 and _tlen(f, cur[:n]) > width:
                     n -= 1
-                while n < len(cur) - 1 and f.getlength(cur[:n + 1]) <= width:
+                while n < len(cur) - 1 and _tlen(f, cur[:n + 1]) <= width:
                     n += 1
+                n = _not_before_mark(cur, n)
                 lines.append(cur[:n])
                 cur = cur[n:]
-                cur_w = f.getlength(cur)
+                cur_w = _tlen(f, cur)
         if cur:
             lines.append(cur)
         return lines or [""]
 
     def _wrap_text(self, text: str, f, width: int, full: bool) -> list[str]:
-        if full:                                  # its own line breaks kept (spend answer)
+        if full or "\n" in text:                  # its own line breaks kept (every message
+            # since 2026-12-25: only the spend answer did, others ran into one line)
             return [x for para in text.split("\n") for x in self._wrap(para, f, width)]
         return self._wrap(text, f, width)
 
-    def _fit(self, text: str, action: str, status: str, full: bool, k: float):
+    def _fit(self, text: str, action: str, status: str, full: bool, k: float,
+             even: bool = True):
         """Width first, then height. Returns (w, lines, alines, fonts, left, right)."""
         s = self.s
         fs, ft, fa = self._fonts(k)
-        left = round(13 * s) + self.orb + round(10 * s)
-        right = round(18 * s) + self.right_extra
-        target = max(self.MAX_LINES, len(text.split("\n")) if full else 0)
+        left = round(16 * s) + self.orb + round(10 * s)
+        right = round(16 * s) + self.right_extra
+        target = max(self.MAX_LINES, len(text.split("\n")))
 
         def wrapped(w: int):
             avail = w - left - right
@@ -349,9 +403,16 @@ class Island:
             else:                                 # the widest, and taller
                 w = self.wide_w
         lines, alines = wrapped(w)
-        status_w = fs.getlength(status) if status else 0
-        text_w = max([ft.getlength(x) for x in lines] + [0])
-        act_w = max([fa.getlength(x) for x in alines] + [0])
+        if even and 1 < len(lines) <= self.MAX_LINES:     # the same lines about equally
+            lo, hi, rows = w // 2, w, (len(lines), len(alines))     # long: no lone last word
+            while hi - lo > 4:
+                mid = (lo + hi) // 2
+                fits = tuple(map(len, wrapped(mid))) == rows
+                lo, hi = (lo, mid) if fits else (mid, hi)
+            lines, alines = wrapped(hi)
+        status_w = _tlen(fs, status) if status else 0
+        text_w = max([_tlen(ft, x) for x in lines] + [0])
+        act_w = max([_tlen(fa, x) for x in alines] + [0])
         w = int(min(w, max(self.min_w, left + max(text_w, act_w, status_w) + right)))
         return w, lines, alines, (fs, ft, fa), left
 
@@ -361,17 +422,21 @@ class Island:
         pages (Layout.pages > 1, the caller picks `page` over time)."""
         if st.mode == "answer":                   # control mode's written answers
             return self.answer_layout(st, page)
+        if st.error and st.status in ("Jarvis", "Restricted"):     # say it failed, in words
+            st = replace(st, status="Blocked" if st.restricted else "Couldn't do that")
         full = bool(getattr(st, "full", False))
         text = st.text or ("…" if st.mode == "listening" else "")     # "…" = waiting mark
-        key = (text, st.action, st.status, full, page)
+        even = st.mode != "listening"             # live words: no reflow as they arrive
+        key = (text, st.action, st.status, full, page, even)
         hit = self._cache.get(key)
         if hit is not None:
             return hit
         s = self.s
         pages = 1
         for k in (1.0, self.SHRINK):
-            w, lines, alines, (fs, ft, fa), left = self._fit(text, st.action, st.status, full, k)
-            line_h = round(ft.size * 1.28)
+            w, lines, alines, (fs, ft, fa), left = self._fit(text, st.action, st.status, full, k,
+                                                                even)
+            line_h = round(ft.size * 1.375)
             status_h = round(fs.size * 1.25) if st.status else 0
             act_h = round(fa.size * 1.3) * len(alines)
             extra = status_h + (round(3 * s) + act_h if alines else 0) + self.vpad
@@ -444,7 +509,7 @@ class Island:
         self.last_luminance = lum
         return out
 
-    BIG_PX = 80_000              # a box bigger than this is drawn at lower resolution
+    BIG_PX = 110_000             # a box bigger than this is drawn at lower resolution
 
     def _quality(self, w: int, h: int) -> int:
         """1 = full resolution (every box today's size). A big box (long text, up to 90%
@@ -491,17 +556,13 @@ class Island:
             fx, fy = (sx - x0)[..., None], (sy - y0)[..., None]
             behind = (src[y0, x0] * (1 - fx) * (1 - fy) + src[y0, x0 + 1] * fx * (1 - fy)
                       + src[y0 + 1, x0] * (1 - fx) * fy + src[y0 + 1, x0 + 1] * fx * fy)
-            # Light frost; more over dark content so the glass still reads as glass.
-            dark_bg = 1.0 - float(np.mean(behind)) / 255.0
-            frost = 0.30 + 0.22 * dark_bg
-            if st.mode == "answer":               # minutes of reading: a calmer body
-                frost = max(frost, 0.66)
+            frost = 0.92                  # nearly solid: readable whatever is behind
             col = behind * (1 - frost) + FROST * frost
             col = col * 1.04 + 4
             a = np.full((h, w), 255.0, np.float32)
         else:
             col = np.broadcast_to(PLAIN, (h, w, 3)).copy()
-            a = np.full((h, w), 228.0, np.float32)
+            a = np.full((h, w), 235.0, np.float32)
         # Thickness: the glass darkens a touch towards its lower edge.
         col *= (1.0 - 0.07 * (edge ** 2) * np.maximum(ny, 0))[..., None]
         # A soft light drifting slowly inside (the "liquid").
@@ -524,6 +585,9 @@ class Island:
             sweep = np.exp(-((band - (shimmer * 1.4 - 0.2)) / 0.06) ** 2) * 0.28
             col += (255 - col) * sweep[..., None]
         col = np.clip(col, 0, 255)
+        if st.error:                    # a 2px rim, so a failure isn't told by words alone
+            rim = np.clip(2 * s - d + 0.5, 0.0, 1.0)[..., None]
+            col = col * (1 - rim) + np.array(_glass_warn(st, True)[:3], np.float32) * rim
         lum = float(np.mean(col[..., 0] * 0.3 + col[..., 1] * 0.59 + col[..., 2] * 0.11)) / 255
         return col, a * inside, lum
 
@@ -570,7 +634,11 @@ class Island:
         thinking, still when done; orange on errors."""
         s = self.s
         size = self.orb
-        cx, cy = x0 + round(13 * s) + size / 2, y0 + h / 2 - round(1 * s)
+        if st.error:
+            _error_icon(out, st, x0 + round(16 * s) + size / 2, y0 + h / 2, s,
+                        _glass_warn(st, dark))
+            return
+        cx, cy = x0 + round(16 * s) + size / 2, y0 + h / 2 - round(1 * s)
         if st.mode == "listening":
             pulse, spin = 1.0 + 0.45 * min(1.0, st.level * 1.6), 1.4
         elif st.mode == "thinking":
@@ -609,24 +677,22 @@ class Island:
         f_status, f_text, f_action = lay.f_status or self.f_status, lay.f_text or self.f_text, \
             lay.f_action or self.f_action
         if st.status:
-            d.text((lay.text_x, lay.status_y + dy), lay.status or st.status, font=f_status,
-                   fill=dim_c)
-        col = dim_c if st.dim_text else (tuple(int(c) for c in _warn(st)) + (255,)
-                                         if st.error else text_c)
+            _draw_line(d, (lay.text_x, lay.status_y + dy), lay.status or st.status, f_status,
+                       dim_c)
+        col = dim_c if st.dim_text else (_glass_warn(st, dark) if st.error else text_c)
         for i, line in enumerate(lay.lines):
-            d.text((lay.text_x, lay.text_y + dy + i * lay.line_h), line, font=f_text,
-                   fill=col)
+            _draw_line(d, (lay.text_x, lay.text_y + dy + i * lay.line_h), line, f_text, col)
         for i, line in enumerate(lay.action_lines):
             y = lay.action_y + dy + i * round(f_action.size * 1.3)
             x = lay.text_x
             sym = line[:1]
-            if sym and ord(sym) > 0x2000:
+            if _symbol_lead(line):
                 # Symbols (▶ ♫ 🔊) aren't in Segoe UI: draw them with Segoe UI Symbol.
                 f_sym = symbol_font(f_action.size)
                 d.text((x, y), sym, font=f_sym, fill=accent_c)
                 x += round(f_sym.getlength(sym))
                 line = line[1:]
-            d.text((x, y), line, font=f_action, fill=accent_c)
+            _draw_line(d, (x, y), line, f_action, accent_c)
         out.alpha_composite(clip, (x0, y0))
 
 
@@ -639,10 +705,10 @@ class Island:
     def _answer_fonts(self):
         s = self.s
         if self.theme == "sui":
-            return (mono_font(round(9.5 * s)), font(round(15 * s), "regular"),
-                    font(round(15 * s), "semibold"), mono_font(round(11.5 * s)))
-        return (font(round(11.5 * s), "semibold"), font(round(15 * s), "regular"),
-                font(round(15 * s), "bold"), font(round(12 * s), "semibold"))
+            return (mono_font(round(12 * s)), font(round(16 * s), "regular"),
+                    font(round(16 * s), "semibold"), mono_font(round(13 * s)))
+        return (font(round(12 * s), "semibold"), font(round(16 * s), "regular"),
+                font(round(16 * s), "bold"), font(round(13 * s), "semibold"))
 
     def answer_layout(self, st: State, page: int = 0) -> "AnswerLayout":
         """A written answer or question: a fixed comfortable column, bigger line spacing,
@@ -661,8 +727,8 @@ class Island:
             return hit
         s = self.s
         fs, ft, fb, fsmall = self._answer_fonts()
-        left = round(13 * s) + self.orb + round(10 * s)
-        right = round(22 * s)                  # Sui's blocks stay beside the label only
+        left = round(16 * s) + self.orb + round(10 * s)
+        right = round(16 * s)                  # Sui's blocks stay beside the label only
         sample = "the quick brown fox jumps over the lazy dog, then it rests a while. "
         column = round(_wlen(ft, sample) / len(sample) * self.ANSWER_CHARS)
         column = max(120, min(column, self.wide_w - left - right))
@@ -694,7 +760,7 @@ class Island:
             prev = kind
 
         part = self.QUESTION_PART if e.get("question") else self.ANSWER_PART
-        vpad = round(14 * s)
+        vpad = round(12 * s)
         under = 0 if self.theme == "sui" else round(7 * s)     # the wave's room
         cap = (round(part * self.screen_h) - under - 2 * vpad - head_h - small_h
                - round(4 * s))
@@ -714,7 +780,7 @@ class Island:
 
         note_w = column
         note_rows = _wrap_runs(note.split(), fsmall, fsmall, note_w) if note else []
-        head_w = (fs.getlength(st.status.upper() if self.theme == "sui" else st.status)
+        head_w = (_tlen(fs, st.status.upper() if self.theme == "sui" else st.status)
                   + (fsmall.getlength(chip.upper()) if chip else 0) + 60 * s + self.right_extra)
         content = max([r[4] for r in rows] + [w for _, w, _ in note_rows] + [head_w, 0])
         if pages > 1:
@@ -730,7 +796,7 @@ class Island:
             y += gap if i else 0
             if mark:
                 ops.append((left, y, mark, ft, "accent"))
-            ops += [(left + x, y, t, f, "text") for x, t, f in segs]
+            ops += [(left + x, y + _lift(ft, f), t, f, "text") for x, t, f in segs]
             y += line_h
         body_h = used if pages > 1 else y - vpad - head_h
         y = vpad + head_h + body_h
@@ -752,8 +818,8 @@ class Island:
             by -= small_h * len(note_rows)
             rule_y = by - round(5 * s)
             for i, (segs, _w, _p) in enumerate(note_rows):
-                ops += [(left + x, by + i * small_h, t, f, "error" if e.get("note_red")
-                         else "dim") for x, t, f in segs]
+                ops += [(left + x, by + i * small_h + _lift(fsmall, f), t, f,
+                         "error" if e.get("note_red") else "dim") for x, t, f in segs]
         lay = AnswerLayout(w, h, [r[5] for r in shown], [], label_y, vpad + head_h, 0, left,
                            line_h)
         lay.f_status, lay.f_text, lay.f_action = fs, ft, fsmall
@@ -784,7 +850,7 @@ class Island:
         fs, ft, fb, fsmall = self._answer_fonts()
         ftitle = font(round((21 if kind == "stopped" else 14) * s), "bold")
         fline = font(round(17 * s), "bold")
-        left, right = round(22 * s), round(22 * s)
+        left, right = round(16 * s), round(16 * s)
         sample = "the quick brown fox jumps over the lazy dog, then it rests a while. "
         column = round(_wlen(ft, sample) / len(sample) * self.ANSWER_CHARS)
         column = max(120, min(column, self.wide_w - left - right))
@@ -796,37 +862,37 @@ class Island:
                 say = kind in ("money", "delete") and para.startswith("Say: ")
                 parts.append((round((14 if say else 8) * s),
                               _wrap_runs(para.split(), fline, fline, column),
-                              "say" if say else "text", round(fline.size * 1.45)))
+                              "say" if say else "text", round(fline.size * 1.45), fline))
         if ask:
             parts.append((round(12 * s), _wrap_runs(ask.split(), fb, fb, column), "ask",
-                          round(fb.size * 1.5)))
+                          round(fb.size * 1.5), fb))
         if note:
             parts.append((round(10 * s), _wrap_runs(note.split(), fsmall, fsmall, column),
                           "error" if e.get("note_red") else "dim",
-                          round(fsmall.size * 1.55)))
-        head_w = (ftitle.getlength(st.status)
+                          round(fsmall.size * 1.55), fsmall))
+        head_w = (_tlen(ftitle, st.status)
                   + (ftitle.getlength(count) + 30 * s if count else 0))
         content = max([w for p in parts for _, w, _ in p[1]] + [head_w, 260 * s])
         w = int(math.ceil(content)) + left + right
 
-        head = round(ftitle.size * 1.3) + round(20 * s)
-        ops = [(left, round(10 * s), st.status, ftitle, "title")]
+        head = round(ftitle.size * 1.3) + round(24 * s)
+        ops = [(left, round(12 * s), st.status, ftitle, "title")]
         if count:
-            ops.append((w - right - ftitle.getlength(count), round(10 * s), count, ftitle,
+            ops.append((w - right - ftitle.getlength(count), round(12 * s), count, ftitle,
                         "title"))
         y, lines, say_box = head + round(2 * s), [], None
-        for gap, rows, role, lh in parts:
+        for gap, rows, role, lh, base in parts:
             y += gap
             if role == "say":                     # his words stand out, tinted
                 say_box = (left - round(8 * s), y - round(5 * s), w - right + round(8 * s),
                            y + lh * len(rows) + round(3 * s))
             for segs, _width, plain in rows:
-                ops += [(left + x, y, t, f, role) for x, t, f in segs]
+                ops += [(left + x, y + _lift(base, f), t, f, role) for x, t, f in segs]
                 lines.append(plain)
                 y += lh
-        h = max(self.h0, y + round((24 if e.get("frac") is not None else 16) * s))
+        h = max(self.h0, y + round((30 if e.get("frac") is not None else 12) * s))
 
-        lay = AnswerLayout(w, h, lines, [], round(10 * s), head, 0, left,
+        lay = AnswerLayout(w, h, lines, [], round(12 * s), head, 0, left,
                            round(fline.size * 1.45))
         lay.f_status, lay.f_text, lay.f_action = fs, ft, fsmall
         lay.status, lay.ops, lay.right = st.status, ops, right
@@ -858,6 +924,8 @@ class Island:
             title = text_c
         elif not lay.band and sui:                      # thin colours must show on black
             title = tuple(min(255, c + 70) for c in lay.accent) + (255,)
+        if not lay.band and lay.accent == CARD_COLOURS["step"]:      # violet words
+            title = (167, 139, 250, 255) if sui else (76, 29, 149, 255)
         cols = {"text": text_c, "say": text_c, "ask": text_c, "dim": dim_c, "error": red, "title": title}
         img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         d = ImageDraw.Draw(img)
@@ -867,10 +935,10 @@ class Island:
             d.rounded_rectangle(lay.say_box, round(8 * s), fill=lay.accent + (60,),
                                 outline=accent, width=max(1, round(2 * s)))
         for x, y, text, f, role in lay.ops:
-            d.text((x, y), text, font=f, fill=cols[role])
+            _draw_line(d, (x, y), text, f, cols[role])
         if lay.frac is not None:                      # the quiet countdown, inside the rim
-            bh, x0, x1 = max(3, round(4 * s)), lay.text_x, w - lay.right
-            y = h - round(13 * s)
+            bh, x0, x1 = max(3, round(6 * s)), lay.text_x, w - lay.right
+            y = h - round(12 * s) - bh
             d.rectangle((x0, y, x1, y + bh), fill=accent[:3] + (60,))
             d.rectangle((x0, y, x0 + round((x1 - x0) * max(0.0, min(1.0, lay.frac))),
                          y + bh), fill=accent)
@@ -909,17 +977,9 @@ class Island:
             if sui:                                # the white tag with a blue triangle
                 label = lay.status.upper()
                 tx, ty = lay.text_x, lay.status_y
-                tw = round(fs.getlength(label)) + round(16 * s)
-                th = round(fs.size * 1.4)
-                d.rectangle((tx, ty, tx + tw, ty + th), fill=(240, 243, 250, 255))
-                tri, mid = round(3 * s), ty + th // 2
-                d.polygon([(tx + round(3 * s), mid + tri), (tx + round(3 * s) + tri * 2,
-                            mid + tri), (tx + round(3 * s) + tri, mid - tri)],
-                          fill=tuple(int(c) for c in SUI_BLUE) + (255,))
-                d.text((tx + round(12 * s), ty + round(1 * s)), label, font=fs,
-                       fill=(8, 10, 16, 255))
+                _sui_tag(d, tx, ty, round(fs.size * 1.4), label, fs, s, SUI_BLUE)
             else:
-                d.text((lay.text_x, lay.status_y), lay.status, font=fs, fill=cols["accent"])
+                _draw_line(d, (lay.text_x, lay.status_y), lay.status, fs, cols["accent"])
             if lay.chip:                           # listening / working, beside the label
                 word = lay.chip.upper() if sui else lay.chip
                 cx = lay.w - lay.right - self.right_extra - fsmall.getlength(word)
@@ -931,7 +991,7 @@ class Island:
                 d.line((lay.text_x, lay.rule_y, lay.w - lay.right, lay.rule_y),
                        fill=cols["dim"][:3] + (60,), width=max(1, round(s)))
             for x, y, text, f, role in lay.ops:
-                d.text((x, y), text, font=f, fill=cols[role])
+                _draw_line(d, (x, y), text, f, cols[role])
             self._answer_img = cached = (key, img, lay)
         clip = Image.new("RGBA", (w, h), (0, 0, 0, 0))   # inside the box while it springs
         clip.paste(cached[1], (0, 0))
@@ -952,7 +1012,7 @@ class Island:
         # the blocks live in is computed: a wide box was 10x slower (2026-11-18).
         # A written answer is read for a while: the blocks stay up beside its label.
         card = isinstance(lay, AnswerLayout) and lay.accent is not None
-        band = (0 if card else min(h, lay.text_y - round(5 * s)) if isinstance(lay, AnswerLayout)
+        band = (0 if card or st.error else min(h, lay.text_y - round(5 * s)) if isinstance(lay, AnswerLayout)
                 else h)
         rows = max(4, round(band / (self.h0 * 0.3))) if band else 0
         row_h = band / max(1, rows)
@@ -1000,8 +1060,8 @@ class Island:
         body = Image.fromarray(np.concatenate([col, np.full((h, w, 1), 250, np.float32)], 2)
                                .astype(np.uint8), "RGBA")
         d = ImageDraw.Draw(body)
-        d.rounded_rectangle((0, 0, w - 1, h - 1), r, outline=(40, 52, 80, 255),
-                            width=max(1, round(1 * s)))
+        d.rounded_rectangle((0, 0, w - 1, h - 1), r, outline=(_sui_warn(st) if st.error else (40, 52, 80)) + (255,),
+                            width=max(1, round((2 if st.error else 1) * s)))
         if w * h > self.BIG_PX:                   # big box: edge from the cached distance map
             cover = np.clip(_shape(w, h, r)[0] + 0.5, 0.0, 1.0)
             a = np.asarray(body.getchannel("A"), np.float32) * cover
@@ -1031,9 +1091,13 @@ class Island:
         """Four stepped bars where the orb is: they rise with the voice while listening,
         run while thinking, rest when done."""
         s = self.s
+        if st.error:
+            _error_icon(out, st, x0 + round(16 * s) + 8 * s, y0 + h / 2, s,
+                        _sui_warn(st) + (255,))
+            return
         n, bw, gap = 4, max(2, round(3 * s)), max(1, round(2 * s))
         full = round(min(h, round(self.h0 * 1.6)) * 0.5)    # not tall in a tall box
-        cx = x0 + round(13 * s)
+        cx = x0 + round(16 * s)
         base = y0 + h // 2 + full // 2
         im = Image.new("RGBA", out.size, (0, 0, 0, 0))
         d = ImageDraw.Draw(im)
@@ -1048,7 +1112,7 @@ class Island:
             seg = full / 6
             for k in range(steps):
                 c = _sui_ramp(np.array((k + 1) / 6.0, np.float32))
-                colr = (_sui_warn(st) if st.error else tuple(int(z) for z in c)) + (255,)
+                colr = tuple(int(z) for z in c) + (255,)
                 x = cx + i * (bw + gap)
                 d.rectangle((x, base - (k + 1) * seg + 1, x + bw - 1, base - k * seg), fill=colr)
         out.alpha_composite(im)
@@ -1065,31 +1129,23 @@ class Island:
             # The white tag with a blue triangle, like "▲ $25.14M".
             label = (lay.status or st.status).upper()
             tx, ty = lay.text_x, lay.status_y + dy
-            tw = round(f_status.getlength(label)) + round(14 * s)
-            th = round(f_status.size * 1.3)
-            d.rectangle((tx, ty, tx + tw, ty + th), fill=(240, 243, 250, 255))
-            tri = round(3 * s)
-            ty_mid = ty + th // 2
-            d.polygon([(tx + round(3 * s), ty_mid + tri), (tx + round(3 * s) + tri * 2, ty_mid + tri),
-                       (tx + round(3 * s) + tri, ty_mid - tri)],
-                      fill=tuple(int(c) for c in SUI_BLUE) + (255,))
-            d.text((tx + round(11 * s), ty + round(1 * s)), label, font=f_status,
-                   fill=(8, 10, 16, 255))
-        col = (150, 160, 182, 255) if st.dim_text else (
+            _sui_tag(d, tx, ty, round(f_status.size * 1.3), label, f_status, s,
+                     _sui_warn(st) if st.error else SUI_BLUE)
+        col = (176, 186, 208, 255) if st.dim_text else (
             _sui_warn(st) + (255,) if st.error else (244, 246, 252, 255))
         for i, line in enumerate(lay.lines):
-            d.text((lay.text_x, lay.text_y + dy + i * lay.line_h + round(2 * s)), line,
-                   font=f_text, fill=col)
+            _draw_line(d, (lay.text_x, lay.text_y + dy + i * lay.line_h + round(2 * s)), line,
+                       f_text, col)
         for i, line in enumerate(lay.action_lines):
             yy = lay.action_y + dy + i * round(f_action.size * 1.3) + round(2 * s)
             x = lay.text_x
             sym = line[:1]
-            if sym and ord(sym) > 0x2000:
+            if _symbol_lead(line):
                 f_sym = symbol_font(f_action.size)
                 d.text((x, yy), sym, font=f_sym, fill=(90, 150, 255, 255))
                 x += round(f_sym.getlength(sym))
                 line = line[1:]
-            d.text((x, yy), line.upper(), font=f_action, fill=(140, 150, 170, 255))
+            _draw_line(d, (x, yy), line.upper(), f_action, (174, 184, 204, 255))
         out.alpha_composite(clip, (x0, y0))
 
 
@@ -1156,7 +1212,7 @@ def parse_answer(text: str) -> list:
 # has the letter draws it. Windows ships Nirmala UI; the rest are for previews and tests.
 _DEVANAGARI = ("Nirmala.ttc", "Nirmala.ttf", "mangal.ttf", "NotoSansDevanagari-Regular.ttf",
                "Lohit-Devanagari.ttf", "FreeSans.ttf", "FreeSerif.ttf")
-_OTHER_FONTS = ("seguisym.ttf", "segoeui.ttf", "seguiemj.ttf", "DejaVuSans.ttf",
+_OTHER_FONTS = ("seguisym.ttf", "segoeui.ttf", "seguiemj.ttf", "Nirmala.ttc", "DejaVuSans.ttf",
                 "FreeSans.ttf", "FreeSerif.ttf")
 
 
@@ -1173,6 +1229,8 @@ def _named_font(name: str, size: int):
 @lru_cache(maxsize=20000)
 def _has(f, ch: str) -> bool:
     """Does the font draw this letter (and not its "missing" box)?"""
+    if isinstance(f, wintext.Font):
+        return f.has(ch)
     try:
         a, b = f.getmask(ch), f.getmask("\uffff")
         return (a.size, bytes(a)) != (b.size, bytes(b))
@@ -1180,7 +1238,51 @@ def _has(f, ch: str) -> bool:
         return True
 
 
-def _font_for(ch: str, f):
+# Which of Windows' fonts has a script, drawn by Windows' shaper (jarvis.wintext). Han
+# characters are Chinese and Japanese both: Japanese shapes when the text has kana.
+_RTL = "\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc"
+_EMOJI = "\U0001f000-\U0001faff"
+_KANA = re.compile("[\u3040-\u30ff\u31f0-\u31ff\uff66-\uff9f]")
+_FACES = tuple((re.compile(f"[{chars}]"), face) for chars, face in (
+    (_RTL, "Segoe UI"),
+    ("\u0900-\u0dff", "Nirmala UI"),
+    ("\u0e00-\u0eff", "Leelawadee UI"),
+    ("\u1100-\u11ff\u3130-\u318f\ua960-\ua97f\uac00-\ud7ff", "Malgun Gothic"),
+    ("\u3040-\u30ff\u31f0-\u31ff\uff66-\uff9f", "Yu Gothic UI"),
+    ("\u2e80-\u303f\u3100-\u312f\u3190-\u31ef\u3200-\u9fff\uf900-\ufaff\uff00-\uffef",
+     "Microsoft YaHei UI"),
+    ("\U00020000-\U0003ffff", "SimSun-ExtB"),
+    (_EMOJI, "Segoe UI Emoji")))
+# A right-to-left phrase (spaces and digits inside it too, so Windows orders its words),
+# or one emoji with what belongs to it, or else one character.
+_PARTS = re.compile(
+    f"(?P<rtl>[{_RTL}](?:(?:[{_RTL}]|[^\\w{_EMOJI}]|[\\d_])*[{_RTL}])?)"
+    f"|(?P<emoji>(?:[{_EMOJI}]|[\u2300-\u2bff](?=\ufe0f))"
+    f"(?:\ufe0f|\u20e3|[\U0001f3fb-\U0001f3ff\U0001f1e6-\U0001f1ff]|\u200d.\ufe0f?)*)"
+    f"|.", re.S)
+
+
+def _win_font(face: str, f):
+    """The Windows font of that name at f's size and weight, or None."""
+    if isinstance(f, wintext.Font):
+        weight = f.weight
+    else:
+        style = f.getname()[1] or ""
+        weight = (600 if "Semibold" in style else 700 if "Bold" in style
+                  else 300 if "light" in style.lower() else 400)
+    return wintext.font(face, f.size, weight)
+
+
+def _font_for(ch: str, f, kana: bool = False):
+    if ord(ch) >= 0x590:
+        for chars, face in _FACES:
+            if chars.match(ch):
+                if kana and face == "Microsoft YaHei UI":
+                    face = "Yu Gothic UI"
+                other = _win_font(face, f)
+                if other is not None:
+                    return other
+                break                             # not Windows: the files below
     hindi = "\u0900" <= ch <= "\u097f" or ch in "\u200c\u200d"
     if not hindi and (ord(ch) < 0x250 or _has(f, ch)):
         return f
@@ -1209,13 +1311,51 @@ def _visual(text: str) -> str:
 def _runs(piece: str, f) -> list:
     """[(text, font)]: the piece split where another font has to draw it."""
     out: list = []
-    for ch in piece:
-        g = _font_for(ch, f)
-        if out and out[-1][1] is g:
-            out[-1][0] += ch
+    kana = bool(_KANA.search(piece))
+    for m in _PARTS.finditer(piece):
+        part = m.group()
+        if out and part in ("\u200c", "\u200d", "\ufe0e", "\ufe0f"):
+            g = out[-1][1]                        # joiners stay with their letter
+        elif m.lastgroup == "emoji" and _plain_sign(part):
+            g = _named_font("seguisym.ttf", f.size)
+        elif m.lastgroup == "emoji":
+            g = _win_font("Segoe UI Emoji", f) or _font_for(part[0], f)
         else:
-            out.append([ch, g])
-    return [(_visual(t), g) for t, g in out]
+            g = _font_for(part[0], f, kana)
+        if out and out[-1][1] is g:
+            out[-1][0] += part
+        else:
+            out.append([part, g])
+    return [(t if isinstance(g, wintext.Font) else _visual(t), g) for t, g in out]
+
+
+def _lift(base, f) -> int:
+    """How far down a part in font f must start to share base's baseline."""
+    return 0 if f is base else base.getmetrics()[0] - f.getmetrics()[0]
+
+
+def _right_to_left(segs: list) -> list:
+    """A line's words are placed left to right. Arabic or Hebrew words next to each other
+    (with the signs and numbers between them) swap places, to read right to left."""
+    rtl = re.compile(f"[{_RTL}]")
+    latin = re.compile("[A-Za-z]")
+    out = list(segs)
+    i = 0
+    while i < len(out):
+        if not rtl.search(out[i][1]):
+            i += 1
+            continue
+        end = j = i
+        while j + 1 < len(out) and not latin.search(out[j + 1][1]):
+            j += 1
+            if rtl.search(out[j][1]):
+                end = j
+        if end > i:
+            left, right = out[i][0], out[end][0] + out[end][2].getlength(out[end][1])
+            out[i:end + 1] = [(left + right - x - f.getlength(t), t, f)
+                              for x, t, f in out[i:end + 1]]
+        i = end + 1
+    return out
 
 
 def _runs_width(piece: str, f) -> float:
@@ -1233,7 +1373,7 @@ def _wrap_runs(words: list, f, bold_f, width: int) -> list:
     def flush():
         nonlocal segs, x, plain
         if segs:
-            lines.append((segs, x, plain))
+            lines.append((_right_to_left(segs), x, plain))
         segs, x, plain = [], 0.0, ""
 
     for word in words:
@@ -1270,6 +1410,8 @@ def _wrap_runs(words: list, f, bold_f, width: int) -> list:
                     cut = max(piece.rfind(c, 0, n) for c in "/?&=.-_#")
                     if cut >= n // 2:
                         n = cut + 1
+                    else:
+                        n = _not_before_mark(piece, n)
                 for t, g in _runs(piece[:n], base):
                     segs.append((x, t, g))
                     x += g.getlength(t)
@@ -1285,13 +1427,57 @@ SUI_WARN_RGB = (255, 112, 80)
 SUI_RED_RGB = (255, 72, 72)
 
 
+def _error_icon(out, st: State, cx: float, cy: float, s: float, colour: tuple) -> None:
+    """16px at 100%: a no-entry sign for a refusal, a warning triangle for a failure."""
+    n = round(16 * s)
+    k = 4
+    N = n * k
+    im = Image.new("RGBA", (N, N), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    white = (255, 255, 255, 255)
+    if getattr(st, "restricted", False):
+        d.ellipse((0, 0, N - 1, N - 1), fill=colour)
+        d.rectangle((N * .2, N * .42, N * .8, N * .58), fill=white)
+    else:
+        d.polygon([(N / 2, 0), (N - 1, N * .92), (0, N * .92)], fill=colour)
+        d.rectangle((N * .44, N * .32, N * .56, N * .62), fill=white)
+        d.rectangle((N * .44, N * .70, N * .56, N * .82), fill=white)
+    out.alpha_composite(im.resize((n, n), Image.LANCZOS), (round(cx - n / 2), round(cy - n / 2)))
+
+
 def _warn(st: State) -> np.ndarray:
     """The error colour: red for a refused (restricted) request, else orange."""
     return RED if getattr(st, "restricted", False) else WARN
 
 
+def _glass_warn(st: State, dark: bool) -> tuple:
+    """The error words on glass: deep on light glass (the orb's own orange is too pale to
+    read there), pale on dark glass."""
+    if getattr(st, "restricted", False):
+        return (164, 14, 14, 255) if dark else (255, 150, 150, 255)
+    return (138, 44, 0, 255) if dark else (255, 186, 150, 255)
+
+
 def _sui_warn(st: State) -> tuple:
     return SUI_RED_RGB if getattr(st, "restricted", False) else SUI_WARN_RGB
+
+
+def _sui_tag(d, x: int, y: int, h: int, label: str, f, s: float, mark) -> None:
+    """The Sui label: a white tag, a triangle and the words. Triangle and capitals are
+    centred top to bottom, with the same room left of the triangle as right of the words."""
+    pad = gap = tri = round(3 * s)
+    _, cap_top, _, cap_bottom = f.getbbox("H")
+    left, _, right, _ = f.getbbox(label)
+    if not label.isascii():                       # drawn in other fonts (see _draw_line)
+        right = round(_tlen(f, label))
+    words_x = x + pad + 2 * tri + 1 + gap - left
+    rows = h + 1                                  # a rectangle includes its last row
+    d.rectangle((x, y, words_x + right - 1 + pad, y + h), fill=(240, 243, 250, 255))
+    tx, ty = x + pad, y + (rows - 2 * tri - 1) // 2
+    d.polygon([(tx, ty + 2 * tri), (tx + 2 * tri, ty + 2 * tri), (tx + tri, ty)],
+              fill=tuple(int(c) for c in mark) + (255,))
+    _draw_line(d, (words_x, y + (rows - (cap_bottom - cap_top)) // 2 - cap_top), label, f,
+               (8, 10, 16, 255))
 
 
 def spring(x: float, v: float, target: float, dt: float, stiffness: float = 260.0,

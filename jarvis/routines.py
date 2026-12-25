@@ -20,6 +20,9 @@ Edited by voice: "add X to movie time", "remove the second step from movie time"
 the movie time routine" (asks first), "what routines do I have", "what does movie time do".
 Saved in `FILE` (data/routines.json): Jarvis's own data, not his files.
 
+At a set time ("run work setup every weekday at 9", "what's scheduled", "stop running work setup
+every day"): jarvis.routineclock.
+
 Built in (fixed, listed, not editable):
 - "I'm leaving": pauses everything playing, shows the next event (the Guardian, read only),
   then away mode: Jarvis ignores "Hey Jarvis" until his own key press or click (the voice
@@ -47,7 +50,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
-from . import timers, whichbrowser
+from . import routineclock, timers, whichbrowser
 from .config import DATA_DIR
 
 log = logging.getLogger("jarvis.routines")
@@ -115,6 +118,15 @@ COMMANDS = [
      "does": "Changes, lists or removes your routines.",
      "notes": ["deleting a routine asks first"]},
     {"bucket": "timers", "action": "routine",
+     "say": ["run movie time every weekday at 9", "run DJ setup on Saturday at 7 pm",
+             "at 11 pm run my night routine", "what's scheduled",
+             "stop running movie time every day", "cancel the scheduled movie time"],
+     "does": "Runs one of your routines at a set time, with 15 seconds to say stop first.",
+     "notes": ["only a saved routine, by its name",
+               "waits up to 10 minutes during a call, a game, rekordbox, a locked PC or a command",
+               "steps that need 'allowed, allowed' can't be scheduled",
+               "missed while Jarvis is off: not run later"]},
+    {"bucket": "timers", "action": "routine",
      "say": ["I'm leaving", "I'm heading out", "going out", "main bahar ja raha hoon"],
      "does": "Pauses everything, shows your next event, then ignores 'Hey Jarvis' until you "
              "touch the keyboard or mouse.",
@@ -153,6 +165,7 @@ _away_listeners: list[Callable[[bool], None]] = []
 _study: dict = {"on": False}
 _study_thread: threading.Thread | None = None
 _study_stop = threading.Event()
+_running = threading.local()        # .on while a routine's step runs
 
 
 # ---- switching on and off ----------------------------------------------------------------
@@ -174,6 +187,7 @@ def enable(cfg: dict | None = None, hooks=None, clock: Callable[[], float] | Non
     if _on:
         _load()
         timers.on_end(_timer_ended)
+        routineclock.start()
 
 
 def disable() -> None:
@@ -193,20 +207,42 @@ def enabled() -> bool:
 
 
 def start(hooks=None) -> None:
-    """Nothing runs in the background until study mode starts; this only keeps hooks."""
+    """Keeps hooks, and goes on with a study mode that ran when Jarvis was restarted: its timer is
+    saved, but "stop study mode" said it wasn't on (2026-12-25). Nothing else runs in the background."""
     global _hooks
     if hooks is not None:
         _hooks = hooks
+    t = next((t for t in timers.active() if t["kind"] == "study"), None)
+    if _on and t is not None and not _study.get("on"):
+        _study.clear()
+        _study.update(on=True, timer_id=t["id"], start=t["start"], minutes=t["seconds"] // 60, nudged=False)
+        _watch_study()
 
 
 def stop() -> None:
     """Shut down (a design rule): the study watcher stops within ~1 s; away mode ends."""
     global _study_thread
+    routineclock.stop()
     _study_stop.set()
     t, _study_thread = _study_thread, None
     if t is not None and t.is_alive() and t is not threading.current_thread():
         t.join(1.0)
     _study["on"] = False
+
+
+def counting() -> bool:
+    """Is a scheduled routine's "Say stop to skip" up? (app._handle)"""
+    return routineclock.counting()
+
+
+def skips(text: str) -> bool:
+    return routineclock.skips(text)
+
+
+def terminated() -> None:
+    """"Hey Jarvis, terminate" while a scheduled routine counts down: it's skipped."""
+    if routineclock.counting():
+        routineclock.skip()
 
 
 # ---- the file ------------------------------------------------------------------------------
@@ -374,27 +410,29 @@ def _next_event() -> str:
     return "\n".join(text.splitlines()[:2])
 
 
-def _tomorrow_event() -> str:
+def _tomorrow_event(now: datetime | None = None) -> str:
     if "tomorrow_event" in _fakes:
         return str(_fakes["tomorrow_event"]() or "")
     from . import guardian
     if not guardian.enabled():
         return ""
     try:
-        now = datetime.now().astimezone()
+        now = now or datetime.now().astimezone()
         state, note = guardian.fetch_state(now)
         if state is None:
             return ""
         b = guardian.Board(state, now)
-        tomorrow = now.date() + timedelta(days=1)
-        blocks = [(s, e, t) for s, e, t in b.blocks if s.date() == tomorrow]
+        # Goodnight said after midnight is about the morning that comes (2026-12-25).
+        word, ahead = ("Today", 0) if now.hour < 5 else ("Tomorrow", 1)
+        tomorrow = now.date() + timedelta(days=ahead)
+        blocks = [(s, e, t) for s, e, t in b.blocks if s.date() == tomorrow and s > now]
         if blocks:
             s, e, t = blocks[0]
-            return f"Tomorrow first: {guardian.short_title(t.get('title'))} at {_hm12(s)}."
+            return f"{word} first: {guardian.short_title(t.get('title'))} at {_hm12(s)}."
         due = [t for t in b.live if guardian._due(t) == tomorrow]
         if due:
-            return f"Tomorrow: {guardian.short_title(due[0].get('title'))} is due."
-        return "Nothing booked for tomorrow."
+            return f"{word}: {guardian.short_title(due[0].get('title'))} is due."
+        return f"Nothing booked for {word.lower()}."
     except Exception:
         log.warning("routines: the Guardian's tomorrow failed", exc_info=True)
         return ""
@@ -441,9 +479,18 @@ _SPLIT = re.compile(r"\s*(?:[;,]\s*(?:and then|and|then|after that|next)?|\band 
                     r"\bafter that\b|\bthen\b|\band\b)\s*")
 
 
+_LENGTH_END = re.compile(rf"\b{timers._PIECE}$")
+_LENGTH_REST = re.compile(rf"(?:a half|{timers._PIECE})(?: (?:to|for|called|named) .+)?$")
+
+
 def split_steps(text: str) -> list[str]:
-    parts = [p.strip(" .:-") for p in _SPLIT.split(text or "")]
-    return [p for p in parts if re.search(r"[a-z]{2}", p)]
+    out: list[str] = []
+    for p in (p.strip(" .:-") for p in _SPLIT.split(text or "")):
+        if out and _LENGTH_REST.match(p) and _LENGTH_END.search(out[-1]):
+            out[-1] += f" and {p}"           # "a timer for 1 hour and 30 minutes" is one step
+        elif re.search(r"[a-z]{2}", p):
+            out.append(p)
+    return out
 
 
 _CREATE = [
@@ -554,6 +601,9 @@ def _match(text: str) -> tuple[str, dict] | None:
                 # routine (2026-11-24 audit made "projector" a routine): Claude
                 # remembers it.
                 continue
+            if re.search(r" (?:open|play|close|start|launch|pause|mute|set|turn|switch|put) \w", name):
+                # "When I say work mode open Notion, Spotify and Chrome" lost its first step (2026-12-25).
+                continue
             if name and steps and len(name.split()) <= 5:
                 return "routine", {"op": "create", "name": name, "steps": steps}
     m = _CREATE_EMPTY.match(t)
@@ -579,7 +629,13 @@ def _match(text: str) -> tuple[str, dict] | None:
         return "routine", {"op": "goodnight"}
     if _LIST.match(t):
         return "routine", {"op": "list"}
-    nrx = _name_rx()
+    if routineclock.skips(t):
+        return "routine", {"op": "skip"}
+    if not getattr(_running, "on", False) and (got := routineclock.match(t)):
+        return got
+    # A step never starts a routine (_check_step), so its words mean what they meant when it was
+    # checked: "launch notion" inside the routine "notion" called itself without end (2026-12-25).
+    nrx = None if getattr(_running, "on", False) else _name_rx()
     if nrx is None:
         return None
     r = rf"(?:the )?(?P<name>{nrx})(?: routine)?"
@@ -616,7 +672,7 @@ def _match(text: str) -> tuple[str, dict] | None:
 
 
 # Ops that change something big: when a second hearing exists it must say the same.
-_ONLY_IF_SAME = ("leaving", "goodnight", "on", "run", "study", "create", "delete")
+_ONLY_IF_SAME = ("leaving", "goodnight", "on", "run", "study", "create", "delete", "schedule", "unschedule")
 
 
 def match(text: str, alt: str | None = None) -> tuple[str, dict] | None:
@@ -632,7 +688,7 @@ def match(text: str, alt: str | None = None) -> tuple[str, dict] | None:
     got = _match(text)
     if got is None:
         return None
-    if alt and alt.strip() and got[1].get("op") in _ONLY_IF_SAME:
+    if alt and alt.strip() and got[1].get("op") in _ONLY_IF_SAME and "say" not in got[1]:
         other = _match(alt)
         if other is None or other[0] != got[0] or other[1].get("op") != got[1].get("op"):
             return None           # the other hearing says something else: do nothing
@@ -659,11 +715,23 @@ def waiting() -> bool:
 
 
 def answer(text: str) -> tuple[str, dict] | None:
-    """His reply while `waiting()`: ("routine", {"op": "answer", "yes": bool}). Anything
-    that isn't a yes is a no (the draft or the delete is dropped). None when nothing waits."""
+    """His reply while `waiting()`: ("routine", {"op": "answer", "yes": bool}). Other words
+    are no reply: the question is dropped (never saved or deleted) and None lets them run as
+    the command they are (2026-12-25: "close popcorn" was taken for a "no")."""
     if not waiting():
         return None
-    return "routine", {"op": "answer", "yes": _is_yes(_norm(text))}
+    t = _norm(text)
+    yes = _is_yes(t)
+    if not yes and not _NO.match(t):
+        drop_question()
+        return None
+    return "routine", {"op": "answer", "yes": yes}
+
+
+def drop_question() -> None:
+    global _draft, _del_pending
+    with _lock:
+        _draft, _del_pending = None, None
 
 
 def _answer(yes: bool) -> str:
@@ -680,7 +748,9 @@ def _answer(yes: bool) -> str:
         with _lock:
             gone = _store["routines"].pop(name, None)
         _save()
-        return f"Deleted the {name} routine." if gone else f"There's no routine called {name}."
+        if not gone:
+            return f"There's no routine called {name}."
+        return f"Deleted the {name} routine" + (" and its schedule." if routineclock.forget(name) else ".")
     name = draft["name"]
     if not yes:
         return f"Didn't save {name}."
@@ -697,8 +767,8 @@ def waiting_ok(p: dict | None) -> bool:
 
 # ---- checking steps --------------------------------------------------------------------
 
-def _check_step(step: str) -> str | None:
-    """None when the step can run; else what is wrong (shown to him)."""
+def _check_step(step: str, seen: list | None = None) -> str | None:
+    """None when the step can run; else what is wrong (shown to him). seen: gets what was decided."""
     from .agent import hard_request
     hard = hard_request(step)
     if hard:
@@ -710,6 +780,8 @@ def _check_step(step: str) -> str | None:
     except Exception as e:
         return str(e).strip() or "I can't tell what to do"
     name = got[0] if got else None
+    if seen is not None and got:
+        seen.append(got)
     if not name or name in ("answer", "ask", "none", "ignore"):
         why = ""
         if got and isinstance(got[1], dict):
@@ -779,6 +851,14 @@ def _cancelled() -> bool:
         return False
 
 
+def _run_step(step: str) -> object:
+    _running.on = True
+    try:
+        return _hooks.run_command(step, source="routine")
+    finally:
+        _running.on = False
+
+
 def run(name: str, pre_allowed: bool = False, done: int = 0, oks: int = 0, free: bool = True, steps: list | None = None) -> object:
     """Run a saved routine, step by step through the normal pipeline. done, oks, steps: it goes on after these, as it was
     when he started it. free False: what can't be taken back asks by itself, his "allowed" isn't for it any more."""
@@ -799,7 +879,7 @@ def run(name: str, pre_allowed: bool = False, done: int = 0, oks: int = 0, free:
             lines.append(f"{i}. {_title(step)}: refused, that's something I never do.")
             break
         try:
-            r = _hooks.run_command(step, source="routine")
+            r = _run_step(step)
         except Exception as e:
             lines.append(f"{i}. {_title(step)}: failed ({str(e).strip() or 'error'}).")
             break
@@ -889,8 +969,14 @@ def study_left() -> float | None:
     return None
 
 
-def study_start(minutes: int | None = None) -> str:
+def _watch_study() -> None:
     global _study_thread
+    _study_stop.clear()
+    _study_thread = threading.Thread(target=_study_watch, daemon=True, name="jarvis-study")
+    _study_thread.start()
+
+
+def study_start(minutes: int | None = None) -> str:
     if not timers.enabled():
         return "Timers are off, so study mode can't start."
     left = study_left()
@@ -918,9 +1004,7 @@ def study_start(minutes: int | None = None) -> str:
                 log.warning("routines: study step %r failed", cmd, exc_info=True)
         lines.append(f"Playing {pl} on Spotify.")
     lines.append("I'll nudge you once if YouTube or Netflix comes up.")
-    _study_stop.clear()
-    _study_thread = threading.Thread(target=_study_watch, daemon=True, name="jarvis-study")
-    _study_thread.start()
+    _watch_study()
     return "\n".join(lines)
 
 
@@ -1116,6 +1200,18 @@ def plan(name: str, args: dict | None = None):
         return Plan("Routines", guard(_list_text))
     if op == "show":
         return Plan(f"Routine  ·  {rname}", guard(lambda: _show_text(rname)))
+    if op in ("schedule", "unschedule") and a.get("say"):
+        return Plan("Routine  ·  schedule", guard(lambda: str(a["say"])))
+    if op == "schedule":
+        return Plan(f"Routine  ·  schedule {rname}", guard(lambda: routineclock.schedule(
+            rname, float(a.get("at_ts") or 0), str(a.get("repeat") or ""), str(a.get("at") or ""))))
+    if op == "unschedule":
+        return Plan(f"Routine  ·  unschedule {rname}", guard(lambda: routineclock.unschedule(
+            rname, list(a.get("days") or []), str(a.get("at") or ""))))
+    if op == "scheduled":
+        return Plan("Scheduled routines", guard(routineclock.list_text))
+    if op == "skip":
+        return Plan("Routine  ·  skip", guard(routineclock.skip))
     if op == "leaving":
         return Plan("Routine  ·  I'm leaving", guard(leaving))
     if op == "study":

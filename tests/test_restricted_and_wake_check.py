@@ -13,7 +13,7 @@ from unittest import mock
 
 import numpy as np
 
-from jarvis import agent, island, overlay
+from jarvis import agent, island, listener, overlay
 from jarvis import app as app_mod
 from jarvis.listener import Listener, is_soft_wake, wake_heard_ok
 from test_island import OverlayStateTest, setUpModule, tearDownModule  # noqa: F401
@@ -201,7 +201,8 @@ class FlashTest(unittest.TestCase):
             a._flash(agent.HARD_MSG)
         a.overlay.restricted.assert_called_once_with(agent.HARD_MSG)
         a.overlay.message.assert_not_called()
-        sleep.assert_called_once_with(a.RESTRICTED_S)
+        # Long enough to read its 29 words (2026-12-25: it went after 3.5 s).
+        sleep.assert_called_once_with(len(agent.HARD_MSG.split()) / 3.0)
 
     def test_other_messages_are_not(self):
         a = self.make()
@@ -435,6 +436,46 @@ class WakeGateTest(unittest.TestCase):
         self.assertEqual(lis._wake_gate(mock.Mock()), "")
         self.assertEqual(lis.state, "listening")
 
+    # His "Hey Jarvis" at 0.990, heard as "Hey, John." while ElevenLabs couldn't be reached.
+    DOWN = {"whisper": "Hey, John.", "scribe_error": "ScribeError: couldn't connect"}
+    MUSIC = {"unsure": True, "needs_yes": True, "personal": 0.990, "echo": "unknown",
+             "pc_playing": True, "room": "voice"}
+
+    def test_a_near_sound_with_the_cloud_down_stays_unsure(self):
+        lis = self.gated(self.DOWN)
+        lis._wake_meta = dict(self.MUSIC)
+        with self.assertLogs("jarvis", "INFO") as logs:
+            self.assertEqual(lis._wake_gate(mock.Mock()), "")
+        self.assertIn("couldn't connect", logs.output[0])
+        self.assertEqual(lis.state, "listening")
+        self.assertTrue(lis._unsure and lis._wake_meta["unsure"])
+        self.assertIsNone(listener.wake_drop_reason(lis._wake_meta))      # his words may run
+        # The words ended before the check did: the same.
+        ev, meta = threading.Event(), dict(self.MUSIC)
+        ev.set()
+        Listener._settle_wake(meta, (ev, dict(self.DOWN)), wait_s=0.01)
+        self.assertTrue(meta["unsure"])
+        self.assertIsNone(listener.wake_drop_reason(meta))
+
+    def test_everything_else_with_the_cloud_down_stays_a_no(self):
+        for box, meta in ((dict(self.DOWN, whisper="Hey guys, it's"), self.MUSIC),
+                          (dict(self.DOWN, whisper="This is happening because"), self.MUSIC),
+                          (dict(self.DOWN, whisper="John is here."), self.MUSIC),
+                          ({"whisper": "Hey, John.", "scribe": "Hey, John."}, self.MUSIC),
+                          (self.DOWN, dict(self.MUSIC, personal=0.8)),
+                          (self.DOWN, dict(self.MUSIC, echo="echo")),
+                          # A video's own line: "Hey, Jack." / "Close the tab." ran.
+                          (dict(self.DOWN, whisper="Hey, Jack."), dict(self.MUSIC, room="pc")),
+                          (self.DOWN, dict(self.MUSIC, room="unsure")),
+                          (self.DOWN, dict(self.MUSIC, room=None))):
+            lis = self.gated(box)
+            lis._wake_meta = dict(meta)
+            self.assertEqual(lis._wake_gate(mock.Mock()), "drop", (box, meta))
+            ev, meta = threading.Event(), dict(meta)
+            ev.set()
+            Listener._settle_wake(meta, (ev, dict(box)), wait_s=0.01)
+            self.assertIsNotNone(listener.wake_drop_reason(meta), box)
+
     def test_settle_marks_a_clear_no(self):
         ev = threading.Event()
         ev.set()
@@ -445,6 +486,58 @@ class WakeGateTest(unittest.TestCase):
         meta = {"unsure": True}
         Listener._settle_wake(meta, (ev, {"scribe_error": "net", "left": 0}), wait_s=0.01)
         self.assertFalse(meta.get("not_jarvis"))
+
+
+class SecondLookTest(unittest.TestCase):
+    """25 Dec 2026: his model fires before "Jarvis" is over, the stock one 80-240 ms later. An
+    unsure wake's box then comes at once; the check still decides if anything runs."""
+    def look(self, scores, box=None):
+        lis = WakeGateTest.gated(self, box or {}, done=box is not None)
+        lis._wake_check[1].update(box or {})
+        lis._look, lis.wake = 3, mock.Mock()
+        for s in scores:
+            if lis._look:                        # as _listen_step does
+                lis._second_look(s)
+        return lis
+
+    def test_the_stock_model_shows_the_box_and_nothing_else(self):
+        lis = self.look([0.2, 0.6, 0.8])
+        lis.overlay.listening.assert_called_once_with(None)
+        self.assertFalse(lis._no_box)
+        self.assertTrue(lis._unsure and lis._wake_meta["unsure"])     # still unsure
+        lis.wake.reset.assert_called_once()
+
+    def test_a_no_after_it_still_drops_and_hides_the_box(self):
+        lis = self.look([0.6], {"whisper": "Yeah.", "scribe": "Yeah."})
+        self.assertEqual(lis._wake_gate(mock.Mock()), "drop")
+        lis.overlay.hide.assert_called_once()
+
+    def test_a_yes_after_it_draws_no_second_box(self):
+        lis = self.look([0.6], {"ok": "whisper: Hey Jarvis."})
+        self.assertEqual(lis._wake_gate(mock.Mock()), "sure")
+        lis.overlay.listening.assert_called_once()
+
+    def test_not_under_the_level_nor_after_240_ms(self):
+        for scores in ([0.4, 0.49, 0.49], [0.1, 0.1, 0.1, 0.9]):
+            lis = self.look(scores)
+            lis.overlay.listening.assert_not_called()
+            lis.wake.reset.assert_called_once()
+
+    def test_only_with_the_pc_silent_and_a_voice_in_the_room(self):
+        from tests.test_wake_while_playing import make, step
+        def looks(mine, stock, verdict="voice", **kw):
+            lis = make(mine, stock, **kw)
+            lis.echo.judge = lambda: (verdict, 1.0)
+            step(lis)
+            return lis._look
+        silent = {"playing": False, "media": False}
+        self.assertEqual(looks(0.99, 0.04, **silent), 3)
+        self.assertEqual(looks(0.99, 0.04), 0)                         # a video plays
+        self.assertEqual(looks(0.99, 0.04, media=False), 0)            # any other sound
+        for verdict in ("unknown", "echo"):
+            self.assertEqual(looks(0.99, 0.04, verdict, **silent), 0)
+        self.assertEqual(looks(0.0, 0.32, **silent), 0)                # soft: the stock one alone
+        self.assertEqual(looks(0.99, 0.2, **silent), 0)                # sure already
 
 
 class SoftWakeTest(unittest.TestCase):

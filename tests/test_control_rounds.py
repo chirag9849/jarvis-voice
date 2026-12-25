@@ -310,6 +310,94 @@ class TheBox(Base):
                          'e2 number box "Copies"\ne3 button "Send now" [disabled]')
 
 
+CATS = [{"id": "e20", "label": "Subscribe", "role": "button"}, {"id": "e21", "label": "Share", "role": "button"}]
+
+
+class AfterASwitch(Base):
+    """The page he ordered it to go to: its names come with the result, so it needn't be listed first (25 Dec 2026)."""
+    AT_CATS = {**KILN, "elements": {**KILN["elements"], "t2": CATS}}
+    AT_CLAUDE = {**KILN, "tabs": [dict(t, showing=t["id"] == "t2") for t in KILN["tabs"]]}
+
+    def goes(self, words, tab, world, step, listed, **sw):
+        """Claude switches, then does `step` as soon as it has been told of the control `listed`, and lists the page when it wasn't."""
+        def mind(told, results):
+            seen = str(self.claude.asked[-1]["messages"])
+            if not results:
+                return [("switch", {"id": tab})]
+            if step[0] in self.ran:
+                return THERE
+            return [step] if listed in seen else [("elements", {"next": [step[0]]})]
+        self.begin(mind, world, **sw)
+        return self.say(words)
+
+    def test_a_press_there_needs_no_list(self):
+        for words in ("go to the youtube tab and press subscribe", "go to the youtube tab and subscribe"):
+            out = self.goes(words, "t2", self.AT_CATS, ("click", {"id": "e20"}), "Subscribe\"")
+            self.assertEqual((out.kind, self.ran), ("done", ["switch", "click"]), words)
+            self.assertIn('e20 button "Subscribe"', self.told(1))
+            self.assertIn("<from_screen>", self.told(1))
+            self.assertEqual(self.conv._called.get("e20"), "Subscribe")          # the gate knows what it presses
+
+    def test_writing_there_needs_no_list(self):
+        for box in ("off", "on"):
+            out = self.goes("go to the claude tab and write garlic naan in it", "t1", self.AT_CLAUDE,
+                            ("type_text", {"id": "e10", "text": "garlic naan", "enter": True}), "Write your prompt", box=box)
+            self.assertEqual((out.kind, self.ran), ("done", ["switch", "type_text"]), box)
+            self.assertNotIn("Glaze recipes", self.told(1))      # only the box and the button that sends
+
+    def test_nothing_of_a_private_page_or_of_one_he_does_not_point_at(self):
+        mail = {**KILN, "tabs": [*KILN["tabs"], {"id": "t4", "win": "w1", "pos": 4, "site": "gmail", "title": "Inbox - Gmail"}],
+                "elements": {"t4": [{"id": "e30", "label": "Reply to Asha", "role": "button"}]}}
+        self.goes("go to the gmail tab and press reply", "t4", mail, ("click", {"id": "e30"}), "Reply to Asha")
+        self.assertNotIn("Asha", self.told(1))
+        for words in ("go to the youtube tab, it is too loud in here", "go to the youtube tab and don't press anything"):
+            self.goes(words, "t2", self.AT_CATS, ("volume", {"level": 20}), "t2")
+            self.assertFalse(any("Subscribe" in str(q["messages"]) for q in self.claude.asked), words)
+
+    def test_nothing_of_a_chat_between_people(self):
+        """Whose chat is open has to be seen first: the box alone sent a message to the wrong person (review, 25 Dec 2026)."""
+        for site, title in (("whatsapp", "WhatsApp"), ("", "Rohan - Messenger"), ("linkedin", "Messaging | LinkedIn"), ("", "Some page")):
+            chat = {**KILN, "tabs": [*KILN["tabs"], {"id": "t4", "win": "w1", "pos": 4, "site": site, "title": title}],
+                    "elements": {"t4": [{"id": "e30", "label": "Type a message", "role": "text box"}, {"id": "e31", "label": "Send", "role": "button"}]}}
+            for words in ("go to that tab and tell Priya I am late", "go to that tab and write I am late", "go to that tab and press send"):
+                self.goes(words, "t4", chat, ("type_text", {"id": "e30", "text": "I am late", "enter": True}), "Type a message", box="on")
+                self.assertNotIn("Type a message", self.told(1), (title, words))
+                self.assertNotIn("e31", self.told(1), (title, words))
+
+    def test_only_right_after_the_switch(self):
+        def mind(told, results):
+            return [("switch", {"id": "t2"}), ("volume", {"level": 30})] if not results else THERE
+        self.begin(mind, self.AT_CATS)
+        self.say("go to the youtube tab and press subscribe, volume 30")
+        self.assertNotIn("Subscribe", self.told(1))
+
+
+class SoundsLikeClose(Base):
+    """25 Dec 2026: "clothes the reddit tab" was searched for."""
+
+    def hears(self, words, alt="", world=KILN):
+        def mind(told, results):
+            if results:
+                return THERE
+            return [("close", {"ids": ["t3"]})] if "\"close\"" in told else [("search", {"query": words})]
+        self.begin(mind, world)
+        return self.say(words, **({"alt": alt} if alt else {}))
+
+    def test_what_he_names_is_open(self):
+        for words in ("clothes the zomato tab", "Clothes zomato.", "please clause the dosa tab", "clothes this tab", "okay jarvis cloths the zomato one"):
+            self.hears(words)
+            self.assertEqual(self.ran, ["close"], words)
+
+    def test_clothes_stay_clothes(self):
+        shop = {**KILN, "tabs": [*KILN["tabs"], {"id": "t4", "win": "w1", "pos": 4, "site": "myntra", "title": "Clothes for men - Myntra"}]}
+        for words, world in (("clothes, show me some on zomato", KILN), ("clothes and shoes from zomato", KILN), ("clothes sale zomato", KILN),
+                             ("clothes are still in the machine", KILN), ("clothes for a wedding", KILN), ("clothes the reddit tab", KILN),
+                             ("put on some clothes", KILN), ("search clothes on zomato", KILN), ("clothes tab on myntra", shop),
+                             ("cloud tab next to zomato", KILN), ("clothes", KILN)):
+            self.hears(words, world=world)
+            self.assertNotIn("\"close\"", self.told(0), words)
+
+
 class SearchFor(unittest.TestCase):
     """find=ends: a search and a tab he asked to see end with their deed, whatever word he used."""
 

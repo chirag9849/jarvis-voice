@@ -8,6 +8,7 @@ programs (the llama.cpp server in runtime/) are not listed: they are for the PC.
 Files that already exist are skipped. Nothing here runs from the cloud setup hook.
 """
 import bz2
+import hashlib
 import sys
 import tarfile
 import urllib.parse
@@ -22,11 +23,34 @@ SHERPA = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
 MODELS = {
     "qwen3-4b-instruct": (2382, "file", "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/"
                           "resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf"),
+    "parakeet-tdt-0.6b-v3": (672, "tar", f"{SHERPA}/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2"),
     "parakeet-tdt-0.6b-v2": (460, "tar", f"{SHERPA}/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2"),
     "nemotron-streaming-0.6b": (442, "tar", f"{SHERPA}/asr-models/"
                                 "sherpa-onnx-nemotron-speech-streaming-en-0.6b-160ms-int8-2026-04-25.tar.bz2"),
     "wespeaker-campp": (28, "file", f"{SHERPA}/speaker-recongition-models/wespeaker_en_voxceleb_CAM%2B%2B_LM.onnx"),
     "silero-vad": (1, "file", f"{SHERPA}/asr-models/silero_vad.onnx"),
+}
+
+# Checked before unpacking (the release page's own digest, 2026-12-25).
+SHA256 = {"parakeet-tdt-0.6b-v3": "45894326b0394a80b928be7f80dad937e94275acd0ebbd8de356c95f4d539f9d"}
+
+# v3 as plain files at one fixed commit, fetched first; the archive above is the second source.
+# Same as FIXED in scripts/setup_models.py (tokens.txt last).
+FIXED = {
+    "parakeet-tdt-0.6b-v3": (
+        "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/"
+        "resolve/1b9656b62082e659d631466eedad15e7fa75b2e0/",
+        dict(reversed(line.split()) for line in """
+            75746d7d8c3c386eb12e4a853f97bc821c577f2635aba078777ed3466c5dfd2f  encoder.int8.onnx
+            0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5  decoder.int8.onnx
+            cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98  joiner.int8.onnx
+            41d5e71b3591642eff088151efd7acd4e750124cc0054c8ba9fa3245187a4804  bpe.vocab
+            36d3c4845b9808a1656a2a2e92d884590e2db94389e6fe559643291ae0cd3710  test_wavs/de.wav
+            148b936b43ce7c546a866e64da059f0458aee2d65e617f16e9d94f06e8d99ed6  test_wavs/en.wav
+            49fd2cfa4b62db7068143c582b35de9d31ec2733495ece3611105131d21de06c  test_wavs/es.wav
+            b59be4349b92d344fb903677165eaf4694025d1ab119c608726ecbcb3164b528  test_wavs/fr.wav
+            d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d  tokens.txt
+        """.strip().splitlines())),
 }
 
 # Never fetched: they are the owner's own or hold his data. They stay on the PC.
@@ -50,6 +74,25 @@ def present(name: str, models_dir: Path) -> bool:
     if kind == "file":
         return (Path(models_dir) / fname).exists()
     return (Path(models_dir) / f".done-{fname}").exists()   # same marker as scripts/setup_models.py
+
+
+def check(path: Path, digest: str) -> None:
+    with path.open("rb") as f:
+        got = hashlib.file_digest(f, "sha256").hexdigest()
+    if got != digest:
+        path.unlink()
+        raise ValueError("not the expected file (SHA-256); deleted")
+
+
+def get_fixed(name: str, models_dir: Path, downloader) -> None:
+    base, files = FIXED[name]
+    archive = file_name(MODELS[name][2])
+    for rel, digest in files.items():
+        dest = models_dir / archive.removesuffix(".tar.bz2") / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        downloader(base + rel, dest)
+        check(dest, digest)
+    (models_dir / f".done-{archive}").touch()
 
 
 def urllib_download(url: str, dest: Path) -> None:
@@ -82,10 +125,19 @@ def get(name: str, models_dir: Path, downloader, out) -> int:
         return 0
     models_dir = Path(models_dir)
     models_dir.mkdir(parents=True, exist_ok=True)
-    out(f"Downloading {name}, about {size} MB, from {url}")
+    out(f"Downloading {name}, about {size} MB, from {FIXED[name][0] if name in FIXED else url}")
+    if name in FIXED:
+        try:
+            get_fixed(name, models_dir, downloader)
+            out(f"Done: {name}")
+            return 0
+        except Exception as exc:
+            out(f"The fixed copy failed ({type(exc).__name__}: {exc}). Trying the release page: {url}")
     dest = models_dir / file_name(url)
     try:
         downloader(url, dest)
+        if name in SHA256:
+            check(dest, SHA256[name])
         if kind == "tar":
             unpack(dest, models_dir)
             dest.unlink()
@@ -100,7 +152,8 @@ def get(name: str, models_dir: Path, downloader, out) -> int:
 def table(models_dir: Path, out) -> None:
     out(f"{'name':26} {'size MB':>8}  {'status':8} source")
     for name, (size, _kind, url) in MODELS.items():
-        out(f"{name:26} {size:>8}  {'present' if present(name, models_dir) else 'missing':8} {url}")
+        source = FIXED[name][0] if name in FIXED else url
+        out(f"{name:26} {size:>8}  {'present' if present(name, models_dir) else 'missing':8} {source}")
     out(PERSONAL_NOTE)
 
 

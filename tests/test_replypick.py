@@ -10,6 +10,8 @@ from jarvis import replypick as rp
 
 NETS = ["NBX-YL", "NBX-Guest", "Home 5G"]
 WIFI_Q = "Which network: NBX-YL, NBX-Guest, Home 5G?"
+SPEAKERS = ["Voicemeeter Input", "Sound Slick IV headphones", "iFi HD+ speakers", "Line"]
+SPEAKER_Q = "Which speaker: " + ", ".join(SPEAKERS) + "?"
 
 
 class FakeClient:
@@ -67,6 +69,20 @@ class Local(Base):
         self.assertEqual(rp.local("air pods", None, devs).choice, "AirPods Pro")
         self.assertEqual(rp.local("display port", None, ["HDMI 1", "DisplayPort"]).choice,
                          "DisplayPort")
+
+    def test_a_speaker_number_as_said(self):
+        # 2026-12-25 (his 15 Dec): "Sound Slick 4" / "Sounds like four" after "Which
+        # speaker?" was refused, the list says IV.
+        for said, alt in (("Sound Slick 4.", "Sounds like four."), ("SoundClick 4", None),
+                          ("sound click four", None)):
+            with self.subTest(said=said):
+                self.assertEqual(rp.local(said, alt, SPEAKERS).choice,
+                                 "Sound Slick IV headphones")
+        for said in ("Sounds like one", "my TV", "Bluetooth"):
+            with self.subTest(said=said):
+                self.assertIsNone(rp.local(said, None, SPEAKERS))
+        # By sound, so a strict list (PC controls) never takes it.
+        self.assertIsNone(rp.local("SoundClick 4", None, SPEAKERS, strict=True))
 
     def test_no_clear_winner(self):
         self.assertIsNone(rp.local("NBX", None, NETS))           # fits two
@@ -250,6 +266,18 @@ class AppWiring(Base):
         self.assertEqual(got, want)
         self.assertEqual(entry["followup"]["kind"], "option")
         self.assertEqual(entry["reply_pick"]["how"], "exact")
+
+    def test_the_speaker_reply_is_read_with_the_request(self):
+        said = "Change my speaker to SoundClick 4: Sound Slick IV headphones"
+        want = ("audio_output", {"device": "Sound Slick IV headphones"})
+        for reply in ("Sound Slick 4.", "Sounds like four.", "sound click four"):
+            with self.subTest(reply=reply):
+                calls, got, entry = self.run_app(reply, SPEAKER_Q,
+                                                 "Change my speaker to SoundClick 4.",
+                                                 {said: want})
+                self.assertEqual(calls, [(said, False)])
+                self.assertEqual(got, want)
+                self.assertIn(entry["reply_pick"]["how"], ("part", "exact", "sound"))
 
     def test_model_step_in_the_app(self):
         fake = FakeClient("3")

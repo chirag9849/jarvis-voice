@@ -1,6 +1,7 @@
 """Play / pause exactly the app meant (2026-11-17): "Play Netflix" got "I can't", and the
 global media key went to a headphone keep-alive instead of Netflix or Spotify."""
 import unittest
+from dataclasses import replace
 from unittest import mock
 
 from jarvis import brain, browser, media, netflix_flow, tools
@@ -47,6 +48,9 @@ class FakeSessions:
 
     def act(self, cmd, s):
         self.done.append((cmd, s.label()))
+        # Windows' list follows; a browser's video may take "play" and stay paused.
+        now = {"pause": "Paused", "play": "" if s.browser else "Playing"}.get(cmd)
+        self._s = [replace(x, status=now) if now and x == s else x for x in self._s]
         return True
 
     def pause(self, sessions):

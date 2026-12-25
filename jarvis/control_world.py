@@ -986,7 +986,7 @@ class World:
         from .control_own import Owner
         self.owner = Owner(self, browser())      # which tab was ours, when no whole read ends in time
         self._read_logged = -1e9
-        self._late: tuple | None = None          # an open handed back early: (items key, order, launched at, what for)
+        self._late: tuple | None = None          # an open handed back early: (order, launched at, [(item's key, what for)], what was there)
         self._stop_watch: threading.Event | None = None
         self.map = None                          # control_watch.Watch, while the mode is open
         self.looks = None                        # See, which reads the page for it
@@ -1349,7 +1349,7 @@ class World:
         acting = False
         was, self._mine.cancel = getattr(self._mine, "cancel", None), cancel
         try:
-            self._look()                         # where he is now, before anything changes
+            self._look_first()                   # where he is now, before anything changes
             order = str(getattr(said, "request", "") or said)
             if order and order not in self._orders[-1:]:
                 self._orders = [*self._orders, order][-60:]
@@ -1603,9 +1603,45 @@ class World:
             out.append(i)
         return out
 
+    def _within(self, go, end: float) -> tuple[bool, object]:
+        """go() only looks: on a thread of its own, so that one window that doesn't answer holds up neither the wait nor
+        his "stop". (False, None): not over by `end`, or LAST_S after he stopped it; nobody waits for it any more."""
+        if getattr(self.pc, "sync", False):
+            return True, go()
+        got, failed, over, halted = [], [], threading.Event(), False
+
+        def run():
+            try:
+                got.append(go())
+            except Exception as e:
+                failed.append(e)
+            finally:
+                over.set()
+        threading.Thread(target=run, daemon=True, name="control-world-look").start()
+        while not over.wait(0.02):
+            if not halted and self._stopped():
+                halted, end = True, min(end, self.pc.clock() + LAST_S)
+            if self.pc.clock() >= end:
+                return False, None
+        if failed:
+            raise failed[0]
+        return True, got[0]
+
+    def _look_first(self) -> State:
+        """The look before something is done. A window that hangs, or an earlier look still held up by it: nothing is
+        done blindly, and "stop" is heard."""
+        known, s = self._within(self._look, self.pc.clock() + OPEN_WAIT_S)
+        if known:
+            return s
+        if self._stopped():
+            raise Halted
+        raise Problem("A window isn't answering, so I can't see what is open. Nothing was done: try it again in a moment.")
+
     def _await(self, done, wait_s: float) -> tuple[State, str, tuple[float, int, float]]:
         """_until for something that was started: between full looks (a long tab strip is slow to read) only the
         window in front and its title are asked. done(state, waited) -> "" or why the wait is over.
+        A look that isn't over in time ends the wait, "unproven": what was last seen, with nothing in front and no
+        tabs read, so nothing is claimed from it.
         -> the last look, why, (seconds waited, full looks, the slowest one)."""
         start = self.pc.clock()
         end = start + wait_s
@@ -1613,14 +1649,21 @@ class World:
         while True:
             if not halted and self._stopped():
                 halted, end = True, min(end, self.pc.clock() + LAST_S)
+            t0 = self.pc.clock()
             try:
-                now = self.pc.front_key()
+                known, now = self._within(self.pc.front_key, max(end, t0 + LAST_S))
             except Exception:
-                now = object()                   # not known: look
+                known, now = True, object()      # not known: look
             over = self.pc.clock() >= end
-            if s is None or over or now != key or self.pc.clock() - at >= max(LOOK_EVERY_S, 2 * took):
-                key, t0 = now, self.pc.clock()
-                s = self._look()
+            if not known or s is None or over or now != key or self.pc.clock() - at >= max(LOOK_EVERY_S, 2 * took):
+                if known:
+                    key, t0 = now, self.pc.clock()
+                    known, seen = self._within(self._look, max(end, t0 + LAST_S))
+                if not known:
+                    at = self.pc.clock()
+                    return replace(s or self._state, tabs_ok=False, front="", showing=""), \
+                        "stopped" if self._stopped() else "unproven", (at - start, looks, max(slowest, at - t0))
+                s = seen
                 at = self.pc.clock()
                 took, looks = at - t0, looks + 1
                 slowest = max(slowest, took)
@@ -1677,22 +1720,36 @@ class World:
         empty = {t.id for t in before.tabs if _BLANK.match(t.title or "")}
         front0 = before.looking_at()
         order = self._orders[-1] if self._orders else ""
-        key = tuple(str(items[0].get(k) or "").strip().lower() for k in ("kind", "name", "folder"))
-        late_one = self._late if len(items) == 1 and not items[0].get("new") else None
-        again = late_one is not None and late_one[:2] == (key, order) and self.pc.clock() - late_one[2] < LATE_S
-        self._late = None
+        items = items[:8]
+        keys = [(*(str(i.get(k) or "").strip().lower() for k in ("kind", "name", "folder")), bool(i.get("new")))
+                for i in items]
+        late_one = self._late if self._late and self._late[0] == order and self.pc.clock() - self._late[1] < LATE_S else None
+        waits: dict[int, tuple] = {}             # which of these were started already -> what for
+        left = list(late_one[2]) if late_one else []
+        for n, key in enumerate(keys):
+            if (hit := next((x for x in left if x[0] == key), None)) is not None:
+                left.remove(hit)
+                waits[n] = hit[1]
+        again = bool(items) and len(waits) == len(items)
+        self._late = late_one if waits and not again else None
+        launched: list[tuple] = []               # (key, what for)
         wants, lines, ok, which = [], [], True, ""
         shown_now, notes = [], {}                # files that were open already; path -> its others
         odd: dict[str, str] = {}                 # path -> what it is: he is asked first
-        items, rest = items[:8], []              # rest: what "terminate" left undone
+        rest: list[str] = []                     # what "terminate" left undone
         for n, it in enumerate(items):
             kind, name = str(it.get("kind") or "app"), str(it.get("name") or "").strip()
             shown, by_id = name, name.lower() in self._files
             try:
                 if again:                        # handed back early: waited for on, not started twice
-                    started, (want, before, had, empty, front0) = late_one[2], late_one[3]
+                    started, (before, had, empty, front0) = late_one[1], late_one[3]
                     had, empty = set(had), set(empty)
-                    wants.append(want)
+                    wants.append(waits[n])
+                    launched.append((keys[n], waits[n]))
+                    continue
+                if n in waits:                   # beside something new: what was there then is not what is there now
+                    ok = False
+                    lines.append(f"{waits[n][2]} was started a moment ago, so it isn't started twice. Open it on its own to wait for it.")
                     continue
                 if by_id:
                     name = self._files[name.lower()]
@@ -1737,6 +1794,7 @@ class World:
                 started = self.pc.clock()
                 got = self._act("launch", kind, name, bool(it.get("new")))
                 wants.append((kind, name, shown, got or ""))
+                launched.append((keys[n], wants[-1]))
             except Halted:
                 rest = [str(i.get("name") or i.get("folder")) for i in items[n:]]
                 break
@@ -1822,8 +1880,8 @@ class World:
                         line += f" {called()}'s tabs couldn't be read."
                     if seen is not None:
                         line += f" In front now: {label(seen)} ({seen.id}), which I can't tell is it."
-                    if len(wants) == 1:
-                        self._late = (key, order, started, (w, before, *at_start, front0))
+                    if self._late is None or self._late[2] is launched:
+                        self._late = (order, started, launched, (before, *at_start, front0))
                         line += " Opening it again now only waits longer and starts nothing twice."
                 lines.append(line)
                 continue
@@ -2961,6 +3019,7 @@ class World:
 
     def _bring_back(self, ids: list[str]) -> Done:
         lines, opened, ok = [], [], True
+        late = False                             # one may still come: he, or Claude, looks before it is asked for again
         unsure: list[str] = []                   # back, but not surely what we brought: never closed for that
         for n, i in enumerate(ids):
             g = next((g for g in self._closed if g.id == i), None)
@@ -2968,7 +3027,14 @@ class World:
                 ok = False
                 lines.append(f"{i} is not in my list of closed things.")
                 continue
-            s0 = self._look()
+            try:
+                s0 = self._look_first()
+            except Halted:
+                break
+            except Problem as e:
+                ok = False
+                lines.append(f"{label(g.what)} was not brought back. {e}")
+                break
             had = {x.id for x in [*s0.windows, *s0.tabs]}
             newest = [c for c in self._closed if isinstance(c.what, Tab)][-1:] == [g]
             try:
@@ -2992,9 +3058,9 @@ class World:
             self._log_wait(f"reopen tab={int(tab)}", s0, s, had, why, how)
             x = back(s)
             if x is None:
-                ok = False
-                lines.append(f"{label(g.what)} did not come back" + (
-                    ", or not yet." if self._stopped() else "." if s.tabs_ok or not tab else
+                ok, late = False, True
+                lines.append(f"{label(g.what)} did not come back, or not yet" + (
+                    "." if self._stopped() else ": look before asking again." if s.tabs_ok or not tab else
                     f", or {called()}'s tabs couldn't be read: look before asking again."))
                 continue
             self._closed = [c for c in self._closed if c is not g]
@@ -3010,7 +3076,7 @@ class World:
             ok = False
             lines.append(self._halt(len(opened) + len(unsure), len(ids), "brought back", [
                 f"{label(g.what)} ({g.id})" for g in self._closed if g.id in ids]))
-        return Done(ok, " ".join(lines), changed=[*opened, *unsure], opened=opened,
+        return Done(ok, " ".join(lines), changed=[*opened, *unsure], opened=opened, unsure=late,
                     undo=self._way_back(self._state, opened) if opened else None)
 
     # ---- arrange
@@ -3352,6 +3418,9 @@ class World:
         if why:
             return Done(False, why, ask="" if why.startswith("No ") else why, need="choice")
         r = next(x for x in self.pc.timer_records() if x["id"] == which["id"])
+        if r.get("repeat"):                      # changed, it would ring once and the series would be gone
+            return Done(False, f"Not changed: {r['label']} comes {r['repeat']}. Cancel it, then say the new one, "
+                               "like \"remind me every day at 8 to ...\".")
         reminder, back = r["kind"] == "reminder", lambda: self._act("timer_put_back", [r])
         try:
             secs = float(a.get("minutes") or 0) * 60 + float(a.get("seconds") or 0)
@@ -3442,6 +3511,17 @@ class World:
             return Done(False, "No timers running.")
         latest = next((i for i in reversed(self._timers) if any(r["id"] == i for r in there)), "")
         words = [str(said), *([said.alt] if getattr(said, "alt", "") else [])]
+        from .timers import stay_text
+        for r in there:                          # "the daily reminder", "the repeating one" name it too
+            if r.get("repeat"):
+                r["words"] += f" {r['repeat']} repeating" + " daily" * (r["repeat"] == "every day")
+        stay, every = control_timer.repeat_stays(there, str(a.get("name") or ""), words)
+        there = [r for r in there if r not in stay]
+        if every and control_timer.only_reminders(words):    # "all my reminders" is not the pasta timer
+            there = [r for r in there if r.get("kind") == "reminder"]
+        kept = stay_text(stay) if every or not there else ""
+        if not there:
+            return Done(False, f"Nothing was cancelled.{kept}")
         gone, why, yes = control_timer.meant(there, str(a.get("name") or "").strip(), bool(a.get("all")), words,
                                              str(getattr(said, "request", "") or ""), latest)
         ids = [r["id"] for r in gone]
@@ -3466,7 +3546,7 @@ class World:
                             if len(now) > 1 else f"Set again, with the time it had: {now[0]['label']}.")
             off = [r for r in now if r not in left]
             return Done(not left, (f"Cancelled {control_timer.listed(off)}." if off else "Nothing was cancelled.") +
-                        (f" Still set: {'; '.join(rest)}." if rest else ""), undo=back if off else None)
+                        (f" Still set: {'; '.join(rest)}." if rest else "") + kept, undo=back if off else None)
         if not why:
             return go()
         if not yes:

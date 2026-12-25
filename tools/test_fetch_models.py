@@ -1,11 +1,13 @@
 """Tests for tools/fetch_models.py with a fake downloader. No network."""
 import bz2
+import hashlib
 import io
 import sys
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fetch_models as fm  # noqa: E402
@@ -58,6 +60,20 @@ class FetchModelsTests(unittest.TestCase):
         self.assertTrue((self.dir / "pack" / "model.onnx").exists())
         self.go("--get", "parakeet-tdt-0.6b-v2")
         self.assertEqual(len(self.calls), 1)
+
+    def test_v3_comes_from_the_fixed_files(self):
+        digest = hashlib.sha256(b"x").hexdigest()
+        fixed = {"parakeet-tdt-0.6b-v3": ("https://fixed/", {"test_wavs/en.wav": digest, "tokens.txt": digest})}
+        with mock.patch.dict(fm.FIXED, fixed):
+            self.assertEqual(self.go("--get", "parakeet-tdt-0.6b-v3"), 0)
+            self.assertEqual(self.go("--get", "parakeet-tdt-0.6b-v3"), 0)      # the marker: not again
+        self.assertEqual(self.calls, ["https://fixed/test_wavs/en.wav", "https://fixed/tokens.txt"])
+        self.assertTrue((self.dir / "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8" / "tokens.txt").exists())
+
+    def test_an_archive_that_is_not_the_expected_one_is_deleted(self):
+        self.assertEqual(self.go("--get", "parakeet-tdt-0.6b-v3"), 1)      # the fake one
+        self.assertFalse((self.dir / "pack").exists())
+        self.assertFalse(list(self.dir.rglob("*.tar.bz2")))
 
     def test_never_fetches_personal_files(self):
         for name in ("hey_jarvis.onnx", "voiceprint.npz", "data", "memory"):

@@ -29,7 +29,7 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 
-from . import control_job, control_order, control_stop, control_words
+from . import control_job, control_meant, control_order, control_stop, control_words
 
 DEFAULTS = {
     "enabled": False,
@@ -135,6 +135,7 @@ class Task:
     stopped: bool = False      # the order that ran was ended for it (drop_current)
     born: float = field(default_factory=time.monotonic)
     holds: list = field(default_factory=list)    # orders that stand still until Claude knows which one these words are about
+    stepped: float = 0.0       # when its last step began
 
 
 @dataclass(frozen=True)
@@ -666,6 +667,26 @@ class Session:
         if gap <= self.cfg["more_s"] and label in ("", "add", "correct") and not self.room(words):
             return t
         return t if self.unfinished(t.words) and gap <= self.cfg["hold_s"] and self.gate(words) else None
+
+    def adds_to(self, gen: int, h: Heard) -> bool:
+        """Are these words the rest of the order `gen`, of which a step was done already ("the subscribe one I mean")?
+        By _went_on's rules, said within more_s of the order or of its last step, and only while nothing of it is past
+        taking back (Job.fixed). A long job gives way by itself (gives_way), and Claude hands words to it (join)."""
+        with self._lock:
+            t, words = self.current, after_name(h.text)
+            if t is None or t.gen != gen or t.state != "running" or not t.done or t.answer or t.quick or t.heard is None or \
+                    t.job is None or t.job.fixed or t.job.long() or self.gate is None or self._question is not None or \
+                    h.wake or h.at - max(t.heard.end, t.stepped) > self.cfg["more_s"]:
+                return False
+            return meaning(h.text)[0] in ("", "add", "correct") and len(plain(words).split()) > 1 and self.judge(words) is None and \
+                not self.room(words) and not control_meant.only_asks(words) and not any(control_stop.read(x) for x in h.hearings())
+
+    def added(self, gen: int) -> Task | None:
+        """What he said next, while the order `gen` runs, if it is the rest of that one."""
+        with self._lock:
+            t = self.waiting[0] if self.waiting else None
+            return t if t is not None and t.state == "queued" and not (t.fixes or t.answer or t.quick) and t.heard is not None and \
+                self.adds_to(gen, t.heard) else None
 
     def incomplete(self, gen: int) -> list[Do]:
         """Claude says that these words stop half way: they wait for the rest, which may be here already."""
@@ -1454,6 +1475,7 @@ class Session:
                 # It was already under way when he changed his mind.
                 return [Do("undo", undo=(undo,))] if undo is not None else []
             t.done.append(step)
+            t.stepped = time.monotonic()
             if undo is not None:
                 t.undo.append(undo)
             return []

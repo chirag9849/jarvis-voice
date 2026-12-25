@@ -12,6 +12,7 @@ means) and offered for Spotify's "is the top result what he asked for" check.
 from __future__ import annotations
 
 import difflib
+import functools
 import re
 
 _VOWELS = set("aeiouy")
@@ -65,6 +66,7 @@ def words(text: str) -> list[str]:
     return re.findall(r"[a-z0-9]+", (text or "").lower().replace("'", "").replace("’", ""))
 
 
+@functools.lru_cache(4096)
 def code(text: str) -> str:
     """The sound code of a phrase: its words' codes run together, so "ThinkSchool" and
     "think school" are the same."""
@@ -79,31 +81,96 @@ def code(text: str) -> str:
 
 
 def _lev(a: str, b: str) -> int:
-    if a == b:
-        return 0
+    """Edit distance, a whole column at a time in one number's bits (Myers 1999): the near lane
+    compares every phrase he uses with his words (25 Dec 2026: 14 ms of a decision -> 2)."""
     if not a or not b:
         return max(len(a), len(b))
-    prev = list(range(len(b) + 1))
-    for i, ca in enumerate(a, 1):
-        cur = [i]
-        for j, cb in enumerate(b, 1):
-            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
-        prev = cur
-    return prev[-1]
+    at: dict[str, int] = {}
+    for i, ch in enumerate(a):
+        at[ch] = at.get(ch, 0) | 1 << i
+    full = (1 << len(a)) - 1
+    last = 1 << len(a) - 1
+    up, down, dist = full, 0, len(a)
+    for ch in b:
+        eq = at.get(ch, 0)
+        x = eq | down
+        h = (((eq & up) + up) ^ up) | eq
+        right, left = down | ~(h | up) & full, up & h
+        dist += 1 if right & last else -1 if left & last else 0
+        right = right << 1 | 1
+        up, down = (left << 1 | ~(x | right)) & full, right & x & full
+    return dist
 
 
-def score(a: str, b: str) -> float:
+@functools.lru_cache(4096)
+def score(a: str, b: str, floor: float = 0.0) -> float:
     """0..1: how alike two phrases sound. Mostly the sound code; short codes (3 letters
     or fewer, e.g. "Sidemen" = S-T-N, also "station") lean more on the spelling, since
-    many unrelated words share a short code."""
+    many unrelated words share a short code. floor: a score sure to be under it is 0 (the
+    spelling is the slow part)."""
     ca, cb = code(a), code(b)
     if not ca or not cb:
         return 0.0
     sound = 1.0 - _lev(ca, cb) / max(len(ca), len(cb))
     sa, sb = "".join(words(a)), "".join(words(b))
-    spell = difflib.SequenceMatcher(None, sa, sb).ratio()
     w = 0.45 if min(len(ca), len(cb)) <= 3 else 0.65
+    if floor:
+        shared = sum(min(sa.count(c), sb.count(c)) for c in set(sa))
+        if w * sound + (1.0 - w) * 2 * shared / (len(sa) + len(sb)) < floor - 1e-9:
+            return 0.0
+    spell = difflib.SequenceMatcher(None, sa, sb).ratio()
     return w * sound + (1.0 - w) * spell
+
+
+# Small words that turn a request round, and numbers (25 Dec 2026): two sentences alike in
+# every other word are still two requests.
+_NOT = {"not", "dont", "never", "mat", "nahi", "nahin", "cannot", "cant",
+        "wont", "didnt"}
+_OPPOSITE = [{"up", "down"}, {"on", "off"}, {"next", "previous"}, {"left", "right"},
+             {"forward", "back", "backward"}, {"increase", "decrease"}, {"raise", "lower"},
+             {"louder", "quieter"}, {"mute", "unmute"}, {"show", "hide"}, {"lock", "unlock"},
+             {"maximize", "minimize", "restore"}, {"enable", "disable"}, {"open", "close"},
+             {"connect", "disconnect"}, {"play", "pause"}, {"start", "stop"}]
+_COUNT = {w: str(i) for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
+    "fifteen sixteen seventeen eighteen nineteen twenty".split())}
+_COUNT.update({w: str(i) for i, w in enumerate(
+    "first second third fourth fifth sixth seventh eighth ninth tenth".split(), 1)})
+_COUNT.update({w: str(i * 10) for i, w in enumerate(
+    "thirty forty fifty sixty seventy eighty ninety".split(), 3)})
+
+
+def says_not(text: str) -> bool:
+    return not _NOT.isdisjoint(words(text))
+
+
+def _set(text: str) -> set[str]:
+    """Its words; "the third one" is 3, not 1."""
+    return set(re.sub(r"\b(the|that|this|other|\w+(?:st|nd|rd|th)) one\b", r"\1",
+                      " ".join(words(text))).split())
+
+
+def numbers(text: str) -> set[str]:
+    """The numbers in the words, as figures ("third" / "3rd" / "S01E03" -> 3; 1 and 3)."""
+    return {n for w in _set(text) for n in
+            ([_COUNT[w]] if w in _COUNT else [str(int(d)) for d in re.findall(r"\d+", w)])}
+
+
+def differs(a: str, b: str, count: bool = True) -> str | None:
+    """Why `a` and `b` can't be one request, however alike they sound: only one says no
+    ("don't", "mat"), they name opposite directions, or (count) other numbers. A number or
+    a direction only one of them has is no proof: the other hearing may have lost it."""
+    wa, wb = _set(a), _set(b)
+    if says_not(a) != says_not(b):
+        return "one says not to"
+    for pair in _OPPOSITE:
+        if wa & pair and wb & pair and wa & pair != wb & pair:
+            return "opposite directions"
+    if count:
+        na, nb = numbers(a), numbers(b)
+        if na and nb and na != nb:
+            return "different numbers"
+    return None
 
 
 def best_window(text: str, name: str, extra: int = 1) -> tuple[str, float]:
@@ -123,6 +190,33 @@ def best_window(text: str, name: str, extra: int = 1) -> tuple[str, float]:
             if s > best_s:
                 best, best_s = part, s
     return best, best_s
+
+
+# A speaker's name as it is said (25 Dec 2026): "Sound Slick 4" and "SoundClick 4" are the
+# "Sound Slick IV" in Windows' list, and spelling alone never matched the number.
+_SPOKEN = {"1": "one", "2": "two", "3": "three", "4": "four", "5": "five", "6": "six",
+           "ii": "two", "iii": "three", "iv": "four", "vi": "six"}
+_KINDS = {"headphones", "headphone", "speakers", "speaker"}
+DEVICE_MIN = 0.75
+DEVICE_MARGIN = 0.15
+
+
+def pick_device(said: str, names) -> str | None:
+    """The one of `names` the whole of `said` sounds like, clearly ahead of the next, else
+    None. Numbers and roman numerals count as said words; "headphones" may be left out."""
+    def spoken(ws):
+        return " ".join(_SPOKEN.get(w, w) for w in ws)
+    q = spoken(words(said))
+    scored = []
+    for name in names:
+        ws = words(name)
+        core = [w for w in ws if w not in _KINDS] or ws
+        scored.append((max(score(q, spoken(ws)), score(q, spoken(core))), name))
+    scored.sort(key=lambda s: -s[0])
+    if not scored or scored[0][0] < DEVICE_MIN or \
+            (len(scored) > 1 and scored[0][0] - scored[1][0] < DEVICE_MARGIN):
+        return None
+    return scored[0][1]
 
 
 def same_spelling(a: str, b: str) -> bool:

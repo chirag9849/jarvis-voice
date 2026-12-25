@@ -19,6 +19,7 @@ class Search(unittest.TestCase):
         import threading
         fi._lock = threading.Lock()
         fi.building = False
+        fi.there = lambda path: True     # these files are on no disk
         rows = [
             (r"C:\Users\Sam\Downloads", True),
             (r"E:\Steam\steamui\movies", True),

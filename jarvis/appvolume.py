@@ -62,6 +62,16 @@ def find_slider(exes: set, prefer: str = ""):
     return None
 
 
+def level(exes: set, prefer: str = "") -> int | None:
+    """Where the app's own slider is, in percent; None without one."""
+    slider = find_slider(exes, prefer)
+    if slider is None:
+        return None
+    rv = slider.GetRangeValuePattern()
+    lo, hi = float(rv.Minimum), float(rv.Maximum)
+    return round((float(rv.Value) - lo) / ((hi - lo) or 1.0) * 100)
+
+
 def set_level(exes: set, level: float | None = None, step: float = 0.0, prefer: str = "",
               settle_s: float = 0.4, sleep=time.sleep) -> tuple[int, int]:
     """Set the app's own slider: level 0-1, or step (+/-) from where it is. Returns

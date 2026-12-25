@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 from sim_listener import tts  # noqa: E402
 
-from jarvis.config import load_config  # noqa: E402
+from jarvis.config import final_dirs, load_config  # noqa: E402
 
 PHRASES = [
     "play lofi hip hop on youtube",
@@ -36,7 +36,7 @@ HOTWORDS = ["LOFI", "ARIJIT SINGH", "KESARIYA", "SPOTIFY", "NETFLIX", "WHATSAPP"
             "TUM HI HO", "JARVIS", "MUMBAI"]
 
 cfg = load_config()["stt"]
-sd_, fd = ROOT / cfg["streaming_dir"], ROOT / cfg["final_dir"]
+sd_, fd = ROOT / cfg["streaming_dir"], final_dirs(cfg)[0]
 online = sherpa_onnx.OnlineRecognizer.from_transducer(
     tokens=str(sd_ / "tokens.txt"), encoder=str(sd_ / "encoder.int8.onnx"),
     decoder=str(sd_ / "decoder.int8.onnx"), joiner=str(sd_ / "joiner.int8.onnx"),

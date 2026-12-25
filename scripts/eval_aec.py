@@ -330,11 +330,11 @@ def stt_job(args):
     to measure, not only the echo removed (2026-11-17: AEC3 made the words worse)."""
     bg, ser, path, pipes, items, lead_s = args
     import sherpa_onnx
-    from jarvis.config import load_config
+    from jarvis.config import final_dirs, load_config
     from jarvis.phrase_learn import word_errors
     from jarvis.testaudio import read_wav
     _load()                                           # low priority, like the wake jobs
-    fd = ROOT / load_config()["stt"]["final_dir"]
+    fd = final_dirs(load_config()["stt"])[0]
     rec = sherpa_onnx.OfflineRecognizer.from_transducer(
         encoder=str(fd / "encoder.int8.onnx"), decoder=str(fd / "decoder.int8.onnx"),
         joiner=str(fd / "joiner.int8.onnx"), tokens=str(fd / "tokens.txt"),

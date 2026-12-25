@@ -113,6 +113,16 @@ class FindTest(unittest.TestCase):
         self.assertEqual(self.words("Open the sidebar and escape video"),
                          ["Open the sidebar", "escape video"])
 
+    def test_shift_the_windows_beside_another_action(self):
+        # His word for moving windows (2026-12-25): the whole request went to Claude.
+        self.assertEqual(self.words("shift everything to the third monitor and play lofi"),
+                         ["shift everything to the third monitor", "play lofi"])
+        self.assertEqual(self.words("pause the video and shift everything to the third monitor"),
+                         ["pause the video", "shift everything to the third monitor"])
+        for text in ("press control and shift", "press control shift and enter", "hold alt and shift",
+                     "shift the player to the third screen and full screen"):
+            self.assertIsNone(self.words(text), text)
+
     def test_then_joins_are_marked(self):
         got = split.find("pause Spotify and then open Netflix")
         self.assertEqual([(p.words, p.then) for p in got],
@@ -396,6 +406,42 @@ class AltHearingTest(unittest.TestCase):
         self.assertEqual(w.asked[0][0], "open Netflix")
         self.assertEqual(w.asked[0][2], "open Nest flicks")      # Claude sees both hearings
 
+    def second_try(self, w, failing, text, alt):
+        """What app._second_try got for the step `failing`, which doesn't reach its goal."""
+        from jarvis.tools import Failed
+        w.local_wait[(failing[0], str(failing[1]))] = lambda: Failed("nothing found")
+        w.a._second_try = mock.Mock(side_effect=lambda t, n, a, p, r, *x, **k: (n, a, p, r))
+        w.say(text, meta={"alt": alt})
+        w.a._second_try.assert_called_once()
+        call = w.a._second_try.call_args
+        return call[0][0], call[0][6]["alt"], call[1]["others"]
+
+    def test_a_second_try_is_judged_by_its_own_part(self):
+        pause, net = ("media", {"action": "pause", "app": "spotify"}), ("open_app", {"name": "netflix"})
+        yt = ("youtube_play", {"query": "lofi"})
+        w = World(claude={"play lofi": yt})
+        self.assertEqual(self.second_try(w, yt, "pause Spotify and play lofi and open Netflix",
+                                         "Pause Spotify, and play low fi, and open Netflix."),
+                         ("play lofi", "play low fi", [pause, net]))
+        w = World()                       # no second hearing; a local part that fails
+        w.claude["play lofi"] = yt
+        self.assertEqual(self.second_try(w, pause, "pause Spotify and play lofi", None),
+                         ("pause Spotify", None, []))
+
+    def test_no_second_try_when_another_part_says_not_to(self):
+        from jarvis.tools import Failed
+        yt = ("spotify_play", {"query": "lofi"})
+        for text, alt in (("pause Spotify and never open YouTube and play lofi", None),
+                          ("Spotify pause karo aur YouTube mat kholo aur lofi chalao", None),
+                          ("pause Spotify and play lofi", "Pause Spotify and don't play lofi")):
+            a, _mod = make_app()
+            a._run_plan = mock.Mock(return_value=Failed("nothing found"))
+            a._take_agent_report, a._undo_starts, a._second_try = mock.Mock(), mock.Mock(), mock.Mock()
+            m = split._Mixed(a, text, 0, {}, {"alt": alt}, [], None, [])
+            m._step(*yt, Plan("lofi", lambda: None), "play lofi", [])
+            a._second_try.assert_not_called()
+            self.assertEqual((m.notes, m.failed), (["nothing found"], 1))
+
     def test_both_hearings_agreeing_is_local(self):
         w = World()
         entry = w.say("pause Spotify and open Netflix",
@@ -560,6 +606,82 @@ class ReviewFixesTest(unittest.TestCase):
         gate.set()
 
 
+class WhenItEnds(unittest.TestCase):
+    """"When this ends, X and Y" is never cut into parts that run now (2026-12-25)."""
+    def run_it(self, text, alt=None, claude=None):
+        from jarvis import extras, phoneir, whenends
+        w = World(claude)
+        w.a.extras_on = True
+        w.a.control, w.a.cfg["control_mode"] = None, {}
+        whenends.enable({})
+        phoneir.enable({})
+        self.addCleanup(whenends.disable)
+        self.addCleanup(phoneir.disable)
+        with mock.patch.object(extras, "_on", True), \
+                mock.patch.object(split, "_evidence", return_value=True):
+            w.say(text, {"alt": alt} if alt else None)
+        return w.ran, w.asked
+
+    def test_nothing_in_it_runs_now(self):
+        for text, alt, op in (
+                ("When this ends, turn off the projector and turn off the speaker.", None, "set"),
+                ("When this ends, pause Spotify and close popcorn.", None, "cant"),
+                ("Pause Spotify and close popcorn when this ends.", None, "cant"),
+                ("Pause Spotify and close popcorn.",
+                 "Pause Spotify and close popcorn when this ends.", "cant")):
+            ran, asked = self.run_it(text, alt)
+            self.assertEqual([(n, a["op"]) for n, a in ran], [("ends_off", op)], text)
+            self.assertEqual(asked, [])
+
+    def test_other_words_for_a_wait(self):
+        for text, op in (
+                ("When this end, pause Spotify and close popcorn", "cant"),
+                ("When the credits roll. Close popcorn.", "cant"),
+                ("When I fall asleep. Close popcorn and turn off the speaker.", "cant"),
+                ("When this is all over. Close popcorn.", "set"),
+                ("Close popcorn and turn off the speaker in ten minutes", "cant"),
+                ("In ten minutes close popcorn and turn off the speaker", "cant"),
+                ("Turn off the speaker and close popcorn at 11", "cant"),
+                ("Pause Spotify and close popcorn when the credits roll", "cant")):
+            ran, asked = self.run_it(text)
+            self.assertEqual([(n, a.get("op")) for n, a in ran], [("ends_off", op)], text)
+            self.assertEqual(asked, [])
+
+    def test_a_part_that_waits_keeps_them_together(self):
+        for text in ("Pause Spotify and open Netflix in ten minutes",
+                     "Open Netflix in 10 minutes and pause Spotify",
+                     "When the match starts, open Netflix and pause Spotify",
+                     "Pause Spotify and open Netflix later",
+                     "Pause Spotify. When the match starts, open Netflix."):
+            ran, asked = self.run_it(text)
+            self.assertEqual(len(asked), 1, text)             # Claude gets it whole
+            self.assertNotIn("media", [n for n, _ in ran], text)
+        for text in ("When is the next match and pause Spotify",
+                     "Pause Spotify and skip in ten seconds",
+                     "Pause Spotify and what's the weather tomorrow",
+                     "Pause Spotify and remind me in ten minutes to call"):
+            self.assertFalse(split._put_off(text), text)
+
+    def test_a_no_in_the_second_hearing(self):
+        for pair in (("Close popcorn.", "Please don't close popcorn."),
+                     ("Please don't close popcorn.", "Close popcorn."),
+                     ("Open Netflix and close popcorn when it ends.",
+                      "Don't open Netflix and close popcorn when it ends.")):
+            ran, _ = self.run_it(*pair)
+            self.assertFalse([n for n, _ in ran if n in ("phone_scene", "open_app")], pair)
+
+    def test_start_something_and_switch_off_after_it(self):
+        for alt in (None, "Open Netflix and close popcorn."):
+            ran, _ = self.run_it("Open Netflix and close popcorn when it ends.", alt)
+            self.assertEqual([n for n, _ in ran], ["open_app", "ends_off"], alt)
+            self.assertEqual(ran[1][1]["op"], "set")
+
+    def test_later_in_one_hearing_only_is_not_split(self):
+        ran, asked = self.run_it("Pause Spotify and open Netflix.",
+                                 "Pause Spotify and open Netflix later.")
+        self.assertEqual((ran, len(asked)), ([("answer", {"text": "Hm."})] if ran else [], 1))
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -585,6 +707,21 @@ class PlaceTest(unittest.TestCase):
                          ["open Prime Video", "what's the weather in Tokyo"])
         self.assertEqual(self.words("open Spotify and play Kesariya on Spotify"),
                          ["open Spotify", "play Kesariya on Spotify"])
+
+    def test_a_search_in_the_browser_has_no_site(self):
+        """25 Dec 2026: "open Brave and search X" searched for "X on Brave"."""
+        self.assertEqual(self.words("Open the browser and search red kettles"),
+                         ["search red kettles"])
+        self.assertEqual(self.words("Open Brave and look for red kettles"),
+                         ["look for red kettles"])
+        self.assertEqual(self.words("Open YouTube and search red kettles"),
+                         ["search red kettles on YouTube"])
+
+    def test_two_volumes_in_one_sentence(self):
+        self.assertEqual(self.words("Set Spotify volume to 30 and Netflix volume to 50"),
+                         ["Set Spotify volume to 30", "Netflix volume to 50"])
+        self.assertIsNone(split.find("Play Pump up the volume and volume to 11"))
+        self.assertIsNone(split.find("Set the volume to 20 and Spotify is too loud"))
 
     def test_said_again_goes_to_the_local_lane(self):
         w = World()

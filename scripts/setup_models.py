@@ -14,6 +14,7 @@ models that were tried and not kept.
 from __future__ import annotations
 
 import concurrent.futures as cf
+import hashlib
 import shutil
 import sys
 import tarfile
@@ -34,7 +35,8 @@ LLAMA = f"https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_TAG}"
 
 # (url, where it ends up, how to unpack)
 ITEMS = [
-    (f"{SHERPA}/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2", MODELS, "tar"),
+    # v3 since 2026-12-25 (v2 before; an installed v2 folder stays as the fallback).
+    (f"{SHERPA}/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2", MODELS, "tar"),
     (f"{SHERPA}/asr-models/"
      "sherpa-onnx-nemotron-speech-streaming-en-0.6b-160ms-int8-2026-04-25.tar.bz2", MODELS, "tar"),
     (f"{SHERPA}/speaker-recongition-models/"
@@ -43,6 +45,34 @@ ITEMS = [
     ("https://github.com/livekit/livekit-wakeword/releases/download/v2.1.2/hey_jarvis.onnx",
      MODELS, "file"),
 ]
+
+# Checked before unpacking (the release page's own digest, 2026-12-25; the file was
+# uploaded again that day with the encoder's weights in a file of their own).
+SHA256 = {
+    "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2":
+        "45894326b0394a80b928be7f80dad937e94275acd0ebbd8de356c95f4d539f9d",
+}
+
+# v3 as plain files at one fixed commit of the same maintainer's Hugging Face copy (2026-12-25): the
+# release page can upload an archive again under the same name, a commit cannot change. Fetched first;
+# the archive is the second source. tokens.txt is last, so a half folder never counts as the model.
+FIXED = {
+    "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2": (
+        "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/"
+        "resolve/1b9656b62082e659d631466eedad15e7fa75b2e0/",
+        672_485_027,                        # bytes in all, for the size question
+        dict(reversed(line.split()) for line in """
+            75746d7d8c3c386eb12e4a853f97bc821c577f2635aba078777ed3466c5dfd2f  encoder.int8.onnx
+            0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5  decoder.int8.onnx
+            cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98  joiner.int8.onnx
+            41d5e71b3591642eff088151efd7acd4e750124cc0054c8ba9fa3245187a4804  bpe.vocab
+            36d3c4845b9808a1656a2a2e92d884590e2db94389e6fe559643291ae0cd3710  test_wavs/de.wav
+            148b936b43ce7c546a866e64da059f0458aee2d65e617f16e9d94f06e8d99ed6  test_wavs/en.wav
+            49fd2cfa4b62db7068143c582b35de9d31ec2733495ece3611105131d21de06c  test_wavs/es.wav
+            b59be4349b92d344fb903677165eaf4694025d1ab119c608726ecbcb3164b528  test_wavs/fr.wav
+            d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d  tokens.txt
+        """.strip().splitlines())),
+}
 
 # The backup brain (optional, 2026-12-10): the local model that answers only when Claude cannot, and the
 # llama.cpp server that runs it. About 3 GB; the CUDA build needs an NVIDIA graphics card.
@@ -105,14 +135,15 @@ def _done_marker(dest: Path, name: str) -> Path:
 TRIES, RETRY_WAIT_S = 4, 5      # a slow or dropping connection: go on from where it stopped, then give up
 
 
-def download(url: str) -> Path:
+def download(url: str, name: str = "") -> Path:
+    name = name or _name(url)
     for left in range(TRIES - 1, -1, -1):
         try:
-            return _download_once(url)
+            return _download_once(url, name)
         except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError):
             if not left:
                 raise
-            print(f"  {_name(url)}: the connection was cut, going on in {RETRY_WAIT_S} s", flush=True)
+            print(f"  {name}: the connection was cut, going on in {RETRY_WAIT_S} s", flush=True)
             time.sleep(RETRY_WAIT_S)
     raise AssertionError("not reached")
 
@@ -123,8 +154,7 @@ def _damaged(err: Exception) -> bool:
         isinstance(err, OSError) and err.errno is None)
 
 
-def _download_once(url: str) -> Path:
-    name = _name(url)
+def _download_once(url: str, name: str) -> Path:
     CACHE.mkdir(exist_ok=True)
     final = CACHE / name
     part = CACHE / (name + ".part")
@@ -161,7 +191,14 @@ def install(url: str, dest: Path, kind: str) -> str:
     dest.mkdir(parents=True, exist_ok=True)
     if _done_marker(dest, name).exists() or (kind == "file" and (dest / name).exists()):
         return f"skip  {name} (already there)"
+    if name in FIXED:
+        try:
+            return _install_fixed(name, dest)
+        except Exception as e:
+            print(f"  {name}: the fixed copy failed ({e}), trying the release page", flush=True)
     path = download(url)
+    if name in SHA256:
+        _check(path, SHA256[name])
     try:
         return _unpack(path, dest, kind, name)
     except Exception as err:
@@ -169,6 +206,33 @@ def install(url: str, dest: Path, kind: str) -> str:
             path.unlink(missing_ok=True)        # else every later try would read the same damaged file
             raise RuntimeError(f"the download was damaged and is fetched again on the next try ({err})") from err
         raise
+
+
+def _sha256(path: Path) -> str:
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def _check(path: Path, digest: str) -> None:
+    if _sha256(path) != digest:
+        path.unlink(missing_ok=True)
+        raise RuntimeError("the download is not the expected file (SHA-256) and was deleted")
+
+
+def _install_fixed(name: str, dest: Path) -> str:
+    base, _, files = FIXED[name]
+    folder = dest / name.removesuffix(".tar.bz2")
+    for rel, digest in files.items():
+        out = folder / rel
+        if out.is_file() and _sha256(out) == digest:
+            continue
+        # in downloads/ under the folder's name too: other models have an encoder.int8.onnx
+        path = download(base + rel, f"{folder.name}.{out.name}")
+        _check(path, digest)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(path), out)
+    _done_marker(dest, name).touch()
+    return f"ok    {name}"
 
 
 def _unpack(path: Path, dest: Path, kind: str, name: str) -> str:
@@ -224,7 +288,8 @@ def confirm(items, ask: bool, interactive: bool, read=input) -> bool:
     total, unknown = 0, 0
     print("To download:")
     for url, _, _ in todo:
-        n = _size(url)
+        fixed = FIXED.get(_name(url))
+        n = fixed[1] if fixed else _size(url)
         if n is None:
             unknown += 1
         else:

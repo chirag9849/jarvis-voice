@@ -123,8 +123,70 @@ def clipboard_text() -> str:
         user32.CloseClipboard()
 
 
-def set_clipboard(text: str) -> bool:
-    """Put plain text on the clipboard (what Wispr's "copy last transcript" did)."""
+# What Windows reads next to a copy: 0 in one of the first two keeps it out of Win+V and off his
+# other devices. The last is Jarvis's own mark, so that it knows its own copies (jarvis.selected).
+KEEP_OUT = ("CanIncludeInClipboardHistory", "CanUploadToCloudClipboard")
+OWN_MARK = "JarvisTemporaryCopy"
+
+
+def _clipboard_bytes(*names: str) -> list[bytes | None]:
+    """What the clipboard holds in these registered formats; None for one that isn't there."""
+    user32.GetClipboardData.restype = ctypes.c_void_p
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalSize.argtypes, kernel32.GlobalSize.restype = [ctypes.c_void_p], ctypes.c_size_t
+    for _ in range(10):
+        if user32.OpenClipboard(None):
+            break
+        time.sleep(0.05)
+    else:
+        raise OSError("another program holds the clipboard")
+    out: list[bytes | None] = []
+    try:
+        for n in names:
+            h = user32.GetClipboardData(user32.RegisterClipboardFormatW(n))
+            p = kernel32.GlobalLock(h) if h else None
+            out.append(ctypes.string_at(p, kernel32.GlobalSize(h)) if p else None)
+            if p:
+                kernel32.GlobalUnlock(h)
+        return out
+    finally:
+        user32.CloseClipboard()
+
+
+RICH = ("HTML Format", "Rich Text Format")      # bold, links and tables of a copy
+
+
+def clipboard_rich() -> dict[str, bytes]:
+    """The copy as a web page or Word gives it, {} when it is plain."""
+    return {n: b for n, b in zip(RICH, _clipboard_bytes(*RICH)) if b}
+
+
+def clipboard_kept_out() -> bool:
+    """A copy its program wants in no history or on no other device, and not one of Jarvis's own."""
+    try:
+        mark, *flags = _clipboard_bytes(OWN_MARK, *KEEP_OUT)
+    except OSError:
+        return True                      # can't tell
+    return mark is None and any(f is not None and not any(f[:4]) for f in flags)
+
+
+def empty_clipboard() -> bool:
+    for _ in range(10):
+        if user32.OpenClipboard(None):
+            break
+        time.sleep(0.05)
+    else:
+        return False
+    try:
+        return bool(user32.EmptyClipboard())
+    finally:
+        user32.CloseClipboard()
+
+
+def set_clipboard(text: str, temporary: bool = False, rich: dict[str, bytes] | None = None) -> bool:
+    """Put plain text on the clipboard (what Wispr's "copy last transcript" did). temporary: not
+    into Win+V and not to his other devices; rich: clipboard_rich() of the same copy (2026-12-25)."""
     kernel32.GlobalAlloc.restype = ctypes.c_void_p
     kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
     kernel32.GlobalLock.restype = ctypes.c_void_p
@@ -144,7 +206,15 @@ def set_clipboard(text: str) -> bool:
         p = kernel32.GlobalLock(h)
         ctypes.memmove(p, data, len(data))
         kernel32.GlobalUnlock(h)
-        return bool(user32.SetClipboardData(CF_UNICODETEXT, h))
+        ok = bool(user32.SetClipboardData(CF_UNICODETEXT, h))
+        more = dict(rich or {}, **{n: b"\0\0\0\0" for n in (*KEEP_OUT, OWN_MARK) if temporary})
+        for name, raw in more.items():
+            h = kernel32.GlobalAlloc(0x0002, len(raw))
+            p = kernel32.GlobalLock(h)
+            ctypes.memmove(p, raw, len(raw))
+            kernel32.GlobalUnlock(h)
+            ok = bool(user32.SetClipboardData(user32.RegisterClipboardFormatW(name), h)) and ok
+        return ok
     finally:
         user32.CloseClipboard()
 

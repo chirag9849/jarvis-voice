@@ -17,6 +17,7 @@ Pure rules plus a thin wrapper round the detector; nothing here acts.
 """
 from __future__ import annotations
 
+import functools
 import re
 import time
 
@@ -63,6 +64,67 @@ _UNSURE = re.compile(r"\b(?:no|not|don'?t|dont|never|wait|actually|instead|sorry
 
 def unsure_words(text: str | None) -> bool:
     return bool(_UNSURE.search(_words(str(text or "").replace("\u2019", "'"))))
+
+
+# Words that hold a request back, by kind: don't, should I, not yet (2026-12-25, rule 27:
+# "Open calculator." / "Don't open calculator." opened it).
+_TALK_NOT = re.compile(        # "so I don't click there", "I don't know": talk, not an order
+    r"\bso (?:i|we|you|they) (?:don'?t|do not)(?! (?:want|need|have to))\b|\b(?:i|we|you|they) "
+    r"(?:don'?t|do not) (?:even |really )?(?:know|care|remember|understand|believe)\b")
+_HOLDS = [re.compile(p) for p in (
+    r"\b(?:don'?t|do not)\b|"
+    r"\b(?:not(?<!do not)|never|cannot|(?!don't)\w+n't|(?:can|won|did|does|should|would|must)nt|"
+    r"nahi|nahin|mat|rehne|na (?:kar\w*|chala\w*|khol\w*))\b|"
+    r"\b(?:no|wait|ruko|ruk jao)$",
+    r"\b(?:should|shall|do|did) (?:i|we)\b|\bkya (?:main|mai|mein|hum)\b")]
+_LATER = re.compile(
+    r"\b(?:later|tomorrow|tonight|afterwards|when|once|after|before|until|till|unless|if|"
+    r"while|as soon as|at the end of|from now|baad|khatam|khatm|jab|jaise hi)\b")
+# "In ten minutes", "at 11", "das minute mein". Not a skip ("forward in ten seconds"), a
+# timer, or a level ("volume at 10").
+_DELAY = re.compile(
+    r"\b(?:in|after) (?:half an?|an?|a few|a couple of|(?:twenty|thirty|forty|fifty) \w+|\w+)"
+    r"(?: more)? (?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\b|\bin a (?:bit|while|moment)\b|"
+    r"\b\w+ (?:seconds?|minutes?|mins?|ghante?) (?:mein|me|main)\b|"
+    r"\bat (?:1[0-2]|[1-9]|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"noon|midnight)(?: \d\d)?(?: (?:am|pm|a m|p m|o'clock))?$")
+_NO_DELAY = re.compile(
+    r"\b(?:skip|forward|rewind|jump|seek|go|back|ahead|timer|alarm|stopwatch|countdown|"
+    r"remind\w*|volume|sound|brightness|speed|zoom|level)\b")
+_CONTENT = re.compile(r"(?:type|write|dictate|play|watch|search|find|google|for)$")
+
+
+def _plain(text: str | None) -> list[str]:
+    return _words(re.sub("[\u2018\u2019\u02bc\u00b4`]", "'", str(text or ""))).split()
+
+
+def delayed(text: str | None) -> bool:
+    """Does he ask for it at a time ("in ten minutes")?"""
+    from .timers import _spoken_clock
+    t = _spoken_clock(" ".join(_plain(text))).replace(":", " ")     # "at nine thirty" as "at 9 30"
+    return bool(_DELAY.search(t)) and not _NO_DELAY.search(t)
+
+
+def waits(text: str | None) -> bool:
+    """Words that put it off: "later", "when this ends", "in ten minutes"."""
+    return bool(_LATER.search(" ".join(_plain(text)))) or delayed(text)
+
+
+@functools.lru_cache(64)         # every lane asks it of the same two hearings
+def one_sided(text: str | None, alt: str | None, later: bool = True) -> bool:
+    """Does only one of the two hearings hold the request back? Then neither may be acted
+    on by itself: Claude reads both, or nothing happens. later=False: "later" words
+    don't count."""
+    a, b = _plain(text), _plain(alt)
+    if not a or not b:
+        return False
+    for x, y in ((a, b), (b, a)):      # a name: "Type Don Carter" / "Tight don't Carter"
+        for i, w in enumerate(x[1:], 1):
+            if w == "don" and _CONTENT.match(x[i - 1]) and y[i:i + 1] in (["don't"], ["dont"]):
+                y[i] = "don"
+    a, b = (_TALK_NOT.sub(" ", " ".join(h)) for h in (a, b))
+    return any(bool(rx.search(a)) != bool(rx.search(b)) for rx in _HOLDS) or \
+        later and waits(a) != waits(b)
 
 
 def same_command(text: str | None, alt: str | None):

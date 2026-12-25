@@ -244,6 +244,15 @@ def _name(what: str) -> str | None:
     return " ".join(keep)
 
 
+def _site_place(name: str) -> tuple[int, bool, str]:
+    """ "first youtube" -> (1, False, "youtube"): which of that site's tabs. Only before a site's
+    name: "second brain" is a tab's own name (2026-12-25, his log: "Go to the first YouTube tab"
+    looked for a tab called "first youtube")."""
+    first, _, rest = name.partition(" ")
+    place = _place(first) if rest in SITE_KEYS else None
+    return (*place, rest) if place else (0, False, name)
+
+
 def _tab_args(what: str, play: bool, fs: bool) -> tuple[str, dict] | None:
     place = _place(what)
     if place is not None:
@@ -255,7 +264,8 @@ def _tab_args(what: str, play: bool, fs: bool) -> tuple[str, dict] | None:
         name = _name(what)
         if name is None:
             return None
-        args = {"query": name, "n": 0, "from_end": False, "full_screen": fs}
+        n, from_end, name = _site_place(name)
+        args = {"query": name, "n": n, "from_end": from_end, "full_screen": fs}
     if play:
         args["play"] = True
     return "tab_switch", args
@@ -751,8 +761,8 @@ def _parse_close(t: str) -> tuple[str, dict] | None:
         if _place(what) is not None:
             return None                         # "close the last tab": not by place here
         name = _name(what)
-        if name is None:
-            return None
+        if name is None or _site_place(name)[0]:
+            return None                         # "close the first YouTube tab": the same
         return "close_thing", {"what": "tab", "app": SITE_WORDS.get(name, name)}
     m = _CLOSE_APP.match(t)
     if not m:
@@ -900,7 +910,7 @@ class _World:
 
     def bring_up(self, win) -> bool:
         from . import browser
-        return bool(browser._bring_up(win))
+        return bool(browser._bring_up(win, quick=True))
 
     def remember(self, site: str | None, win, tab) -> None:
         from . import browser
@@ -1167,7 +1177,16 @@ def switch(query: str = "", n: int = 0, from_end: bool = False, full_screen: boo
         return whichbrowser.text("I couldn't read Brave's tabs.")
     if not tabs:
         return whichbrowser.text("Brave isn't open, so there's no tab to go to.")
-    if query:
+    if query and n and query in SITE_KEYS:
+        front = _front_win(tabs, world)          # that site's tabs, counted from the window in front
+        mine = sorted((t for t in tabs if t.get("site") == SITE_KEYS[query]),
+                      key=lambda t: _same_win(t["win"], front, world) == from_end)
+        if n > len(mine):
+            many = f"{len(mine)} {query.title()} tab{'s' if len(mine) != 1 else ''}"
+            return f"There {'is' if len(mine) == 1 else 'are'} only {many} open." if mine else \
+                f"There's no {query.title()} tab open."
+        hit = mine[-n] if from_end else mine[n - 1]
+    elif query:
         hit = find_named(query, tabs, world)
         if hit is None:
             return whichbrowser.text("I couldn't find a tab called \"{}\" in Brave.").format(query)
@@ -1184,7 +1203,6 @@ def switch(query: str = "", n: int = 0, from_end: bool = False, full_screen: boo
     except Exception:
         log.info("wincontrol: couldn't select the tab %r", _log_title(hit), exc_info=True)
         return f"I found the \"{title}\" tab, but couldn't switch to it."
-    world.sleep(0.2)
     if not world.bring_up(win):
         return whichbrowser.text("I switched to the \"{}\" tab, but couldn't bring Brave to the "
                                  "front.").format(title)
@@ -1193,6 +1211,8 @@ def switch(query: str = "", n: int = 0, from_end: bool = False, full_screen: boo
     except Exception:
         log.debug("couldn't remember the tab", exc_info=True)
     notes = []
+    if play or full_screen:
+        world.sleep(0.2)               # what comes next acts on the page: a moment to show
     if play and site in ("youtube", "netflix"):
         try:
             r = world.play(site, win, tab)
@@ -1796,7 +1816,8 @@ def press(key: str, times: int = 1, world=None) -> str:
         world.press(hwnd, mods, k, times)
     except RuntimeError as e:
         return str(e) or "I stopped pressing."
-    log.info("wincontrol: pressed %s x%d", "+".join(mods + [k]), times)
+    log.info("wincontrol: pressed %s x%d into %s", "+".join(mods + [k]), times,
+             world.exe_of(world.pid_of(hwnd)) or "?")
     label = key_label(key)
     return f"Pressed {label}" + (f" {times} times." if times > 1 else ".")
 

@@ -169,6 +169,9 @@ def match(text: str, alt: str | None = None) -> tuple[str, dict] | None:
     if not t:
         return None
     got = _match_one(t)
+    if got and got[1].get("set_city") and re.search(r"[A-Z]", text) and \
+            got[1]["set_city"].lower() in text:
+        return None            # "My city is flooded." names no city: a name has a capital (2026-12-25)
     if got and got[0] == "clock" and alt and alt.strip() and             _match_one(normalize(alt)) != got:
         return None            # the second hearing must ask it too (a design rule)
     if got and got[0] == "brief" and got[1].get("set_city") and alt and alt.strip():
@@ -266,6 +269,9 @@ def set_city(name: str) -> str:
             d.pop("lon", None)
         _save(d)
     where = hit["city"] + (f", {hit['country']}" if hit.get("country") else "")
+    if "lat" not in hit:                     # saved unchecked: don't promise its weather
+        return (f"Saved: your city is {where}. I couldn't look it up just now, so I'll try "
+                "again at your next brief.")
     return f"Saved: your city is {where}. Your brief will have its weather."
 
 
@@ -536,6 +542,11 @@ def _run_sources(sources: list[tuple[str, Callable]], timeout: float) -> dict[st
     return dict(results)
 
 
+_SOURCE_NAMES = {"agents": "your agents", "day": "your day", "market": "the markets",
+                 "loose": "loose ends", "money": "what you spent", "unread": "unread counts",
+                 "weather": "the weather"}
+
+
 def brief(now: datetime | None = None) -> str:
     if not _on:
         return OFF
@@ -561,6 +572,10 @@ def brief(now: datetime | None = None) -> str:
         lines += v if isinstance(v, list) else [str(v)]
     if len(lines) == 1:
         lines.append("I couldn't reach any of your sources just now.")
+    else:                                    # failed or late: said, not just left out
+        missed = [_SOURCE_NAMES[n] for n, _ in sources if n not in got]
+        if missed:
+            lines.append(f"I couldn't check: {', '.join(missed)}.")
     return "\n".join(lines)
 
 

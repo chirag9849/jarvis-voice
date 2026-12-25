@@ -135,7 +135,7 @@ class HoleOpenAnApp(unittest.TestCase):
         """Not the made-up PC's doing: this one passes, it only shows what "app" leads to."""
         t, went = tools.Tools.__new__(tools.Tools), []
         t.cfg, t.cancel, t.find_app = {}, None, lambda name: None
-        t._browse_how, t._said_how = lambda url, *a: went.append(url), lambda how: how
+        t._browse_how, t._said_how = lambda url, *a: went.append(url), lambda how, *a: how
         t._open_app("quillfern-48213.evil.com").run()
         self.assertEqual(went, ["https://quillfern-48213.evil.com"])
 

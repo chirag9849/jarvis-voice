@@ -51,6 +51,8 @@ from dataclasses import dataclass, field
 from ctypes import wintypes
 
 from . import whichbrowser
+from .names import name_words
+from .sites import plain
 
 log = logging.getLogger("jarvis")
 user32 = ctypes.windll.user32
@@ -280,6 +282,16 @@ class Desktop:
         """Windows' own OCR (on the CPU, free) of a screen rectangle: lines {"t": text,
         "w": [[word, x, y, w, h], ...]} in pixels of that rectangle. Raises if it can't."""
         return self.recognize(self.gray(region))
+
+    def page_area(self, win):
+        """The page's rectangle on the screen (below Brave's toolbar), or None."""
+        from . import eyes
+        eyes._per_monitor_dpi()              # physical pixels, like the clicks
+        return _page_area(win, eyes.window_rect(int(win.NativeWindowHandle)))
+
+    def click_result(self, hwnd, point, what: str) -> bool:
+        from .streaming_flow import _click_at as click
+        return click(hwnd, point[0], point[1], what)
 
     def click_play(self, win) -> bool | str:
         """Read the middle of the page (local OCR), then left-click it and put the cursor
@@ -728,7 +740,18 @@ def click_paused(win, d=None):
 # ---- learning titles ------------------------------------------------------------------
 
 def _norm(text: str) -> str:
-    return " ".join(re.sub(r"[^\w ]", " ", (text or "").lower().replace("'s", "")).split())
+    return " ".join(name_words(plain((text or "").lower().replace("'s", ""))))
+
+
+_SMALL = {"the", "a", "an", "of", "show", "series", "movie", "film", "tv", "netflix"}
+
+
+def another_title(a: str, b: str) -> bool:
+    """Two saved names (_norm) that are close but not the same show or film: a number only
+    one has ("Extraction 2"), or a whole word more ("Money Heist Korea", "Suits LA")."""
+    wa, wb = set(a.split()), set(b.split())
+    extra = wa ^ wb
+    return any(w.isdigit() for w in extra) or bool((wa < wb or wb < wa) and extra - _SMALL)
 
 
 def names_episode(title: str) -> bool:
@@ -752,7 +775,7 @@ def saved_id(memory, title: str) -> str | None:
         return None
     best, score = None, 0.0
     for k, v in table.items():
-        if not k or names_episode(k):
+        if not k or names_episode(k) or another_title(k, want):
             continue
         short, long_ = sorted((k, want), key=len)
         r = difflib.SequenceMatcher(None, k, want).ratio()
@@ -763,7 +786,9 @@ def saved_id(memory, title: str) -> str | None:
     return id_of(best) if best is not None and score >= 0.85 else None
 
 
-FIND_S = 25.0            # the eyes on Netflix's search: give up after this long
+FIND_S = 12.0            # finding a title on Netflix's search, all of it: then he is asked
+RESULTS_S = 2.0          # the free OCR look for the title among the results
+OPEN_S = 1.5             # the title's details open this soon after a click on it
 
 
 @dataclass
@@ -836,6 +861,61 @@ class IdNotes:
     def found(self) -> str | None:
         """The last title's details the eyes opened, or None."""
         return self.details[-1] if self.details else None
+
+
+def open_result(hwnd, title: str, notes: IdNotes, d=None, cancel=None) -> str:
+    """The free look before the paid eyes (25 Dec 2026: each eyes turn took 4 to 6 s and
+    he stopped 6 of 9 requests): OCR finds the title among the search results and clicks
+    it. "opened": its details show (notes.found has the id); "watch": its player opened;
+    "gate": "Who's watching?" shows; "": not found, the eyes are next. Clicks only on the
+    search page, on a title read at the same place twice (the page has settled)."""
+    from .streaming_flow import title_spot
+    d = _desk(d)
+    name = re.sub(r"\W*\b(?:season|episode) \d+\b.*$", "", title, flags=re.I).strip()
+    try:
+        win = d.window(hwnd)
+        if win is None or not name:
+            return ""
+        end, last, read = d.clock() + RESULTS_S, None, None
+        while True:
+            if _stopped(cancel) or d.front() != hwnd:
+                return ""
+            region = d.page_area(win)
+            if region is None:
+                return ""
+            lines = d.ocr(region)
+            kind, _ = judge_words(lines, region)
+            if kind in ("gate", "account"):
+                return "gate" if kind == "gate" else ""
+            # The top fifth: the search box and Netflix's row of related titles.
+            spot = title_spot(lines, region, name, skip_top=0.2)
+            want, seen = _norm(name), _norm(spot[1]) if spot else ""
+            only = set(want.split()) - _SMALL
+            if another_title(want, seen) or len(only) == 1 and not only <= set(seen.split()):
+                spot = None                  # "Squid Game: The Challenge", "Monsters" for "Monster"
+            point = spot[0] if spot else None
+            if point and last and max(abs(point[0] - last[0]), abs(point[1] - last[1])) <= 12:
+                break
+            text = [str(ln.get("t", "")) for ln in lines or [] if isinstance(ln, dict)]
+            if d.clock() >= end or (point is None and len(text) >= 8 and text == read):
+                return ""                    # the results are there; the title isn't readable
+            last, read = point, text
+            d.sleep(0.2)
+        if not notes(hwnd) or page(d.url(win)).kind != "search" or _stopped(cancel):
+            return ""
+        if not d.click_result(hwnd, point, f"Netflix's result {spot[1]!r}"):
+            return ""
+        end = d.clock() + OPEN_S
+        while d.clock() < end and not _stopped(cancel):
+            d.sleep(POLL_S)
+            if notes._note(hwnd) is not None:
+                return "opened"
+            if page(d.url(win)).kind == "watch":
+                return "watch"
+        log.info("netflix: the click on %r opened nothing", spot[1])
+    except Exception:
+        log.info("netflix: couldn't look for the title by OCR", exc_info=True)
+    return ""
 
 
 def _read_url(hwnd) -> str:

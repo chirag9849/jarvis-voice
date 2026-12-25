@@ -17,7 +17,6 @@ import re
 import threading
 import time
 from collections import deque
-from pathlib import Path
 
 import numpy as np
 import sherpa_onnx
@@ -26,15 +25,18 @@ from livekit.wakeword import WakeWordModel
 
 from . import commands, micwatch, realtime, timing, turn
 from . import early as early_work
-from .config import ROOT
 from .overlay import Overlay
 from .pcaudio import OutputMeter
+from .speechmodels import SpeechModels, _path, start_models
 from .voiceid import VoiceID
-from .vocab import second_pass as vocab_second_pass
+from .vocab import hotwords, memory_names, second_pass as vocab_second_pass
 
 log = logging.getLogger("jarvis")
 RATE = 16000
 BLOCK = 1280                      # 80 ms, the wake word model's step
+# The parts of jarvis.realtime that need the short voice detector (jarvis.turn).
+FAST_PARTS = {"commit", "prepare", "ask_early", "smart_end", "act_early"}
+RECOMMITS = 3                     # he went on so often: Scribe is asked at the end, as before
 WAKE_CLIP_S = 1.6                 # audio kept before the detection, for the voice check
 UNSURE_STOCK = 0.1                # personal-only wakes under this stock score may be talk
 # A "soft" wake: only the stock model, under this score, while his trained model stays
@@ -58,23 +60,37 @@ PLAY_TRIGGER = 0.5
 # play_sure_stock, play_sure_stock_alone. Nothing changes while no media plays.
 PLAY_SURE_STOCK = 0.7
 PLAY_SURE_STOCK_ALONE = 0.85
+# A wake that just missed: his model or the stock one at this much with no wake. Up to
+# NEAR_KEEP of them in the NEAR_S before a wake go in its log line (25 Dec 2026: a "Hey
+# Jarvis" he had to say again left no trace). Scores only, no sound.
+NEAR_HIS, NEAR_STOCK = 0.5, 0.15
+NEAR_S, NEAR_KEEP = 15.0, 3
+# His model fires before "Jarvis" is over; the stock one follows 80-240 ms later. At
+# LOOK_STOCK in the next LOOK_BLOCKS an unsure wake's box shows without waiting for its
+# check (~0.2 s Whisper, ~0.9 s Scribe), which still decides if anything runs. Chosen on
+# his wakes before 18 Dec 2026; replay of 18-25 Dec: sooner for 17 of 53 real ones,
+# 0 of 4 false (all 4 with PC sound, where it never looks) (25 Dec).
+LOOK_STOCK, LOOK_BLOCKS = 0.5, 3
 DEBOUNCE_S = 1.5
 REWAKE_AFTER_S = 1.5              # no second "Hey Jarvis" this soon after the first one
 NOTE_S = 2.0                      # a note after an unanswered question stays this long
 BUSY_KEEP_S = 15.0                # sound kept while a command is heard, for control mode
 MIC_NOTE_S = 12.0                 # a note about the mic itself (jarvis.micwatch) stays this long
 MIC_LOOK_MAX_S = 60.0             # slowest look for his mic when switching back keeps failing
+MIC_RETRY_MAX_S = 30.0            # slowest try to open a mic that stays gone
+READ_LOOK_S = 5.0                 # how often the mic read is looked at...
+READ_HUNG_LOOKS = 4               # ...the same one this many looks later (20 s) never returns
+READ_HUNG_MAX = 3                 # this many reads left behind: only say so
+BAD_LISTEN_BLOCKS = 12            # this many failed blocks in a row (~1 s) end a listen
+BAD_NOTE_BLOCKS = 125             # ... and this many (~10 s) are said in the box
+NOT_LATIN = re.compile(r"[\u0370-\u1fff\u3040-\uffff]")
 PARAKEET_MAX_S = 10.0             # never wait longer for Parakeet (a stuck decode)
 WAKE_CHECK_WAIT_S = 0.8           # longest wait for the unsure wake's check after the words
+NEAR_WAKE_HIS = 0.95              # his model this sure: see unchecked_near_wake
 WAKE_WHISPER_TIMEOUT_S = 1.0      # Whisper on the wake clip (~0.15 s); ElevenLabs waits on it
 # A command that pauses after one of these words probably isn't finished.
 DANGLING = {"on", "the", "a", "an", "to", "and", "of", "for", "in", "my", "play", "open",
             "search", "with", "from", "some", "me", "is", "at", "by", "or"}
-
-
-def _path(p: str) -> str:
-    q = Path(p)
-    return str(q if q.is_absolute() else ROOT / q)
 
 
 # "Hey Jarvis" inside the words (design note: "Hey Jarvis shouldn't catch another
@@ -134,6 +150,40 @@ def wake_heard_ok(source: str, text: str, loose: bool = False) -> bool:
         return bool(_JARVIS_RE.match(words[0]) or _HEY_JARVIS_RE.match(words[0]))
     return any(_HEY_RE.match(a) and _JARVIS_RE.match(b) for a, b in zip(words, words[1:])) \
         or any(_HEY_JARVIS_RE.match(w) for w in words)
+
+
+def short_hey(text: str) -> bool:
+    """Whisper's usual miss of his "Hey Jarvis": "Hey, John.", "Hey guys, it's". Counts only
+    with his own model at its trigger (Listener._his_sure). 25 Dec 2026: 25 of 25 saved wakes
+    heard like this at 0.9+ were real; those where nothing ran had it under 0.5 (15 of 15)."""
+    from .wakecheck import MAX_WORDS
+    words = re.findall(r"[a-z]+", (text or "").lower())
+    return 1 < len(words) <= MAX_WORDS and words[0] in ("hey", "heyy", "hay")
+
+
+def unchecked_near_wake(box: dict, meta: dict) -> bool:
+    """The cloud check failed, his own model was very sure (NEAR_WAKE_HIS) and Whisper heard
+    "Hey, J...": unsure, not a no (25 Dec 2026 02:06: his "Hey Jarvis" at 0.990, heard as
+    "Hey, John.", was dropped while ElevenLabs couldn't be reached). Only a J or Ch name:
+    a video's "Hey guys" stays a no. While the PC plays sound, only when the frame-by-frame
+    check heard a voice in the room: a video's own "Hey, Jack." must never run."""
+    said = str(box.get("whisper") or "")
+    if meta.get("room") != "voice" and (meta.get("room") is not None or meta.get("pc_playing")):
+        return False
+    return ("scribe_error" in box and "scribe" not in box and meta.get("echo") != "echo"
+            and (meta.get("personal") or 0.0) >= NEAR_WAKE_HIS and short_hey(said)
+            and re.findall(r"[a-z]+", said.lower())[1].startswith(("j", "ch")))
+
+
+def only_name(text: str, alt: str = "") -> bool:
+    """Just "Jarvis," was heard, and the second hearing has nothing else either."""
+    from .wakecheck import sounds_like_jarvis
+    said = re.findall(r"\w+", (text or "").lower())
+    return len(said) == 1 and bool(_JARVIS_RE.match(said[0])) and \
+        all(_HEY_RE.match(w) or sounds_like_jarvis(w)
+            for w in re.findall(r"\w+", (alt or "").lower()))
+
+
 _LEAD = " \t\r\n,.;:!?-–—।'\"…"
 
 
@@ -210,6 +260,11 @@ def _refresh_devices() -> None:
     Only safe when no stream is open."""
     try:
         sd._terminate()
+    except Exception as e:
+        # Not running: the last _initialize failed (the Windows audio service was
+        # restarting). It must still be started again, or no mic ever opens (2026-12-25).
+        log.info("couldn't close PortAudio first: %s", e)
+    try:
         sd._initialize()
     except Exception:
         log.exception("couldn't refresh the device list")
@@ -230,7 +285,7 @@ def find_input_device(name_part: str) -> tuple[int | None, bool]:
     return None, False
 
 
-class Listener:
+class Listener(SpeechModels):
     # Optional parts, off unless __init__ sets them up (also keeps test doubles simple).
     loop = None
     echo = None
@@ -239,6 +294,9 @@ class Listener:
     _hide_at = 0.0           # hide the box then (a note after a question), listener thread
     stop_model = None        # jarvis.stopword.PersonalStop (set in __init__ when trained)
     on_stop = None           # the app's "terminate" callback
+    idle_stop = None         # a countdown is up while idle: what "terminate" calls
+    _idle_ear = (None, None) # (that callback, its own stream for the stop word)
+    idle_stop_words = ()     # ...and these call it too ("stop", "skip": a routine's countdown)
     _stop_at = 0.0
     _wake_meta: dict = {}
     _no_box = False          # listening without the box (sound playing)
@@ -257,6 +315,9 @@ class Listener:
     control = None           # jarvis.control_live.ControlLive while control mode is on
     _raw_block = None        # this block before echo cancelling (None: it didn't run)
     _wake_clip = None        # the audio that woke Jarvis, for the voice log
+    _his_sure = False        # his model at its trigger, not the PC's own sound: short_hey counts
+    _look = 0                # blocks left in which the stock model may show the box (_second_look)
+    _near = None             # wakes that just missed, [last seen, his model, stock] (_note_near)
     _wake_check = None       # (done Event, result dict): an unsure wake's words (_check_wake)
     _observe_after = 0.0     # the learner skips the first moments after a reset
     wake = None              # the stock wake model (set in __init__)
@@ -277,6 +338,7 @@ class Listener:
     # running while a new one starts or the listener scores a second "Hey Jarvis".
     _voice_lock = threading.Lock()   # the voice-ID extractor
     _final_lock = threading.Lock()   # Parakeet
+    _hot, _hot_names = "", None      # his names for Parakeet, and what they were made from
     # The realtime cloud hearing (jarvis.scribe.LiveCall, 2026-11-18): the session of the
     # listen in progress (opened at the wake, fed from the start of speech; listener
     # thread only), and the one committed at the end of speech while _finish waits for it
@@ -287,7 +349,7 @@ class Listener:
     _live_flight = None
     _live_lock = threading.Lock()
 
-    def __init__(self, cfg: dict, overlay: Overlay, voice: VoiceID):
+    def __init__(self, cfg: dict, overlay: Overlay, voice: VoiceID, models: tuple | None = None):
         self.cfg = cfg
         self.stt = cfg["stt"]
         self.overlay = overlay
@@ -296,6 +358,7 @@ class Listener:
         self._thread: threading.Thread | None = None
         self.state = "idle"
 
+        part, online, final, t0 = models or start_models(self.stt)
         self.wake = WakeWordModel(models=[_path(cfg["wake"]["model"])], sess_options=light_onnx())
         self.wake_name = self.wake.model_names[0]
         self.threshold = voice.wake_threshold or float(cfg["wake"]["threshold"])
@@ -343,17 +406,8 @@ class Listener:
         vcfg.sample_rate = RATE
         self.vad = sherpa_onnx.VoiceActivityDetector(vcfg, buffer_size_in_seconds=30)
 
-        t0 = time.monotonic()
-        sd_ = _path(self.stt["streaming_dir"])
-        self.online = sherpa_onnx.OnlineRecognizer.from_transducer(
-            tokens=f"{sd_}/tokens.txt", encoder=f"{sd_}/encoder.int8.onnx",
-            decoder=f"{sd_}/decoder.int8.onnx", joiner=f"{sd_}/joiner.int8.onnx",
-            num_threads=int(self.stt["threads"]), model_type="nemo_transducer")
-        fd = _path(self.stt["final_dir"])
-        self.final = sherpa_onnx.OfflineRecognizer.from_transducer(
-            encoder=f"{fd}/encoder.int8.onnx", decoder=f"{fd}/decoder.int8.onnx",
-            joiner=f"{fd}/joiner.int8.onnx", tokens=f"{fd}/tokens.txt",
-            model_type="nemo_transducer", num_threads=int(self.stt["threads"]))
+        self.online, self.final = online.result(), final.result()
+        self._pieces = part._pieces
         log.info("speech-to-text models loaded in %.1f s", time.monotonic() - t0)
 
         self._ring: deque[np.ndarray] = deque(maxlen=int(WAKE_CLIP_S * RATE / BLOCK) + 1)
@@ -394,17 +448,51 @@ class Listener:
                 self.loop.far = None
         self._wake_meta: dict = {}
 
+    def _hear_final(self, audio: np.ndarray) -> str:
+        """Parakeet's words (under _final_lock)."""
+        def hear(a: np.ndarray) -> str:
+            st = self.final.create_stream(hotwords=self._hot) if self._hot else \
+                self.final.create_stream()
+            st.accept_waveform(RATE, a)
+            self.final.decode_stream(st)
+            text = st.result.text.strip()
+            # v3 knows 25 languages: now and then it writes Cyrillic. The live words then.
+            return "" if NOT_LATIN.search(text) else text
+        text = hear(audio)
+        if not text and self._pieces is not None:
+            # The search the hotwords need sometimes writes nothing at all; with a little
+            # silence in front it mostly does (2026-12-25: 13 empty of 303 clips -> 5).
+            text = hear(np.concatenate([np.zeros(int(0.3 * RATE), np.float32), audio]))
+        return text
+
+    def _refresh_hotwords(self, app) -> None:
+        """His names for Parakeet, worked out again only when they changed. Never on the
+        way of a command: at the start and after a hearing is done."""
+        if self._pieces is None:
+            return
+        try:
+            names = tuple(memory_names(getattr(app, "memory", None)))
+            if names != self._hot_names:
+                self._hot, n, bad = hotwords(names, self._pieces)
+                self._hot_names = names
+                log.info("hotwords: %d names, %d left out", n, bad)
+        except Exception:
+            log.exception("couldn't work out the hotwords")
+
     # ---- lifecycle -------------------------------------------------------
 
     def start(self, app) -> None:
         self._app = app
         self._running = True
+        self._refresh_hotwords(app)
         self.pc_sound.start()
         if self.loop is not None:
             self.loop.start()
         self._thread = threading.Thread(target=self._run, args=(app,), daemon=True,
                                         name="listener")
         self._thread.start()
+        threading.Thread(target=self._watch_reads, args=(app,), daemon=True,
+                         name="mic-watch").start()
 
     def stop(self) -> None:
         self._running = False
@@ -433,7 +521,8 @@ class Listener:
             # His mic is unplugged (2026-11-20 17:53: Jarvis stayed on NVIDIA Broadcast's
             # mic after the webcam came back). Listen on this one; _run switches back.
             self._mic_note(micwatch.fallback_text(wanted, name))
-        return open_mic(device, is_wasapi)
+        # A mic that has been gone for a while: one try each time, not three (the log).
+        return open_mic(device, is_wasapi, tries=1 if self._mic_told_at else 3)
 
     def _mic_note(self, text: str, error: bool = True) -> None:
         """A note about the mic in the box, hidden after MIC_NOTE_S if nothing else
@@ -482,25 +571,112 @@ class Listener:
 
     # ---- main loop ----------------------------------------------------------
 
-    MIC_GRACE_S = 30   # how long to keep retrying a mic that stopped working
+    MIC_GRACE_S = 30   # how long to retry a mic that stopped working before saying so
+    _mic_told_at = 0.0       # when the box last said the mic is gone; 0 = it isn't
+    _bad_blocks = 0          # blocks in a row whose processing failed (_block_failed)
+    _bad_logged: dict = {}   # what failed -> when it was last logged
+
+    # A read that never returns (a mic or driver that hangs) leaves Jarvis deaf without an
+    # error. _look_at_read then leaves that thread behind and starts another; _run_id says
+    # which one is the listener, so a read that does return later does nothing.
+    _run_id = 0
+    _reads, _reading = 0, False          # which read it is, and whether it is waiting now
+    _read_lock = threading.Lock()
+    _hung: tuple = ()                    # listener threads left behind in a read
+
+    def _read(self, stream, me: int):
+        return self._marked(lambda: stream.read(BLOCK), me)
+
+    def _marked(self, call, me: int):
+        """A read, or opening or closing the mic (2026-12-25: those hang with a stuck driver
+        too), marked for _look_at_read; None once this thread was replaced."""
+        if self._run_id != me:
+            call()                       # replaced: the mark belongs to the new thread
+            return None
+        self._reads += 1
+        self._reading = True
+        try:
+            got = call()
+        finally:
+            with self._read_lock:
+                mine = self._run_id == me
+                if mine:
+                    self._reading = False
+        return got if mine else None
+
+    def _watch_reads(self, app) -> None:
+        seen, looks = None, 0
+        while self._running:
+            time.sleep(READ_LOOK_S)
+            try:
+                seen, looks = self._look_at_read(app, seen, looks)
+            except Exception:
+                log.exception("the mic watch failed")
+
+    def _look_at_read(self, app, seen: int | None, looks: int) -> tuple[int | None, int]:
+        """Is the mic still in the read it was in at the last look? Counted in looks, not
+        by the clock: the PC's own sleep is no hang."""
+        with self._read_lock:
+            now = self._reads if self._reading else None
+            if now is None or now != seen:
+                return now, 0
+            looks += 1
+            if looks == READ_HUNG_LOOKS:
+                self._hung = tuple(t for t in self._hung if t.is_alive())
+                again = len(self._hung) < READ_HUNG_MAX
+                if again:
+                    self._hung += (self._thread,)
+                    self._run_id += 1
+                    self._reading = False
+        if looks != READ_HUNG_LOOKS:
+            if looks > READ_HUNG_LOOKS:
+                self._hide_note()                # no blocks come to do it (_step)
+            return seen, looks
+        log.error("mic: a read hasn't returned for %.0f s; %s", looks * READ_LOOK_S,
+                  "opening the mic again" if again else "giving up on this mic")
+        if self.state == "listening":            # what he said since then is lost
+            self._drop_for_other_app(app, "", why="the mic stopped answering")
+        elif not again:
+            self._drop_question(app)
+        if self.state == "idle":
+            self._mic_note("Your mic stopped answering. Opening it again." if again else
+                           "Your mic doesn't answer, so I can't hear you. Unplug it and plug "
+                           "it in again.")
+        if again:
+            self._thread = threading.Thread(target=self._run, args=(app,), daemon=True,
+                                            name="listener")
+            self._thread.start()
+        return seen, looks
+
+    def _refresh(self) -> None:
+        """_refresh_devices, but never under a thread still inside a read: it closes every
+        open stream."""
+        if not any(t.is_alive() for t in self._hung):
+            _refresh_devices()
 
     def _run(self, app) -> None:
         """Read the mic until stopped. If the mic fails (unplugged, NVIDIA Broadcast
         restarting, taken by another app) keep retrying quietly for MIC_GRACE_S. After
-        that, say so and turn Jarvis off: a running Jarvis blocks the desktop shortcut,
-        so staying on without a mic would leave no way to restart it.
+        that, say so in the box and keep trying, slower and slower (MIC_RETRY_MAX_S):
+        Jarvis never turns itself off over it (25 Dec 2026; until then it did).
+        An error in processing a block is not the mic's: _block_failed.
         The mic itself is watched (jarvis.micwatch, 2026-11-20): a mic that delivers too
         little audio is reported in the box, and on a fallback mic (his own missing) Jarvis
         looks for his every few seconds and switches back when it returns."""
-        gave_up_at = None
+        gave_up_at, pause, last_error = None, 2.0, None
         cfg = getattr(self, "cfg", None) or {}
         watch = bool(cfg.get("audio", {}).get("mic_watch", True))
         meter, gate = micwatch.DeliveryMeter(RATE), micwatch.WarnGate()
-        switching = False
+        switching, me = False, self._run_id
         while self._running:
             stream, switch = None, False
             try:
-                stream = self._open_stream()
+                def opening() -> None:
+                    nonlocal stream
+                    stream = self._open_stream()
+                self._marked(opening, me)
+                if self._run_id != me:
+                    return                       # another thread listens now
                 meter.reset()
                 if switching:
                     switching = False
@@ -517,68 +693,158 @@ class Listener:
                 next_look = time.monotonic() + self._look_every
                 good = 0
                 while self._running:
-                    data, overflow = stream.read(BLOCK)
+                    got = self._read(stream, me)
+                    if got is None:
+                        return                   # another thread listens now
+                    data, overflow = got
                     good += 1
                     if good == 50:          # ~4 s of real audio: the mic works again
-                        gave_up_at = None
-                    if watch:
-                        now = time.monotonic()
-                        self._watch_mic(meter, gate, len(data), bool(overflow), now)
-                        if self._on_fallback:
-                            if self._named_back:
-                                switch = True
-                                break
-                            if now >= next_look:
-                                next_look = now + self._look_every
-                                self._look_for_mic()
-                    x = raw = data[:, 0].copy()
-                    if self.echo is not None:
-                        self.echo.mic_step(x)             # the raw mic
-                    if self.aec is not None:
-                        try:
-                            x = self.aec.process(x)
-                            self._raw_block = raw if x is not raw else None
-                        except Exception:
-                            log.exception("echo cancelling failed; turning it off")
-                            self.aec = None
-                            self._raw_block = None
-                            if self.loop is not None:
-                                self.loop.far = None
-                    self._step(x, app)
-            except Exception:
-                log.exception("microphone failed")
+                        gave_up_at, pause, last_error = None, 2.0, None
+                        if self._mic_told_at:
+                            self._mic_told_at = 0.0
+                            log.info("mic: working again")
+                            if self.state == "idle":
+                                self._mic_note("Your mic works again.", error=False)
+                    before = (self.state, self._gen, self._asked_to_listen())
+                    try:
+                        if watch:
+                            now = time.monotonic()
+                            self._watch_mic(meter, gate, len(data), bool(overflow), now)
+                            if self._on_fallback:
+                                if self._named_back:
+                                    switch = True
+                                    break
+                                if now >= next_look:
+                                    next_look = now + self._look_every
+                                    self._look_for_mic()
+                        self._hear_block(data, app)
+                        self._bad_blocks = 0
+                    except Exception as e:
+                        self._block_failed(e, app, before)
+            except Exception as e:
+                # The whole error once per cause while it lasts, not at every try.
+                log.error("microphone failed: %s: %s", type(e).__name__, e,
+                          exc_info=str(e) != last_error)
+                last_error = str(e)
             finally:
                 if stream is not None:
-                    stream.close()
-            if not self._running:
+                    self._marked(stream.close, me)
+            if not self._running or self._run_id != me:
                 return
             if switch:
                 # His own mic is back (not a failure): reopen on it. The stream is closed,
                 # so PortAudio's device list can be read again.
                 log.info("mic: %s is back; switching to it", cfg.get("audio", {}).get("device"))
                 switching = True
-                _refresh_devices()
+                self._refresh()
                 continue
-            gave_up_at = gave_up_at or time.monotonic() + self.MIC_GRACE_S
-            if time.monotonic() > gave_up_at:
-                self.overlay.message("The microphone isn't working, so I've turned off. "
-                                     "Check the mic, then start me from the desktop.",
-                                     error=True)
-                time.sleep(6)
-                app.shutdown()
-                return
-            time.sleep(2)
-            _refresh_devices()
+            now = time.monotonic()
+            gave_up_at = gave_up_at or now + self.MIC_GRACE_S
+            try:
+                if now > gave_up_at:
+                    pause = min(MIC_RETRY_MAX_S, pause * 2)
+                    self._say_mic_gone(app, now)
+                time.sleep(pause)
+                self._hide_note()                # no blocks come to do it (_step)
+            except Exception:
+                log.exception("couldn't say the mic is gone")
+            self._refresh()
+
+    def _say_mic_gone(self, app, now: float) -> None:
+        """The mic hasn't come back within MIC_GRACE_S: said in the box, again every
+        micwatch.WARN_AGAIN_S while it lasts, never over a command that still runs."""
+        if self.state == "listening":            # nothing can be heard: that listen is over
+            self._drop_for_other_app(app, "", why="the mic stopped working")
+        if self._drop_question(app):
+            return                               # "Not confirmed" is up: the note comes next
+        if self.state != "idle" or (self._mic_told_at and
+                                    now - self._mic_told_at < micwatch.WARN_AGAIN_S):
+            return
+        self._mic_told_at = now
+        log.warning("mic: still not working; trying again every %.0f s at most",
+                    MIC_RETRY_MAX_S)
+        self._mic_note("The microphone isn't working, so I can't hear you. Check that it's "
+                       "plugged in. I'll keep trying.")
+
+    def _drop_question(self, app) -> bool:
+        """The mic is gone while a listen waits for this thread: that listen is over. It
+        stayed "busy", without the note, and once the mic was back, hours later even, it
+        listened without "Hey Jarvis". True when the app has its own note up."""
+        with self._state_lock:
+            if self.state != "busy" or not self._asked_to_listen():
+                return False
+            self._follow_request = self._relisten_gen = None
+            self.state = "idle"
+        log.info("dropped: a question waited for an answer when the mic stopped working")
+        self._mic_told_at = 0.0                  # he waits for it: say why
+        confirm = bool((getattr(app, "_pending", None) or {}).get("confirm"))
+        app.cancel_follow_up()
+        return confirm
+
+    def _hear_block(self, data: np.ndarray, app) -> None:
+        """One block the mic delivered: echo cancelling, then _step."""
+        x = raw = data[:, 0].copy()
+        if self.echo is not None:
+            self.echo.mic_step(x)             # the raw mic
+        if self.aec is not None:
+            try:
+                x = self.aec.process(x)
+                self._raw_block = raw if x is not raw else None
+            except Exception:
+                log.exception("echo cancelling failed; turning it off")
+                self.aec = None
+                self._raw_block = None
+                if self.loop is not None:
+                    self.loop.far = None
+        self._step(x, app)
+
+    def _block_failed(self, e: Exception, app, before: tuple) -> None:
+        """Processing one block failed (2026-12-25 05:33: MemoryError in the wake model,
+        four times in 18 s, counted as a dead mic and nearly turned Jarvis off). The mic is
+        fine: skip the block and go on. before: (state, generation, _asked_to_listen())
+        when it began."""
+        self._bad_blocks += 1
+        self._reset_due = True                   # a half-fed wake model starts clean
+        now, what = time.monotonic(), type(e).__name__
+        if now - self._bad_logged.get(what, -1e9) >= 60:
+            self._bad_logged = {**self._bad_logged, what: now}
+            log.error("couldn't process a block of sound (the mic is fine); skipped it",
+                      exc_info=e)
+        # A listen that can't go on: blocks keep failing, or it broke on its way to or from
+        # the finish thread ("busy" with nobody to end it). A running command is left alone.
+        lost = self.state == "busy" and (
+            (self.state, self._gen) != before[:2] or before[2] and not self._asked_to_listen())
+        if lost or self.state == "listening" and self._bad_blocks >= BAD_LISTEN_BLOCKS:
+            shown = not self._no_box
+            try:
+                self._cancel_flight("processing the sound failed")
+                self._drop_for_other_app(app, "", why="processing the sound failed")
+            finally:
+                self.state = "idle"
+                self._land_flight(app, self._gen)
+            if shown:
+                self._mic_note("Something went wrong while I listened. Please say it again.")
+        elif self.state == "idle" and self._bad_blocks == BAD_NOTE_BLOCKS:
+            self._mic_note(f"I can't process what I hear right now ({what}). I'll keep "
+                           "trying.")
+
+    def _asked_to_listen(self) -> bool:
+        """The finish thread asked this one to listen (an answer, or once more)."""
+        return self._follow_request is not None or self._relisten_gen is not None
+
+    def _hide_note(self) -> None:
+        """A note whose time is up goes, if nothing else started."""
+        if self._hide_at and time.monotonic() >= self._hide_at:
+            self._hide_at = 0.0
+            if self.state == "idle":
+                self.overlay.hide()
 
     def _step(self, x: np.ndarray, app) -> None:
         """One mic block (after echo cancelling), on the listener thread. Requests from
         the finish thread are carried out here, so the live recogniser and the wake
         models' state are only ever touched by this one thread (sherpa-onnx isn't
         thread-safe; a model reset from another thread could break a block mid-way)."""
-        if self._hide_at and time.monotonic() >= self._hide_at:
-            self._hide_at = 0.0                  # a note after a question: its time is up
-            if self.state == "idle":
-                self.overlay.hide()
+        self._hide_note()                        # a note after a question: its time is up
         if self._reset_due:
             self._reset_due = False
             self._reset_wake()
@@ -605,13 +871,17 @@ class Listener:
             self._listen_step(x, app)
         else:
             self._busy_step(x, app)
+        if self.idle_stop is not None and self.state == "idle":
+            self._hear_idle_stop(x)
 
-    def _reset_wake(self) -> None:
+    def _reset_wake(self, stock: bool = True) -> None:
         """Clear both wake models' memory of the last seconds. The trained model was
         never reset (review 2026-11-17): after a command it still held the old "Hey
         Jarvis", could fire again on it, and the learner stored those fading windows as
-        "not Hey Jarvis"."""
-        self.wake.reset()
+        "not Hey Jarvis". stock False: the stock model goes on (_second_look ends it)."""
+        self._look = 0
+        if stock:
+            self.wake.reset()
         if self.personal is not None:
             try:
                 self.personal.reset()
@@ -675,6 +945,30 @@ class Listener:
         except Exception:
             log.exception("the stop word failed")
 
+    def _hear_idle_stop(self, x: np.ndarray) -> None:
+        """A countdown box says "Say terminate to keep it on" while Jarvis is idle
+        (jarvis.whenends, 2026-12-25): both stop ears listen then too (a design rule)."""
+        callback = self.idle_stop
+        pcs = getattr(self, "pc_sound", None)
+        if callback is None or (hasattr(pcs, "mic_taken") and pcs.mic_taken()):
+            return                              # dictating elsewhere (a design rule)
+        heard = (self.stop_model is not None and self.personal is not None
+                 and self.stop_model.score(self.personal.last) >= self.stop_model.threshold)
+        if not heard:
+            if self._idle_ear[0] is not callback:
+                self._idle_ear = (callback, self.online.create_stream())
+            stream = self._idle_ear[1]
+            stream.accept_waveform(RATE, x)
+            while self.online.is_ready(stream):
+                self.online.decode_stream(stream)
+            said = self.online.get_result(stream)
+            heard = commands.says_stop(said, self.stop_word) or \
+                any(w in said.lower().split() for w in self.idle_stop_words)
+        if heard:
+            log.info("stop word heard during the countdown")
+            self.idle_stop, self._idle_ear = None, (None, None)
+            callback()
+
     last_speech_at = 0.0         # when speech_watch last heard speech (monotonic)
     _watching = False
 
@@ -709,6 +1003,9 @@ class Listener:
 
     def _idle_step(self, x: np.ndarray) -> None:
         self._ring.append(x)
+        if self._look:                           # the wake it was for led to no listen
+            self._look = 0
+            self.wake.reset()
         self._watch_speech(x)
         score = self.wake.predict(x).get(self.wake_name, 0.0)
         now = time.monotonic()
@@ -737,7 +1034,10 @@ class Listener:
         # Over music his model scores lower and the stock one goes flat (PLAY_TRIGGER).
         by_music = bool(playing and self.personal is not None and not by_stock and
                         not by_mine and mine >= PLAY_TRIGGER)
-        if not (by_stock or by_mine or by_music) or now - self._last_wake < DEBOUNCE_S:
+        if not (by_stock or by_mine or by_music):
+            self._note_near(now, score, mine)
+            return
+        if now - self._last_wake < DEBOUNCE_S:
             return
         if by_music and (taken or self.echo is None):
             return                       # no sound check to lean on, or another app's mic
@@ -754,7 +1054,12 @@ class Listener:
         if by_music:
             log.info("maybe the wake word over the PC's sound (his model %.3f, stock "
                      "%.2f): checking", mine, score)
-        self._reset_wake()
+        # The stock model goes on for a second look (LOOK_STOCK): only his model fired, no
+        # PC sound at all. An open or "echo" sound check ends it below.
+        look = bool(by_mine and not by_stock and recent < UNSURE_STOCK and not playing
+                    and self.control is None)
+        self._reset_wake(stock=not look)
+        self._look = LOOK_BLOCKS if look else 0
         self._stock_recent.clear()
         if taken:
             # The owner is talking to another app (Wispr Flow dictation, a call):
@@ -767,11 +1072,19 @@ class Listener:
                 threading.Timer(2.5, lambda: self.overlay.hide()
                                 if self.state == "idle" else None).start()
             return
+        near = [f"{now - t:.1f} s (his {p:.2f}, stock {s:.2f})" for t, p, s in self._near or ()
+                if 1.0 <= now - t <= NEAR_S]       # under 1 s: this wake's own first blocks
+        if near:
+            log.info("near misses before this wake: %s", ", ".join(near))
+            self._near = None                    # said once
         wake_audio = np.concatenate(self._ring)
         self._wake_clip = wake_audio
         with self._voice_lock:            # an old finish thread may be scoring a command
             v = self.voice.score_wake(wake_audio)
         verdict, excess = self.echo.judge() if self.echo is not None else ("unknown", 0.0)
+        if self._look and verdict != "voice":
+            self._look = 0
+            self.wake.reset()
         log.info("wake %.2f, voice %.2f, PC sound check: %s (%.1fx)%s", score, v, verdict,
                  min(excess, 99.0), ", PC playing sound" if playing else "")
         # The frame-by-frame check (design note: "it is catching a lot of it
@@ -868,9 +1181,16 @@ class Listener:
         # Media plays: the check of the wake clip is strict, Whisper's "Hey ..." doesn't
         # count for a soft wake (a video's "Hey ..." line passed that way).
         self._play_wake = over
+        self._his_sure = bool(self.personal is not None and mine >= self.personal.threshold
+                              and verdict != "echo"
+                              and not (room is not None and room["verdict"] == "pc")
+                              # A video's "Hey guys" passed when nothing could tell whose
+                              # voice it was (2026-12-25; strict while media plays, 13 Dec).
+                              and (not playing or heard_voice))
         self._wake_meta = {"stock": round(float(score), 3), "personal": round(float(mine), 3),
                            "voice": round(float(v), 3), "echo": verdict, "strong": strong,
-                           "unsure": self._unsure}
+                           "unsure": self._unsure, "pc_playing": bool(playing),
+                           "room": room["verdict"] if room is not None else None}
         if soft:
             self._wake_meta["soft"] = True
         if play_check:
@@ -928,6 +1248,17 @@ class Listener:
             return
         self._begin(v, len(wake_audio) / RATE, pause_only=playing and not over,
                     quiet=over and verdict != "voice")
+
+    def _note_near(self, now: float, stock: float, mine: float) -> None:
+        """A block that nearly woke Jarvis; blocks under 1 s apart are one near miss."""
+        if mine < NEAR_HIS and stock < NEAR_STOCK:
+            return
+        if self._near is None:
+            self._near = deque(maxlen=NEAR_KEEP)
+        if self._near and now - self._near[-1][0] < 1.0:
+            _, m, s = self._near.pop()
+            mine, stock = max(mine, m), max(stock, s)
+        self._near.append((now, mine, stock))
 
     def _pause_then_idle(self, pause, event=None) -> None:
         try:
@@ -1029,6 +1360,7 @@ class Listener:
         clip = self._wake_clip
         # The loose "Hey ..." rule only while no media played at the wake (2026-12-13).
         loose = bool(getattr(self, "_soft", False)) and not getattr(self, "_play_wake", False)
+        his_sure = self._his_sure
         if clip is None or getattr(app, "dry_run", False):
             return
         pcs = getattr(self, "pc_sound", None)
@@ -1068,7 +1400,8 @@ class Listener:
                                      or "").strip()
                         w_ok = True
                         box["whisper"] = w_text
-                        if wake_heard_ok("whisper", w_text, loose):
+                        if wake_heard_ok("whisper", w_text, loose) or (
+                                his_sure and short_hey(w_text)):
                             yes("whisper", w_text)
                     except Exception as e:     # WhisperOff (game), timeout, error
                         box["whisper_error"] = f"{type(e).__name__}: {e}"[:120]
@@ -1104,7 +1437,9 @@ class Listener:
             wake_meta["wake_heard"] = box["ok"]
             log.info("unsure wake confirmed: the wake clip says %r", box["ok"])
         else:
-            if done.is_set() and any(k in box for k in ("whisper", "scribe")):
+            if done.is_set() and unchecked_near_wake(box, wake_meta):
+                wake_meta["needs_yes"] = False     # no cloud to say yes: unsure, not a no
+            elif done.is_set() and any(k in box for k in ("whisper", "scribe")):
                 wake_meta["not_jarvis"] = True     # every hearing answered: no "Jarvis"
             heard = "; ".join(f"{k}: {box.get(k, box.get(k + '_error'))}"
                               for k in ("whisper", "scribe")
@@ -1122,6 +1457,11 @@ class Listener:
         from the mic, while sound plays (pause_only: only "pause" / "shut down" count),
         in batch mode, or without Scribe. Returns at once."""
         self._close_live("a new listen")
+        self._committed_at, self._recommits, self._missed = None, 0, False
+        self._cid = None
+        self._connect_live()
+
+    def _connect_live(self) -> None:
         self._live_fed = False
         if self._pause_only:
             return       # sound plays: only "pause" / "shut down" count; the local hearing does
@@ -1153,6 +1493,45 @@ class Listener:
         if len(audio) and float(np.max(np.abs(audio))) >= QUIET_PEAK:
             live.feed(audio)
             self._live_fed = True
+
+    def _commit_live(self, quiet_s: float | None) -> bool:
+        """He has just gone quiet: Scribe's final text is asked for now, while the rest of
+        the silence still runs, not after it (2026-12-25; control mode does so since 24 Dec).
+        Does he go on (45 of 430 clips), everything is heard anew in one piece, never in
+        halves. When he has finished is decided as before. False: he isn't quiet."""
+        if not self._way.uses("commit"):
+            return quiet_s is not None
+        live, here = self._live, len(self._audio) * BLOCK
+        # A short word the detector takes for silence counts as going on too.
+        spoke = 0.0
+        if quiet_s is not None and (self._committed_at is not None or self._missed):
+            # Softer than the detector's idea of a word: a last "please" at a tenth of his
+            # loudness reached neither hearing (2026-12-25). Twice the background: not music.
+            t = timing.last_voiced(np.concatenate(self._audio)[self._speech_at:], RATE,
+                                   times=2.0, share=0.03)
+            spoke = self._speech_at + (t or 0.0) * RATE
+        if self._committed_at is None:
+            if quiet_s is None:
+                self._missed = False
+                return False
+            if self._missed and here - spoke < turn.FAST_SILENCE_S * RATE:
+                return False                     # that word may still be going on
+            self._committed_at = here            # Whisper starts here too (jarvis.early)
+            if live is not None and self._live_fed and self._recommits < RECOMMITS:
+                live.finish()
+            return True
+        if quiet_s is not None and spoke <= self._committed_at:
+            return True
+        self._committed_at, self._missed = None, quiet_s is not None
+        if live is not None and live.asked_at is not None:
+            if self.voicelog is not None:        # its cost is this command's too
+                self._cid = live.command = self._cid or self.voicelog.new_id()
+            live.cancel("he went on")
+            self._live = None
+            self._recommits += 1
+            self._connect_live()
+            self._feed_live(self._audio[-1])     # all of it so far
+        return False
 
     def _wake_held(self) -> bool:
         """An unsure wake whose check hasn't said yes yet: its audio waits here and goes
@@ -1206,6 +1585,8 @@ class Listener:
                 return live
             live.cancel("nothing was sent")
             return None
+        if live.asked_at is not None:
+            live.lead_ms = round((time.monotonic() - live.asked_at) * 1000)
         live.finish()
         with self._live_lock:
             self._live_flight = live
@@ -1255,6 +1636,19 @@ class Listener:
         self._ring.clear()
         self.overlay.hide()
 
+    def _second_look(self, stock: float) -> None:
+        """One block after an unsure wake (LOOK_STOCK): the stock model now hears it too, so
+        the box shows. Only the box: the wake stays unsure until its check says yes."""
+        self._look -= 1
+        if stock >= LOOK_STOCK:
+            self._look = 0
+            if self._box_held and self._unsure and not self._pause_only:
+                log.info("the stock model hears it too (%.2f): the box shows", stock)
+                self._box_held = self._no_box = False
+                self.overlay.listening(None)
+        if not self._look:
+            self.wake.reset()
+
     _box_held = False        # an unsure wake's box waits for its check (_wake_gate)
 
     def _wake_gate(self, app) -> str:
@@ -1280,8 +1674,16 @@ class Listener:
         if not heard:
             self._wake_check = None              # nothing heard (errors): stays unsure
             return ""
-        log.info("ignored: the wake clip has no \"Hey Jarvis\" (%s)",
-                 "; ".join(f"{k}: {v!r}" for k, v in heard.items()))
+        meta = getattr(self, "_wake_meta", {})
+        heard.update((k, box[k]) for k in ("whisper_error", "scribe_error") if k in box)
+        words = "; ".join(f"{k}: {v!r}" for k, v in heard.items())
+        if unchecked_near_wake(box, meta):
+            log.info("unsure wake stays unsure: his model %.3f and a near sound, the cloud "
+                     "check failed (%s)", meta["personal"], words)
+            self._wake_check = None
+            self._wake_meta = dict(meta, needs_yes=False)
+            return ""
+        log.info("ignored: the wake clip has no \"Hey Jarvis\" (%s)", words)
         self._close_live("not a wake")
         if self._follow:
             app.cancel_follow_up()
@@ -1573,7 +1975,9 @@ class Listener:
         if self._wake_gate(app) == "drop":
             return
         score, mine = self._score_wake_models(x)
-        if self._second_wake(x, app, score, mine):
+        if self._look:
+            self._second_look(score)             # still this wake's own sound: never a second wake
+        elif self._second_wake(x, app, score, mine):
             return                               # started over: this block ends "Jarvis"
         self._audio.append(x)
         raw_audio = getattr(self, "_raw_audio", None)
@@ -1661,6 +2065,9 @@ class Listener:
             self.state = "busy"
             self._mark("end")
             live = self._end_live()              # the commit goes out first
+            look = getattr(app, "prefetch_state", None)
+            if look is not None and self._way.uses("commit"):
+                look()                           # what is open, for Claude: its own thread
             early, self._early = self._early, None
             if early is not None:
                 early.close()
@@ -1684,7 +2091,7 @@ class Listener:
                 target=self._finish, args=(audio, self._partial, app, alt, raw, self._gen),
                 kwargs={"marked": True, "live": live, "way": self._way, "early": early,
                         "held": bool(getattr(self, "_live_held", False)),
-                        "times": self._times},
+                        "times": self._times, "cid": self._cid},
                 daemon=True, name="finish")
             self._finisher.start()
 
@@ -1692,11 +2099,15 @@ class Listener:
     _way = realtime.BEFORE
     _quiet = None            # the short voice detector (jarvis.turn), loaded when wanted
     _early = None            # this listen's early work (jarvis.early); None: none
+    _committed_at = None     # samples of _audio when the final hearings started in a silence
+    _recommits = 0           # how often he went on after that
+    _missed = False          # he went on, and the short detector hasn't noticed yet
+    _cid = None              # this command's voice log id, when a thrown away hearing needed it
 
     def _start_early(self) -> None:
         """A listen that takes the faster way: its short voice detector and early work."""
         self._early = None
-        if self._way.parts & {"prepare", "ask_early", "smart_end", "act_early"}:
+        if self._way.parts & FAST_PARTS:
             try:
                 if self._quiet is None:
                     self._quiet = turn.make_quiet(_path("models/silero_vad.onnx"), RATE)
@@ -1712,14 +2123,14 @@ class Listener:
     def _quiet_for(self, x: np.ndarray) -> float | None:
         """Seconds of silence by the short detector, or None (he talks, or the usual way).
         Early work starts and stops with it."""
-        if self._quiet is None or not self._way.parts & {"prepare", "ask_early", "smart_end",
-                                                         "act_early"}:
+        if self._quiet is None or not self._way.parts & FAST_PARTS:
             return None
         quiet_s = self._quiet.feed(x)
         if self._speech_at is None:
             return None
+        quiet = self._commit_live(quiet_s)
         if self._early is not None:
-            if quiet_s is None:
+            if not quiet:
                 self._early.talking()
             else:
                 self._early.quiet(lambda: np.concatenate(self._audio)[self._speech_at:],
@@ -1747,7 +2158,8 @@ class Listener:
     def _finish(self, audio: np.ndarray, partial: str, app, alt: str = "",
                 raw: np.ndarray | None = None, gen: int | None = None,
                 marked: bool = False, live=None, held: bool = False,
-                times=None, way=None, early=None) -> None:
+                times=None, way=None, early=None, cid: str | None = None) -> None:
+        # cid: the voice log id, if it has one already.
         # times: this command's timing marks (jarvis.timing), or None. way: how fast it may
         # go (jarvis.realtime.Way), or None. early: work begun before these final words.
         # gen: the generation this command belongs to. A second "Hey Jarvis" while this
@@ -1759,7 +2171,8 @@ class Listener:
         if not marked:
             self._mark_flight(app, gen)
         handed, said_nothing, relisten = False, True, False
-        vlog, cid, streaming = self.voicelog, None, alt or partial
+        vlog, streaming, new_cid = self.voicelog, alt or partial, cid
+        cid = None
         heard_w: dict = {}
         text_p = ""
         keep: dict = {}
@@ -1803,8 +2216,10 @@ class Listener:
                     "skipped": skipped or None, "streaming": streaming, "follow_up": follow,
                     # Scribe's text even when late (None: not asked), and both times.
                     "scribe": None if call is None else call.text,
-                    # realtime: from the end of speech; batch: from the request
+                    # realtime: from the end of speech, or from the commit scribe_lead_ms
+                    # before it; batch: from the request
                     "scribe_ms": None if call is None or call.ms is None else round(call.ms),
+                    "scribe_lead_ms": getattr(call, "lead_ms", None),
                     "scribe_late": None if call is None or hedge else not on_time,
                     "scribe_error": None if call is None or call.error is None
                     else str(call.error),
@@ -1837,7 +2252,7 @@ class Listener:
             gain = min(20.0, 0.9 / peak)
             audio = audio * gain                     # quiet input hurts Parakeet
             if vlog is not None:
-                cid = vlog.new_id()
+                cid = new_cid or vlog.new_id()
 
             t = time.monotonic()
             # ElevenLabs Scribe in the cloud (jarvis.scribe; design note: "make
@@ -1863,6 +2278,19 @@ class Listener:
                     call = sc.begin(audio.astype(np.float32), terms, command=cid)
             if live is not None and call is not live:
                 live.cancel("not used")
+            # Whose voice it is (~32 ms) is worked out while the hearings run ("commit").
+            voiced: dict = {}
+
+            def run_voice() -> None:
+                try:
+                    with self._voice_lock:           # the listener may score a wake
+                        voiced["score"] = self.voice.score_cmd(audio)
+                except Exception as e:
+                    voiced["error"] = e
+            scoring = None
+            if way is not None and way.uses("commit"):
+                scoring = threading.Thread(target=run_voice, daemon=True, name="voice-score")
+                scoring.start()
             # Whisper on the GPU runs while Parakeet decodes on the CPU. One server for
             # both passes since 2026-11-18 02:00 (owner: free graphics memory). It serves
             # one request at a time and keeps decoding after a client gives up, so the
@@ -1930,15 +2358,13 @@ class Listener:
                     with self._final_lock:
                         if gen != self._gen or not p_want.is_set():
                             return                   # no longer needed: not worth the CPU
-                        st = self.final.create_stream()
-                        st.accept_waveform(RATE, audio.astype(np.float32))
-                        self.final.decode_stream(st)
-                    heard_p["text"] = st.result.text.strip()
+                        heard_p["text"] = self._hear_final(audio.astype(np.float32))
                 except Exception as e:
                     heard_p["error"] = e
                     log.warning("parakeet failed (%s)", e)
                 finally:
                     p_done.set()
+                self._refresh_hotwords(app)          # for the next command
             threading.Thread(target=run_parakeet, daemon=True, name="parakeet").start()
             until = time.monotonic() + float(getattr(wh, "cfg", {}).get("timeout", 3.0)) + 0.5
             en_done.wait(max(0.0, until - time.monotonic()))
@@ -2021,6 +2447,12 @@ class Listener:
             text = text or partial
             # Never a "Hey Jarvis" inside the command: only what followed the last one.
             text, alt, hindi, only_wake = self._after_last_wake(text, alt, pick.hindi)
+            if not follow and only_name(text, alt):
+                # Just "Jarvis," (24 Dec 2026 23:56: it went to Claude and waited 9 s).
+                # Not after a wake its check says no to: that is dropped below.
+                self._settle_wake(wake_meta, wake_check)
+                if wake_drop_reason(wake_meta) is None:
+                    text, only_wake = "", True
             from . import passwords
             text, m = passwords.guard(text, {"alt": alt, "hindi": hindi})
             if text == passwords.SPOKEN_WORDS:
@@ -2039,8 +2471,13 @@ class Listener:
                 relisten = True
                 return
 
-            with self._voice_lock:                   # the listener may score a wake
-                cmd_voice = self.voice.score_cmd(audio)
+            if scoring is None:
+                run_voice()
+            else:
+                scoring.join()
+            if "error" in voiced:
+                raise voiced["error"]                # as before: the command is dropped
+            cmd_voice = voiced["score"]
             ok, fused = self.voice.accept(wake_voice, wake_s, cmd_voice, len(audio) / RATE)
             log.info("final %r (%.0f ms; second hearing %r; Hindi hearing %r); voice wake "
                      "%.2f cmd %.2f fused %.2f -> %s", text, asr_ms, alt, hindi,

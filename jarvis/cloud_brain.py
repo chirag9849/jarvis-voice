@@ -29,8 +29,8 @@ import time
 
 from . import credit, livestate, spend, timing, whichbrowser
 from . import speed as speedmod
-from .brain import (REAL_CLOCK, Brain, GameRunning, LocalBackup, backup_missing, gaming, missing_parts,
-                    sanity_check, system_prompt, wrong_site)
+from .brain import (REAL_CLOCK, Brain, GameRunning, LocalBackup, backup_missing, gaming,
+                    has_evidence, missing_parts, sanity_check, system_prompt, wrong_site)
 from .tools import SPECS
 
 log = logging.getLogger("jarvis")
@@ -89,6 +89,7 @@ def claude_tools() -> list[dict]:
 
 
 LONG_TOKENS = 2000          # room for the second try when an answer didn't fit in 400
+CUT_OFF = ("max_tokens", "schema_enforcement_failed", "model_context_window_exceeded")  # not a whole answer
 DECLINED = "Claude declined that one."
 
 
@@ -121,6 +122,8 @@ class _Reserve:
 GAME_PAUSED = ("Claude is out of credit, and a game is running, so I won't use the backup "
                "brain. Top up, then say 'resume Claude'.")
 GAME_DOWN = "Claude isn't answering, and a game is running, so I won't use the backup brain."
+NOT_SURE = ("Claude isn't answering and I'm not sure what you meant, so I did nothing. Say it "
+            "again with the name.")
 # No key at all and no local backup that starts (2026-12-02: a first run without the key
 # showed only "Something went wrong" for every command that needs the AI).
 NO_KEY = ("There's no ANTHROPIC_API_KEY, so Claude can't decide, and the local backup brain "
@@ -129,6 +132,33 @@ NO_KEY = ("There's no ANTHROPIC_API_KEY, so Claude can't decide, and the local b
 
 class NoKey(RuntimeError):
     """No ANTHROPIC_API_KEY in the environment or the Windows user settings."""
+
+
+LEFT_S = 2.0                # a stopped call's stream may still end by itself this long (its tokens are then exact)
+
+
+class _Request:
+    """One request to Claude, on its own thread (ClaudeBrain._ask_on)."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.done = threading.Event()
+        self.resp = self.err = self.stream = None
+        self.left: float | None = None   # dropped: its stream may still take this long; None = wanted
+        self.begun = False               # its answer has begun
+        self.charged = False             # the ledger has its tokens
+
+
+def _billed(err: BaseException, stream) -> bool:
+    """A request that ended without token counts: did Claude still get it, so it is billed? Yes
+    when its answer had opened or it timed out waiting; no for a refused or failed connection
+    or an error status."""
+    if stream is not None:
+        return True
+    import anthropic
+    import httpx2
+    return isinstance(err, getattr(anthropic, "APITimeoutError", ())) and \
+        not isinstance(err.__cause__, httpx2.ConnectTimeout)
 
 
 class ClaudeBrain(Brain):
@@ -146,10 +176,13 @@ class ClaudeBrain(Brain):
         self.system = system_prompt(cfg)
         self.tools = claude_tools()
         # The longest Claude's call may take (median 0.96 s). Longer than the point where
-        # the backup is warmed (backup_warm_after_s, 4 s): on 2026-12-04 the call was cut at
-        # 4.0 s, the same second the backup began to load, so an answer due at 4.5 s was
-        # thrown away. By 8 s the backup, loaded and asked from 4 s on, has its answer.
+        # the backup is warmed (backup_warm_after_s): on 2026-12-04 the call was cut the same
+        # second the backup began to load, so an answer due at 4.5 s was thrown away.
         self.timeout = float(cfg.get("claude_timeout", 8.0))
+        # No first token after this: the same request once more, the first whole answer wins
+        # (2026-12-25: one stalled request took 15.6 s, the next one 1.6 s). 0 = off.
+        self.second_try_after = float(cfg.get("second_try_after_s", 3.0))
+        self._last_usage = None      # for the estimate of a closed request with no counts
         self.client = client
         # Second route to the same Claude API (2026-12-13: the college Wi-Fi blocks
         # api.anthropic.com): a Cloudflare AI Gateway URL. Dormant while the URL is "".
@@ -304,6 +337,8 @@ class ClaudeBrain(Brain):
             self.claude_ok = True
             self.no_key = False
             log.info("claude brain ready (%s, %.1f s)", self.model, time.time() - t)
+            if getattr(self, "live_state", False):
+                livestate.warm()             # on this side thread: the start doesn't wait
             if self.on_ready is not None:
                 self.on_ready(self)
         except Exception as e:
@@ -325,6 +360,7 @@ class ClaudeBrain(Brain):
         if close is not None:
             close()
 
+    RETRY_S = 3.0               # the one quick retry's limit (_ask_claude)
     LOCAL_WAIT_S = 30.0         # Claude failed: longest wait for the backup's answer
 
     def decide(self, text: str, memory, context: str | None = None,
@@ -340,7 +376,8 @@ class ClaudeBrain(Brain):
             kw["sure"] = bool(sure)
         note = {"loads": getattr(self.backup_loader, "loads", 0)}
         try:
-            return self._decide(text, memory, kw, note)
+            out = self._decide(text, memory, kw, note)
+            return self._named(out, text, kw, note) if self.last_source == "local" else out
         finally:
             _STATE.pending = None
             self.last_backup = self._backup_facts(note)
@@ -373,11 +410,29 @@ class ClaudeBrain(Brain):
                 log.debug("claude: warming the connection failed (%s)", type(e).__name__)
         threading.Thread(target=go, daemon=True, name="claude-warm").start()
 
+    LOOK_BUDGET_S = 0.4         # read ahead: nobody waits yet, so slow tabs get in too
+    LOOK_MAX_AGE_S = 1.5        # older than this: read again
+    looked = None               # (time.monotonic(), Pending) for the next question only
+
+    def look(self):
+        """Start reading what's open before the question is known (app.prefetch_state)."""
+        if not getattr(self, "live_state", False):
+            return None
+        try:
+            return time.monotonic(), livestate.begin(budget_s=self.LOOK_BUDGET_S)
+        except Exception:
+            log.debug("couldn't start the live state read", exc_info=True)
+            return None
+
     def _begin_state(self) -> None:
         """Start reading what's open (jarvis.livestate) for this command, on its own
         thread, while the prompt is built; _ask_model waits for it (<= its budget)."""
         _STATE.pending = None
+        looked, self.looked = self.looked, None
         if not getattr(self, "live_state", False):
+            return
+        if looked is not None and time.monotonic() - looked[0] <= self.LOOK_MAX_AGE_S:
+            _STATE.pending = looked[1]
             return
         try:
             _STATE.pending = livestate.begin()
@@ -399,18 +454,44 @@ class ClaudeBrain(Brain):
             log.debug("couldn't use the live state", exc_info=True)
             return None, ""
 
+    def _ask_claude(self, text: str, memory, kw: dict) -> tuple[str, dict]:
+        """Claude's choice. No connection or no answer in time, and no backup brain to ask (a
+        game runs, rule 31, or there is none): one quick retry (18 Dec 2026: "Pause." was
+        lost to one timeout during a game). The app then tries its local lanes
+        (jarvis.offline) and else says so in the box."""
+        _STATE.hedged = False
+        try:
+            return Brain.decide(self, text, memory, **kw)
+        except Exception as e:
+            import anthropic
+            stop = getattr(self, "cancel", None)
+            if not isinstance(e, getattr(anthropic, "APIConnectionError", ())) or \
+                    (stop is not None and stop.is_set()) or _STATE.hedged or \
+                    not (self.backup is None or self._game()):
+                raise
+            log.info("claude: %s and no backup brain to ask; one quick retry",
+                     type(e).__name__)
+            timing.retry("connection")
+        _STATE.limit = min(self.RETRY_S, self.timeout)
+        try:
+            return Brain.decide(self, text, memory, **kw)
+        finally:
+            _STATE.limit = None
+
     def _decide(self, text: str, memory, kw: dict, note: dict) -> tuple[str, dict]:
         b = self.backup
         if b is not None and spend.paused("anthropic"):
             # Out of credit (jarvis.spend): the free local model until "resume Claude".
             return self._local("paused", text, memory, kw, note)
         if not self.claude_ok:
+            # Before the backup check (2026-12-25): with no backup nothing else ever tried
+            # Claude again, so a start without internet left it off until a restart.
+            self._retry_claude()
             if b is None:
                 if getattr(self, "no_key", False):
                     self.last_source = "none"
                     return "answer", {"text": NO_KEY}
                 raise RuntimeError("Claude isn't ready and there's no local model")
-            self._retry_claude()
             return self._local("claude down", text, memory, kw, note)
         reserve = _Reserve()
         if b is not None and not self._game():
@@ -418,8 +499,13 @@ class ClaudeBrain(Brain):
                              daemon=True, name="backup-head-start").start()
         self._begin_state()
         try:
-            out = Brain.decide(self, text, memory, **kw)
+            out = self._ask_claude(text, memory, kw)
         except Exception as e:
+            stop = getattr(self, "cancel", None)
+            if stop is not None and stop.is_set():      # "terminate": nothing more is asked
+                reserve.claude_finished(ok=True)
+                self.last_source = "claude"
+                return "ignore", {}
             reserve.claude_finished(ok=False)
             if credit.out_of_credit(e):
                 log.warning("claude: out of credit")
@@ -438,7 +524,10 @@ class ClaudeBrain(Brain):
             why = "paused" if spend.paused("anthropic") else "error"
             if reserve.claim():              # the head start hadn't begun: ask it now
                 return self._local(why, text, memory, kw, note)
-            reserve.done.wait(self.LOCAL_WAIT_S)
+            until = time.monotonic() + self.LOCAL_WAIT_S
+            while not reserve.done.wait(0.05) and time.monotonic() < until:
+                if stop is not None and stop.is_set():
+                    return "ignore", {}
             if reserve.result is not None:
                 self.last_source = "local"
                 return reserve.result
@@ -454,6 +543,29 @@ class ClaudeBrain(Brain):
             credit.clear_empty()          # topped up: Claude answers again
             self._credit_empty = False
         return out
+
+    def _named(self, out: tuple[str, dict], text: str, kw: dict, note: dict) \
+            -> tuple[str, dict]:
+        """The backup's action only when his words name what it acts on (2026-12-25: "shift
+        everything to third monitor" moved Brave; in his log this check stops 8 of its 28
+        decisions, all 8 wrong). Not for Claude: there it would stop mostly right ones. A
+        plain player control ("that's it, pause") needs no app name: it's the one playing."""
+        from . import habits, selflearn
+        tool, args = out
+        if tool in ("answer", "ask", "ignore"):
+            return out
+        said = [h for h in (text, kw.get("alt"), kw.get("hindi")) if h]
+        if kw.get("answering"):
+            said.append(kw.get("context") or "")     # "the second one": the question names it
+        if selflearn.grounded(tool, args, said):
+            return out
+        if tool in ("media", "app_control") and not habits._player_named(said) and \
+                has_evidence(tool, " ".join(said), None, args):
+            return out
+        log.info("backup brain: %r names nothing for %s %s: not done", text, tool, args)
+        note["unsure"] = [tool, args]
+        self.last_source = "none"
+        return "answer", {"text": NOT_SURE}
 
     def _game(self) -> str | None:
         """The game that rules out the backup brain (a design rule), for the real backup only."""
@@ -553,6 +665,8 @@ class ClaudeBrain(Brain):
                        backup_why=last.get("why"))
         if note.get("game"):
             out["backup_skipped"] = f"game: {note['game']}"
+        if note.get("unsure"):
+            out["backup_unsure"] = note["unsure"]
         return out
 
     def cost_usd(self) -> float:
@@ -599,7 +713,8 @@ class ClaudeBrain(Brain):
             import anthropic
             conn = getattr(anthropic, "APIConnectionError", ())
             stop = getattr(self, "cancel", None)
-            if not isinstance(e, conn) or (stop is not None and stop.is_set()):
+            if not isinstance(e, conn) or (stop is not None and stop.is_set()) \
+                    or getattr(_STATE, "hedged", False):     # two requests are the most
                 raise
             log.warning("claude: direct route failed (%s); trying the fallback route",
                         type(e).__name__)
@@ -614,11 +729,11 @@ class ClaudeBrain(Brain):
         timeout, never twice, never once the command was stopped)."""
         sp = getattr(self, "speed", None) or {}
         if not sp.get("keepalive_s"):
-            return timing.ask(client, req, timing.brain_marks())
+            return self._ask_on(client, req)
         import anthropic
         t = time.monotonic()
         try:
-            return timing.ask(client, req, timing.brain_marks())
+            return self._ask_on(client, req)
         except Exception as e:
             timeout = getattr(anthropic, "APITimeoutError", ())
             closed = getattr(anthropic, "APIConnectionError", ())
@@ -628,10 +743,155 @@ class ClaudeBrain(Brain):
                 raise
             log.info("claude: the kept connection was closed; one fresh try")
             timing.retry("connection")
-            return timing.ask(client, req, timing.brain_marks())
+            return self._ask_on(client, req)
+
+    def _ask_on(self, client, req):
+        """timing.ask on a side thread (as jarvis.agent does), so "terminate" ends the wait
+        at once and so does a call its own limit can't end (2026-12-25): a stream that only
+        sends keep-alive pings (48 s measured), or a name lookup that hangs with the
+        internet. An answer nobody waits for any more is still counted.
+
+        No first token after second_try_after_s: the same request once more, never a third.
+        The first whole answer is returned, only that one, and the other is closed (one with no
+        answer open yet: as soon as it opens, or at its own limit)."""
+        limit = getattr(self, "_call_timeout", None) or getattr(_STATE, "limit", None) \
+            or self.timeout
+        stop = getattr(self, "cancel", None)
+        if getattr(self, "_call_timeout", None) or (stop is not None and stop.is_set()):
+            stop = None                  # the start-up check, or an old stop: not for this one
+        after = getattr(self, "second_try_after", 0.0)
+        if getattr(self, "_call_timeout", None) or getattr(_STATE, "limit", None):
+            after = 0.0      # the start-up check is slow by nature; the quick retry is a second try
+        elif after and getattr(self, "fallback_client", None) is not None and client is self.client:
+            # A blocked network shows itself first: the fallback route is for that.
+            after = max(after, self.connect_timeout + 0.5)
+        _STATE.hedged = False
+        marks, cmd = timing.brain_marks(), spend._command
+        t0 = time.perf_counter()
+        last, wake, twice = [t0], threading.Event(), threading.Event()
+        asks: list[_Request] = []
+        finished: list[_Request] = []    # in the order they ended
+
+        def charge(usage, purpose: str = "brain") -> None:
+            credit.charge(usage, model=self.model, purpose=purpose, command=cmd)
+
+        def end(r: _Request, wait: float) -> None:
+            if not r.done.wait(wait):    # else its thread and connection stay as long as the pings
+                timing.hang_up(r.stream)
+
+        def close(r: _Request, wait: float) -> None:
+            threading.Thread(target=end, args=(r, wait), daemon=True).start()
+
+        def drop(r: _Request, wait: float) -> None:
+            """Nobody waits for this one any more; it is still paid for."""
+            with r.lock:
+                r.left = wait
+                resp, stream = r.resp, r.stream
+            if resp is not None:
+                charge(resp.usage)
+            elif stream is not None and not r.done.is_set():
+                close(r, wait)
+
+        def estimate() -> None:
+            """A closed request with no token counts, marked: the other's (the same question),
+            else the last answer's, else about 4 characters a token."""
+            if not spend.enabled():
+                return
+            u = next((r.resp.usage for r in list(asks) if r.resp is not None), None) \
+                or getattr(self, "_last_usage", None)
+            if u is None:
+                usage = {"input_tokens": len(json.dumps(req, default=str)) // 4}
+            else:
+                usage = {k: getattr(u, k, 0) for k in
+                         ("input_tokens", "cache_read_input_tokens",
+                          "cache_creation_input_tokens", "cache_creation")}
+            charge(usage, "brain (estimate)")
+
+        def send() -> None:
+            r = _Request()
+            asks.append(r)
+
+            def on(name: str) -> None:
+                if name != "asked":      # a second request never restarts the limit
+                    last[0] = time.perf_counter()
+                    r.begun = True
+                if r.left is None:
+                    marks(name)
+
+            def opened(stream) -> None:
+                with r.lock:
+                    r.stream = stream
+                    left = r.left
+                if left is not None:     # nobody waits any more, but it is paid for: a moment to say its tokens
+                    close(r, left)
+
+            def half(usage) -> None:     # an answer that ended halfway (timing._charge_half)
+                r.charged = True
+                if spend.enabled():
+                    charge(usage)
+            on.opened, on.purpose, on.charge = opened, "brain", half
+
+            def work() -> None:
+                try:
+                    resp = timing.ask(client, req, on)
+                    with r.lock:
+                        r.resp = resp
+                        left = r.left
+                    if left is not None:
+                        charge(resp.usage)
+                except BaseException as e:            # noqa: BLE001 - handed to the caller
+                    r.err = e
+                    if twice.is_set() and not r.charged and _billed(e, r.stream):
+                        estimate()
+                finally:
+                    r.done.set()
+                    finished.append(r)
+                    wake.set()
+            threading.Thread(target=work, daemon=True, name="claude-call").start()
+
+        send()
+        win, stopped = None, False
+        try:
+            while True:
+                wake.wait(0.02)
+                wake.clear()
+                ended = list(finished)
+                whole = [r for r in ended if r.resp is not None]
+                win = next((r for r in whole
+                            if getattr(r.resp, "stop_reason", None) not in CUT_OFF), None)
+                if win is not None:
+                    return win.resp
+                stopped = stop is not None and stop.is_set()
+                over = len(ended) == len(asks) or stopped \
+                    or time.perf_counter() - last[0] > limit + 1.0      # its own limit first
+                if not over and len(asks) > 1 and asks[0] in ended and not asks[1].begun:
+                    # The first one's own limit ended it and the second shows nothing: the
+                    # longest wait stays that of one request.
+                    import anthropic
+                    over = isinstance(asks[0].err, getattr(anthropic, "APITimeoutError", ()))
+                if over:
+                    if whole:                    # only a cut-off answer: the caller asks again
+                        win = whole[0]
+                        return win.resp
+                    if asks[0].err is not None:
+                        raise asks[0].err
+                    import anthropic
+                    raise anthropic.APITimeoutError(request=None)
+                if after and len(asks) == 1 and not asks[0].begun \
+                        and time.perf_counter() - t0 >= after:
+                    log.info("claude: nothing after %.1f s; asking a second time", after)
+                    _STATE.hedged = True
+                    twice.set()
+                    timing.retry("slow")
+                    send()
+        finally:
+            for r in asks:
+                if r is not win:
+                    drop(r, LEFT_S if stopped else 0.0)
 
     def _count(self, u) -> None:
         """One call's tokens: this session's totals, the credit count, the spend ledger."""
+        self._last_usage = u
         self.usage["calls"] += 1
         self.usage["in"] += u.input_tokens or 0
         self.usage["cached"] += getattr(u, "cache_read_input_tokens", 0) or 0
@@ -660,8 +920,9 @@ class ClaudeBrain(Brain):
             output_config={"effort": self.effort},
             messages=[{"role": "user", "content": prompt + STEPS_NOTE}])
         try:
-            if getattr(self, "_call_timeout", None):
-                req["timeout"] = self._call_timeout
+            short = getattr(self, "_call_timeout", None) or getattr(_STATE, "limit", None)
+            if short:
+                req["timeout"] = short
             resp = self._create(
                 tool_choice={"type": "any"} if self.force else {"type": "auto"}, **req)
         except anthropic.BadRequestError as e:
@@ -682,8 +943,7 @@ class ClaudeBrain(Brain):
                 tool_choice={"type": "any"} if self.force else {"type": "auto"}, **req)
             self._count(resp.usage)
             stop = getattr(resp, "stop_reason", None)
-        if stop in ("max_tokens", "schema_enforcement_failed",
-                    "model_context_window_exceeded"):
+        if stop in CUT_OFF:
             raise RuntimeError(f"Claude's answer ended early ({stop})")
         calls = [b for b in resp.content if b.type == "tool_use"]
         if stop == "refusal":

@@ -16,7 +16,7 @@ from . import control_words
 # Any way to say that something goes. Wide on purpose: a word too many costs nothing, World still
 # checks which one is meant; a word too few costs him one question.
 _GOES = re.compile(
-    r"\b(?:clos\w*|cloth\w*|shut\w*|quit\w*|exit\w*|kill\w*|ends?|bandh?|khat[ua]?m|khatt?am|hata\w*|ud+a|uda\w*|nikal\w*|"
+    r"\b(?:clos\w*|cloth\w*|clau[sz]e|shut\w*|quit\w*|exit\w*|kill\w*|ends?|bandh?|khat[ua]?m|khatt?am|hata\w*|ud+a|uda\w*|nikal\w*|"
     r"done|finish\w*|over|rid|away|remov\w*|clear\w*|clean\w*|drop\w*|dismiss\w*|bye|gone|leave|lose|"
     r"ditch|dump|toss|bin|trash|scrap|chuck|kick|off|stop\w*|enough|useless|except|keep\w*|bas|bass|"
     r"(?:can|could|should|must|may|to|let (?:it|them|that|this|those|these)) go|(?:get|take) (?:\w+ ){1,4}out|"
@@ -32,6 +32,29 @@ _MANY = re.compile(
     r"siv[ao]\w*|chho?d\w*|everything|anything|kuch)\b|[,&+]")
 _NO_PLURAL = frozenset("this is was has yes its as us does always please plus news settings docs notes sheets slides "
                        "maps photos files teams".split())
+
+
+# What the recogniser writes for "close": the same sounds in another word, first in the line (after "please").
+_LIKE_CLOSE = re.compile(r"\W*(?:(?:please|jarvis|hey|ok|okay|now|and|then|just|yes|no|can you|could you)\W+)*"
+                         r"((?:c|k)l(?:o|oa|ow|au)(?:th|dh)?e?[sz]?e?s?)\W+(?!(?:is|are|were|was|for|on|in|at|from|to)\b)(?=\w)", re.I)
+
+
+def like_close(words, things=None) -> str:
+    """The word that was most likely "close" ("clothes" in "clothes the reddit tab"), "" when there is none. things: the names of
+    what is open, each by itself; then all the rest must be one of them ("clothes, show me some on Amazon" isn't)."""
+    m = _LIKE_CLOSE.match(str(words or ""))
+    if not m or m[1].lower() in ("close", "closes", "clo", "klo"):
+        return ""
+    if things is not None:
+        rest = set(re.findall(r"\w+", str(words)[m.end(1):].lower()))
+        mine = [set(re.findall(r"\w+", t.lower())) for t in things]
+        if not ("this" in rest <= _TO_IT and rest & {"tab", "window"} or
+                any(rest - _TO_IT and rest - _TO_IT <= t and m[1].lower() not in t for t in mine)):
+            return ""
+    return m[1]
+
+
+_TO_IT = frozenset("the this tab tabs window app one please jarvis".split())
 
 
 def _heard(said) -> list[str]:

@@ -357,6 +357,17 @@ class LiveSession(Base):
         self.assertTrue(call.wait(WAIT))
         self.assertIn("couldn't connect (TimeoutError)", str(call.error))
 
+    def test_a_refused_connection_keeps_the_windows_code_and_host(self):
+        e = OSError(13, f"no socket for {KEY}", None, 10013)
+        self.assertEqual(type(e), PermissionError)
+        self.server.fail = e
+        sc = self.make_scribe()
+        call = sc.open_live()
+        self.assertTrue(call.wait(WAIT))
+        host = scribe.urlsplit(sc.live_url).hostname
+        self.assertEqual(str(call.error),
+                         f"couldn't connect (PermissionError), WinError 10013, {host}")
+
     def test_cancel_closes_at_once_and_a_late_answer_is_ignored(self):
         self.server.hold = threading.Event()
         call = self.make_scribe().open_live()
@@ -443,6 +454,8 @@ class Hedge(unittest.TestCase):
                      ("Full screen", "full screen."),
                      ("Uh, play Netflix.", "play netflix"),
                      ("Shut down.", "shut down"),
+                     ("Make my third monitor my primary monitor.",
+                      "make my third monitor my primary monitor"),
                      ("Turn the volume down a bit.", "turn the volume down a bit")):
             with self.subTest(w=w):
                 self.assertTrue(scribe.local_is_enough(w, p))

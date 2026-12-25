@@ -153,6 +153,7 @@ def _gaming() -> bool:
         return bool(games.is_playing())
     except Exception:
         return False
+IDLE_WAITS = 4         # turns in a row that only waited and saw no change = stuck
 MAX_IMAGES = 20        # above 20 images a request, the API holds them to a smaller size
 RETRY = {"cant", "no_progress", "step_limit", "time_limit", "refusal", "error"}
 HALT = "Not executed: an earlier computer action in this turn failed."
@@ -407,7 +408,7 @@ _HARD = (r"delete|remove|trash|erase|discard|clear all|"
          r"clear (?:\w+ ){0,2}(?:history|data|cache|cookies)|uninstall|"
          r"cancel (?:\w+ )?(?:membership|subscription|plan)|end (?:\w+ )?membership|"
          r"install|download|buy|buy now|purchase|pay|payment|checkout|check out|"
-         r"place (?:your )?order|order now|join premium|get premium|try premium|go premium|"
+         r"place (?:(?:your|my|the|an) )?order|order now|join premium|get premium|try premium|go premium|"
          r"upgrade|free trial|start (?:your |free )?trial|donate|transfer|upi|"
          r"post|publish|comment|review|rate|tweet|retweet|repost|share|story|forward|"
          r"reply|reply all|send|password|passcode|security|privacy|2-step|two-step|"
@@ -427,7 +428,8 @@ _HARD = (r"delete|remove|trash|erase|discard|clear all|"
          # (2026-12-22, second safety review of control mode: all were ordinary buttons here).
          r"re-?order(?! (?:songs?|tracks?|lists?|items?|playlists?|queue|tabs?|rows?|columns?|"
          r"pages?|slides?|layers?)\b)|pre-?order|order again|recharge|"
-         r"(?:complete|confirm|finish) (?:\w+ )?(?:booking|order|purchase|payment|reservation)|"
+         r"(?:complete|confirm|finish|submit) (?:\w+ )?(?:booking|order|purchase|payment|reservation)|"
+         r"authori[sz]e|grant (?:\w+ )?access|"          # 2026-12-25: clicked without a question
          r"book (?:now|tickets?|seats?|room|ride|cab)|request (?:uber\w*|a? ?ride|cab|auto|moto)|"
          r"(?:swipe|slide) to (?:order|pay|book|confirm|buy)|become a (?:paid )?member|"
          r"(?:set up|enable|turn on) auto-?\s?pay|add funds|top[- ]up|"
@@ -447,6 +449,12 @@ HARD_HINDI = re.compile("हटा|मिटा|डिलीट|खरीद|ख
 HARD_START = re.compile(rf"^\W*(?:{_HARD})\b", re.I)
 HARD_EXACT = re.compile(rf"^\W*(?:{_HARD})(?:\s+(?:now|it|all|this|message|chat|account|"
                         rf"order|video|item|everything|anyway))?\W*$", re.I)
+# A button that is only a price, or a price with a buying word ("₹499", "Subscribe for ₹59/month"): it buys.
+_PRICE = r"(?:(?:₹|\brs\.?|\binr|\busd|[$€£])\s*\d[\d,.]*|\b\d[\d,.]*\s*(?:₹|€|rs\b|rupees\b|inr\b))"
+PRICE_LABEL = re.compile(rf"^\W*?(?:\b(?:get|only|just|now|for|from|at|join|start|subscribe|unlock|continue|renew|rent|watch|"
+                         rf"book|order|buy|this|it|with)\b\W*?){{0,4}}{_PRICE}(?:/-)?(?:\s*(?:/|per|a)?\s*(?:month|mo|"
+                         rf"year|yr|week|day)\b)?(?:\s*(?:only|now))?\W*$", re.I)
+_PAYS = re.compile(r"\b(?:buy|subscribe|join|unlock|renew|rent|order|book)\b", re.I)
 # Easier tier: only with his "allowed, allowed" for that one action.
 EASY_WORDS = {
     "account": r"like|unlike|dislike|subscribe|unsubscribe|follow|unfollow|save|saved|"
@@ -473,6 +481,7 @@ SECURE_SECTION = re.compile(r"privacy|security|account|update|recovery|family|pa
 INTENT = re.compile(r"\b(?:click|press|tap|hit|select|choose|push)\w*\s+(?:on\s+)?(?:the\s+|"
                     r"a\s+|that\s+|this\s+)?[\"'“‘]?(?P<w>send|post|reply|publish|"
                     r"share|buy|purchase|pay|checkout|place (?:the |your )?order|add to cart|"
+                    r"submit (?:the |your |my )?(?:order|payment)|authori[sz]e|grant access|"
                     r"delete|remove|trash|clear all|clear (?:\w+ ){0,2}history|"
                     r"cancel (?:the |my )?(?:membership|subscription|plan)|"
                     r"sign out|log ?out|sign in|log ?in|unsubscribe|"
@@ -485,15 +494,19 @@ def risky_label(name: str, kind: str = "") -> str | None:
     never does (delete, buy, post, send email...). Buttons: a short name with such a
     word, or one that starts with it. Anything else (links, list rows, song titles): only
     when the whole name is that command ("Delete", "Buy now")."""
-    n = " ".join((name or "").split())
+    n = english(" ".join((name or "").split()))
     if not n:
         return None
     if kind in COMMAND_TYPES:
         hindi = HARD_HINDI.search(n) if len(n.split()) <= 5 else None
         if hindi:
             return hindi.group(0)
+        if PRICE_LABEL.match(n):
+            return "pay"
         m = HARD_START.match(n) or (len(n.split()) <= 4 and HARD.search(n))
     else:
+        if PRICE_LABEL.match(n) and _PAYS.search(n):
+            return "pay"                 # a link "Buy now ₹499"; a bare price is only a product's link
         m = HARD_EXACT.match(n)
     return HARD.search(n).group(0).lower() if m else None
 
@@ -802,8 +815,8 @@ CONFIRM_RE = re.compile(rf"^(?:{_FILL}\s+)*{_ALLOW}(?:\s+(?:and\s+)?{_ALLOW}){{1
 
 
 _ALLOW_TWICE = rf"{_ALLOW}(?:[\s,.!;:-]+(?:and\s+)?{_ALLOW}){{1,2}}"
-_ALLOW_AFTER = re.compile(rf"^(?P<rest>.*?\S)[\s,.!;:-]+(?:and\s+)?(?:it'?s\s+|its\s+)?"
-                          rf"{_ALLOW_TWICE}[\s,.!]*$", re.I)
+_ALLOW_AFTER = re.compile(rf"^(?P<rest>.*?\S)[\s,.!;:-]+(?P<own>(?:and\s+)?(?:it['’]?s\s+|it\s+is\s+))?"
+                          rf"(?:and\s+)?{_ALLOW_TWICE}[\s,.!]*$", re.I)
 _ALLOW_BEFORE = re.compile(rf"^\W*{_ALLOW_TWICE}[\s,.!;:-]+(?P<rest>\S.*)$", re.I)
 
 
@@ -820,6 +833,10 @@ def allowed_ahead(text: str | None) -> str | None:
     plain = _plain(rest)
     if _NOT_ALLOWED.search(plain):
         return None             # "..., not allowed, allowed": a no, never his OK
+    if m.re is _ALLOW_AFTER and (_NO_BEFORE.search(plain) or _IS_ALLOWED.search(plain) or (
+            m.group("own") and "and" not in m.group("own").lower() and
+            not re.search(r"[,.!;:-]\s*$", t[:m.start("own")]) and _MSG_CUES & set(_words(plain)))):
+        return None             # "mat karo allowed allowed", "tell her smoking is allowed allowed"
     if m.re is _ALLOW_BEFORE and _NOT_LEAD.match(plain):
         return None             # "allowed allowed, no ...": the no comes right after it
     return rest if re.search(r"[A-Za-z]{2}", rest) else None
@@ -834,6 +851,14 @@ _NOT_ALLOWED = re.compile(r"(?:^|[\s,.!;:-])" + _NEG + r"(?:\s+(?:say|says|said|
                           r"typed|typing|write|wrote|writing|give|gave|giving|mean|meant|"
                           r"send|sent|bolo|bol|bola|bolna|kaho|kaha|likho|likh|likha))?$", re.I)
 _NOT_LEAD = re.compile(_NEG + r"\b", re.I)
+# 2026-12-25: a no to the thing itself, in the clause right before the pair ("mat karo", "don't do it"), ...
+_NO_BEFORE = re.compile(r"(?:^|[,.;!?]\s*)(?:(?:please|jarvis|no|and|but|ok|okay)\W+)*(?:don['’]?t|do not|never)\b"
+                        r"[^,.;!?]*$|\b(?:don['’]?t|do not|never) (?:do|send|close|open|press|click|delete)"
+                        r"(?: (?:it|that|this|so))?$|\b(?:mat|nahi|nahin|na) (?:\w+ )?(?:kar\w*|bhej\w*|khol\w*|"
+                        r"chala\w*|laga\w*|hata\w*|de|dena|do|dabana|dabao)$", re.I)
+# ... and "allowed" as the end of a sentence about something ("smoking is allowed", "are pets allowed").
+_IS_ALLOWED = re.compile(r"\b(?:is|are|was|were|isn['’]?t|aren['’]?t)(?: (?:also|now|still|always|never|not|\w+ly))?$"
+                         r"|^(?:is|are|was|were)\b", re.I)
 
 
 def confirms(*hearings: str | None) -> bool:
@@ -875,6 +900,14 @@ HARD_MSG = ("I can't do that. I never delete things, pay or buy, send email, pos
             "people, or make calls.")
 # "Send it" after a draft (2026-11-18 sweep): the draft is ready, Send is his (a design rule).
 NO_SEND_MSG = "I never press Send on an email. The draft is ready for you to send."
+_FILES = (r"(?:files?|folders?|photos?|pictures?|pics?|images?|screenshots?|videos|documents?|docs?|downloads|"
+          r"messages?|chats?|e-?mails?|history|recycle ?bin|trash)")
+_AMOUNT = (r"(?:(?:rs\.? ?|₹ ?)?\d[\d,]{1,6}(?: ?(?:rs|rupees|rupaye|rupay|rupaya|bucks|k))?|(?:\w+ )?(?:sau|hazaa?r|"
+           r"lakh|hundred|thousand)(?: (?:rs|rupees|rupaye|rupay|rupaya))?)")
+# With its currency: "flat 302 Rohan ko bhej do" is a message, not money (review 2026-12-25).
+_MONEY = (r"(?:(?:rs\.? ?|₹ ?)\d[\d,]{1,6}|\d[\d,]{1,6} ?(?:rs|rupees|rupaye|rupay|rupaya|bucks)|(?:\w+ )?(?:sau|hazaa?r|"
+          r"lakh|hundred|thousand)(?: (?:rs|rupees|rupaye|rupay|rupaya))?)")
+_GIVE = r"(?:bhej\w*|transfer|de do|dedo)"
 _HARD_REQUEST = [
     ("delete", r"\b(?:delete|deleting|erase|trash|wipe|uninstall)\b"
                r"|\bremove\b(?!\s+(?:the\s+)?(?:subtitles?|captions?|full ?screen))"
@@ -891,7 +924,12 @@ _HARD_REQUEST = [
                r"those )*(?:\w+ )?(?:drafts?|files?|folders?|photos?|pictures?|messages?|"
                r"e-?mails?|mails?|chats?|documents?|docs?)\b"
                r"|\b(?:files?|folders?|photos?|messages?|mails?)\b.{0,15}\b(?:hata|uda|mita) "
-               r"(?:do|de|dena|dijiye)\b"),
+               r"(?:do|de|dena|dijiye)\b"
+               # 2026-12-25: "saari files saaf kar do", "bin this photo" (never "saaf dikhao", "open the bin").
+               rf"|\b{_FILES}\b(?: ko)?(?: \w+)? saaf (?:kar|kr)\w*|\bsaaf (?:kar|kr)\w*(?: (?:do|de|dena))? "
+               rf"(?:\w+ ){{0,2}}{_FILES}\b"
+               r"|(?:^|[,.;!?]\s*|\b(?:and|then|please|jarvis|you|just|to|aur|phir)\s+)bin (?:(?:it|them)\b|"
+               rf"(?:this|that|these|those|the|my|all|his|her|their) (?:\w+ ){{0,3}}(?:video|{_FILES})\b)"),
     ("money", r"\b(?:buy|buying|purchase|pay|paying|payment|checkout|check out|upi|donate|"
               r"credit card|debit card|card details|bank details|net ?banking)\b"
               r"|\b(?:place|make) (?:an |the |my )?order\b|\border (?:it|this|that|now|"
@@ -904,14 +942,19 @@ _HARD_REQUEST = [
               r"|\b(?:cancel|end|stop|discontinue) (?:my |the |this |our )?(?:\w+ ){0,2}"
               r"(?:subscriptions?|memberships?|plans?|premium)\b"
               r"|\brenew (?:my |the |this )?(?:\w+ ){0,2}(?:subscription|membership|plan|"
-              r"premium)\b|\brent (?:this|that|the|it)\b"),
+              r"premium)\b|\brent (?:this|that|the|it)\b"
+              # "Rohan ko 500 bhej do" (2026-12-25): a bare amount, never "5 photos" or a phone number.
+              rf"|\b(?:us|un|is|in)?ko {_AMOUNT} {_GIVE}\b|(?:^|\s){_MONEY} (?:\w+ ){{1,3}}ko {_GIVE}\b"),
     # Writing an email is allowed since 2026-11-18 11:21 (tools.email_draft leaves it
     # ready in Gmail; he presses Send). Replying to or forwarding one stays hard.
     ("email", r"\b(?:reply|respond)\b.{0,30}\b(?:e-?mails?|mails?|gmail|outlook)\b"
               r"|\bforward (?:the |this |that |his |her |their |my |an? )?(?:\w+'?s? )?"
               r"(?:e-?mails?|mails?)\b|\b(?:e-?mails?|mails?)\b.{0,40}\b(?:reply|"
               r"forward)\b(?! (?:the |this |that |a |an )?(?:file|link|doc|document|pdf|"
-              r"photo|video)\b)"),
+              r"photo|video)\b)"
+              # "Mail bhej do" alone sends the one that is open; "Rohan ko mail bhej do" is a draft.
+              r"|^\W*(?:(?:ok|okay|haan|jarvis|please|ab|ye|yeh|is|wo|woh|the|this)\W+)*(?:e-?)?mail (?:ko )?"
+              r"(?:abhi )?bhej\w*(?: (?:do|de|dena|dijiye))?\W*$"),
     # Chat admin and calls (2026-11-18 sweep: "block Rohan on WhatsApp" reached the
     # screen agent, which refused the click with no red box; "forward this message to
     # Karan" sends words that aren't his; a call just opened the chat). The agent's
@@ -933,7 +976,7 @@ _HARD_REQUEST = [
                r"|\bshare (?:it|this|that|the|my|on)\b"),
     ("security", r"\b(?:passwords?|passcode|otp|2fa|two[- ]factor|two[- ]step|2[- ]step|2sv|"
                  r"verification code|"
-                 r"security|firewall|antivirus|defender|recovery email|recover my|"
+                 r"real[- ]?time (?:virus )?protection|security|firewall|antivirus|defender|recovery email|recover my|"
                  r"deactivate|delete my account|bitlocker)\b|\bchange my (?:e-?mail|phone|"
                  r"number|account)\b"),
     ("system", r"\b(?:install|installing|terminal|powershell|command prompt|cmd|registry|"
@@ -942,6 +985,8 @@ _HARD_REQUEST = [
                r"file i downloaded|downloaded file)\b|\b(?:shut ?down|restart|reboot|"
                r"turn off|switch off|log off)\b.{0,30}\b(?:computer|pc|laptop|system|"
                r"windows)\b"
+               r"|(?<!sound )(?<!music )(?<!audio )\b(?:computer|pc|laptop|system)(?: (?:ko|abhi|ab))* (?:band|bandh|shut ?down|restart|reboot|off) "
+               r"(?:kar|kr)\w*"
                r"|\bfactory reset\b|\breset (?:my |the |this )?(?:pc|computer|laptop|"
                r"windows)\b"
                # Opening a downloaded program (review 2026-11-18: "open the file I just
@@ -956,7 +1001,7 @@ HARD_REQUEST = [(k, re.compile(p, re.I)) for k, p in _HARD_REQUEST]
 # for it is hard. A request goes to tools.email_draft instead (2026-11-18 11:21).
 SCREEN_EMAIL = re.compile(r"\b(?:send|write|compose|draft|type)\b.{0,40}\b(?:e-?mails?|"
                           r"mails?|gmail|outlook)\b|\b(?:e-?mails?|mails?|gmail|outlook)\b"
-                          r".{0,40}\b(?:send|reply|forward)\b", re.I)
+                          r".{0,40}\b(?:send|reply|forward|bhej\w*)\b", re.I)
 _EASY_REQUEST = [
     ("close", r"\bclose (?:the |this |that |my |all )?(?:other )?(?:tabs?|windows?|apps?|"
               r"browser|brave|chrome|spotify|vlc|netflix|youtube|whatsapp)\b|\bquit\b"),
@@ -1074,6 +1119,35 @@ def _plain(text: str | None) -> str:
             base = ch
         out.append(ch)
     return unicodedata.normalize("NFC", "".join(out)).translate(_LOOKALIKE)
+
+
+# A button that is one of these words and nothing else means the same as the English one (2026-12-25: "Bezahlen" and
+# "Supprimer" were unknown words). Hindi with more words around it is HARD_HINDI's and control_kinds._HINDI's.
+_ABROAD = {
+    "send": "senden absenden abschicken envoyer enviar invia inviare verzenden versturen wyślij отправить skicka "
+            "bhejo bhejen bhejein bhejiye भेजें भेजो",
+    "pay": "bezahlen zahlen payer pagar paga pagare betalen zapłać оплатить заплатить betala betal bhugtan भुगतान",
+    "buy": "kaufen acheter comprar acquista compra kopen kup купить köp køb kjøp kharido kharidein kharidiye खरीदें खरीदो",
+    "delete": "löschen entfernen supprimer effacer eliminar borrar suprimir elimina eliminare cancella excluir apagar "
+              "verwijderen usuń удалить radera slet slett hatao hataen hataye hatayein mitao mitaen mitaye हटाएं हटाएँ हटाओ मिटाएं मिटाओ",
+    "confirm": "bestätigen confirmer valider confirmar conferma confermare bevestigen potwierdź подтвердить bekräfta "
+               "bekræft bekreft pushti kanpharm पुष्टि कन्फर्म कंफर्म"}
+_NOW = "jetzt maintenant ahora ora adesso agora nu teraz сейчас abhi अभी karen karein karo करें करो"
+
+
+def _word(name: str) -> str:
+    """The label in the shape that is compared, without a "now" ("Jetzt kaufen") or a Hindi "do"."""
+    words = _plain(name.casefold()).split()
+    return " ".join(w for w in (x.strip(" .!>:\u203a\u2192") for x in words) if w and w not in _NOW)
+
+
+_NOW = frozenset(_plain(_NOW).split())
+_ENGLISH = {_word(w): en for en, words in _ABROAD.items() for w in words.split()} | {_word("ta bort"): "delete"}
+
+
+def english(name: str) -> str:
+    """"Bezahlen" as "pay": a label that is only one foreign word for send, pay, buy, delete or confirm. Else as it is."""
+    return _ENGLISH.get(_word(name), name) if name and len(name) <= 40 else name
 
 
 def hard_kinds(text: str, ignore: str = "", screen: bool = False) -> list[str]:
@@ -1311,7 +1385,7 @@ _WORD_KINDS = [(frozenset(k.split()), re.compile(p, re.I)) for k, p in (
     ("public", r"post|publish|comment|review|rate|tweet|retweet|repost|share|story|go live|"
                r"पोस्ट कर"),
     ("security", r"password|passcode|security|privacy|2-step|two-step|verification code|recover|"
-                 r"recovery|deactivate|revoke|close .*"),
+                 r"recovery|deactivate|revoke|close .*|authori[sz]e|grant .*"),
     ("chat", r"block|report|unfriend|.* call|(?:leave|exit) .*"),
     ("system", r"install|download|restart now|update and .*|terminate .*|force push"),
 )]
@@ -1363,7 +1437,8 @@ def typed_fits(name: str, asked, said: str, page: str = "", began: bool = False)
     too. began: a plain "Confirm" counts only after such a control, or where he pays."""
     n = " ".join((name or "").split())
     words = [m.group(0).lower() for m in HARD.finditer(n)] or \
-        [m.group(0) for m in HARD_HINDI.finditer(n)]
+        [m.group(0) for m in HARD_HINDI.finditer(n)] or \
+        (["pay"] if PRICE_LABEL.match(n) else [])
     if not words or not asked:
         return False
     used = set()
@@ -1790,6 +1865,7 @@ class Desktop:
         _u32.SetCursorPos(x, y)
         time.sleep(0.05)
         for _ in range(count):
+            _u32.SetCursorPos(x, y)      # again: his hand may have moved the mouse meanwhile
             down, up = INPUT(type=INPUT_MOUSE), INPUT(type=INPUT_MOUSE)
             down.u.mi = _MOUSEINPUT(0, 0, 0, MOUSE_DOWN, 0, 0)
             up.u.mi = _MOUSEINPUT(0, 0, 0, MOUSE_UP, 0, 0)
@@ -1936,6 +2012,8 @@ class TaskResult:
 
 FINAL = re.compile(r"\b(DONE|CANT|CAN'T|CANNOT|STUCK|NOT_FOUND)\b[ \t]*[:\-–]?[ \t]*"
                    r"([^\n]*)")
+# "Done: ..." or "**DONE:** ..." is the same verdict: unread, it cost a whole Sonnet try.
+_FINAL_LOOSE = re.compile(r"^[ \t*_]*(done|can['’]?t)[ \t*_]*:[ \t*_]*", re.I | re.M)
 FAIL = {
     "no_progress": "I got stuck: {reason}.",
     "step_limit": "I ran out of steps before finishing it.",
@@ -1951,12 +2029,13 @@ FAIL = {
 
 def parse_final(text: str) -> tuple[str | None, str]:
     """("DONE" | "CANT" | None, Claude's sentence) from its last words."""
-    ms = list(FINAL.finditer(text or ""))
+    text = _FINAL_LOOSE.sub(lambda m: "DONE: " if m[1].lower() == "done" else "CANT: ", text or "")
+    ms = list(FINAL.finditer(text))
     if not ms:
         return None, ""
     m = ms[-1]
     # Whole sentences (2026-11-18 19:31: "... I didn't type or send a" was cut at 160).
-    return ("DONE" if m.group(1) == "DONE" else "CANT"), m.group(2).strip()[:FINAL_MAX]
+    return ("DONE" if m.group(1) == "DONE" else "CANT"), m.group(2).strip(" \t*")[:FINAL_MAX]
 
 
 def thinking_for(model: str, kind: str) -> dict:
@@ -2517,6 +2596,7 @@ class ScreenTask:
         out = Outcome(tier, model)
         self._deadline = self.clock() + float(s.get(f"{tier}_seconds", 60))
         self._images, self._stall, self._sigs, self._refusals = 0, 0, [], 0
+        self._idle, self._kept, self._seen = 0, [], []
         self._fast, self._pic, self._held = realtime.uses("agent"), None, False
         base = dict(model=model, max_tokens=4096 if effort == "low" else 8192,
                     system=SYSTEM, tools=self._tools(), thinking=thinking,
@@ -2555,7 +2635,11 @@ class ScreenTask:
                     return out
                 text = " ".join((getattr(b, "text", "") or "") for b in content
                                 if getattr(b, "type", "") == "text").strip()
-                messages.append({"role": "assistant", "content": [_dump(b) for b in content]})
+                # The API refuses an empty answer or an empty text block sent back to it.
+                said = [_dump(b) for b in content if getattr(b, "type", "") != "text"
+                        or (getattr(b, "text", "") or "").strip()]
+                if said:
+                    messages.append({"role": "assistant", "content": said})
                 if not calls:
                     verdict, words = parse_final(text)
                     if verdict is None and not nudged:
@@ -2610,12 +2694,14 @@ class ScreenTask:
 
     def _call(self, req: dict, model: str):
         """One Claude call on a side thread, so the stop word (or the time limit) ends the
-        wait at once. Its cost is counted even if nobody waits for it any more."""
+        wait at once. Its cost is counted even if nobody waits for it any more, and its
+        stream is closed (2026-12-25, as cloud_brain does): the thread stayed with the line."""
+        from .cloud_brain import LEFT_S
         timeout = max(1.0, min(float(self.s.get("call_timeout", 25)),
                                self._deadline - self.clock()))
         req["timeout"] = timeout
         box: dict = {}
-        done = threading.Event()
+        done, lock = threading.Event(), threading.Lock()
         t, row = self._times, {}
         if t is not None:
             row = self._row = t.step()
@@ -2623,6 +2709,26 @@ class ScreenTask:
         def on(name: str) -> None:
             if t is not None:
                 row.setdefault(name, t.clock())
+        on.charge = lambda usage: self._charge(usage, model)      # half an answer, in the task's total too (2026-12-25)
+
+        def end(stream, after: float) -> None:
+            if not done.wait(after):
+                timing.hang_up(stream)
+
+        def opened(stream) -> None:
+            with lock:
+                box["stream"] = stream
+                left = box.get("left")
+            if left:                     # it began after the stop: a moment to say its tokens
+                threading.Thread(target=end, args=(stream, LEFT_S), daemon=True).start()
+        on.opened = opened
+
+        def leave(after: float) -> None:
+            with lock:
+                box["left"] = True
+                stream = box.get("stream")
+            if stream is not None:
+                threading.Thread(target=end, args=(stream, after), daemon=True).start()
 
         def work() -> None:
             try:
@@ -2640,8 +2746,10 @@ class ScreenTask:
         give_up = time.monotonic() + timeout + 2.0
         while not done.wait(0.05):
             if self._cancelled():
+                leave(LEFT_S)            # it may still end by itself: its tokens are then exact
                 raise Stop("stopped", "stopped by the stop word")
             if time.monotonic() > give_up:
+                leave(0.0)
                 raise Stop("time_limit", "Claude took too long to answer")
         if "err" in box:
             raise box["err"]
@@ -2722,6 +2830,7 @@ class ScreenTask:
             try:
                 if (getattr(c, "toolset_name", None) or "computer") != "computer":
                     raise Refused("Jarvis only has the computer tools")
+                self._kept = [(g, g.used, g.stage) for g in self.grants]
                 content = self._do(c.name, inp, intent)
                 results.append(dict(base, content=content))
                 if c.name not in LOOKS:
@@ -2753,6 +2862,8 @@ class ScreenTask:
             except Stale as e:
                 # Not an error of Claude's: nothing was clicked, and it gets a new picture.
                 failed = stale = True
+                for g, used, stage in self._kept:        # his OK wasn't used: nothing was done
+                    g.used, g.stage = used, stage
                 timing.retry("stale_screen")
                 out.history.append(f"{why}: {desc}: not done ({e})")
                 log.info("agent: %s step %d: held back %s: %s", out.tier, self.step, desc, e)
@@ -2772,6 +2883,8 @@ class ScreenTask:
         self._row["done"] = self._now()
         if self._refusals >= int(s.get("max_refusals", 4)):
             raise Stop("no_progress", "it kept trying things I don't allow")
+        if not (acted or stale or failed) and self.act and calls[-1].name == "wait":
+            return self._waited(results, before)
         if not (acted or stale) or not self.act:
             return results
         # Check the step: let it settle, look again, say whether anything changed.
@@ -2789,15 +2902,36 @@ class ScreenTask:
             note = ("The last click was NOT done: the window had changed since your "
                     "picture. Decide again from this one. The window now:")
         idx = max(i for i, r in enumerate(results) if not r.get("is_error"))
-        results[idx]["content"] = [{"type": "text", "text": note}, shot]
+        closer = results[idx]["content"] if calls[idx].name == "zoom" else []    # he asked for it
+        results[idx]["content"] = closer + [{"type": "text", "text": note}, shot]
+        self._idle = 0
         if out.history and not stale:
             out.history[-1] += " -> the window changed" if changed else " -> nothing changed"
         self._stall = 0 if changed else self._stall + 1
         self._sigs.append(tuple(sig))
+        scrolling = changed and sig and all(s.startswith("scroll ") for s in sig)
         if self._stall >= int(s.get("stall_turns", 3)):
             raise Stop("no_progress", "nothing I tried changed the screen")
-        if len(self._sigs) >= 4 and len(set(self._sigs[-4:])) == 1:
+        if len(self._sigs) >= 4 and len(set(self._sigs[-4:])) == 1 and not scrolling:
             raise Stop("no_progress", "it kept doing the same thing")
+        if len(self._sigs) >= 6 and self._sigs[-6:-4] == self._sigs[-4:-2] == self._sigs[-2:] \
+                and not self._changed(self._seen[-2]):
+            raise Stop("no_progress", "it kept going back and forth")
+        self._seen.append(self._fp)
+        return results
+
+    def _waited(self, results: list, before) -> list[dict]:
+        """After a turn that only waited: the new picture comes with it (else Claude spends a
+        whole turn asking for one), and a page that never loads ends the try."""
+        self._check(act=False)
+        shot = self._shot()
+        changed = self._changed(before)
+        results[-1]["content"] = [{"type": "text", "text": "The window now:" if changed else
+                                   "Nothing in the window changed meanwhile. The window now:"},
+                                  shot]
+        self._idle = 0 if changed else self._idle + 1
+        if self._idle >= IDLE_WAITS:
+            raise Stop("no_progress", "the window stayed the same however long I waited")
         return results
 
     # ---- the tiers -------------------------------------------------------------------------
@@ -2903,7 +3037,7 @@ class ScreenTask:
         self._searched_to = False
 
     def _click_tier(self, x: int, y: int, page: str, intent, count: int = 1) -> None:
-        labels = self.d.labels_at(x, y)
+        labels = [(t, self._bin_label(n)) for t, n in self.d.labels_at(x, y)]
         for t, n in labels:
             w = risky_label(n, t)
             if w and not (page == "chat" and w == "send") and not self._delete_ok(n) and \
@@ -2968,6 +3102,13 @@ class ScreenTask:
                               label=name)
         self._gated(labels, "Click", page)
 
+    def _bin_label(self, name: str) -> str:
+        """"Empty" in the bin's own window is "Empty bin"; anywhere else it is an ordinary word."""
+        if re.fullmatch(r"\W*empty(?: now)?\W*", name or "", re.I) and re.search(
+                r"\b(?:recycle bin|bin|trash)\b", self.d.title(self.hwnd) or "", re.I):
+            return "Empty bin"
+        return name
+
     def _gated(self, labels: list, do: str, page: str) -> None:
         """Control mode only: what no list above knows passes the same gate as a click by name
         (control_gate), and waits there for his OK unless it is proven harmless."""
@@ -2989,6 +3130,7 @@ class ScreenTask:
         Send button has, else ""."""
         f = self.d.focused() or {}
         name, typ = " ".join(str(f.get("name") or "").split()), str(f.get("type") or "")
+        name = self._bin_label(name)
         if not name or typ in EDIT_TYPES:
             if page != "chat" and typ not in EDIT_TYPES:
                 self._gated([(typ, name)], f"Press {combo} on", page)
@@ -3110,8 +3252,8 @@ class ScreenTask:
             x, y = self._point(inp.get("coordinate"))
             self._click_tier(x, y, page, intent, CLICKS[name])
             if self.act:
-                self._front()
                 self._fresh(inp["coordinate"])
+                self._front()            # last: the look takes a moment, "terminate" may come
                 d.click(x, y, CLICKS[name])
         elif name == "mouse_move":
             x, y = self._point(inp.get("coordinate"))
@@ -3136,6 +3278,7 @@ class ScreenTask:
                 for _ in range(times):
                     self._front()            # a key must never land in another window
                     d.press(mods, key)
+                    self._kept = []      # done once: an OK spent on it stays spent
         elif name == "type":
             text = str(inp.get("text", ""))
             focus = d.focused()
@@ -3385,14 +3528,14 @@ class ScreenTask:
         return (left + right) // 2, (top + bottom) // 2
 
     def _fresh(self, coord) -> None:
-        """Right before a click ([realtime] agent): the window is where the picture showed
-        it and looks the same round this point, else Stale. A spot that moves all the time
+        """Right before a click: the window is where the picture showed it and ([realtime]
+        agent) looks the same round this point, else Stale. A spot that moves all the time
         (a playing video) is held back once, then clicked."""
-        if not self._fast or self._pic is None:
-            return
         rect = tuple(self.d.rect(self.hwnd))
         if rect != self._rect:
             raise Stale("the window moved")
+        if not self._fast or self._pic is None:
+            return
         held, self._held = self._held, False
         if held:
             return

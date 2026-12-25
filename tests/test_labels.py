@@ -550,11 +550,13 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(got, "Clicked 1, 'Search'.")
         self.assertIn("I see 5", inst.click_ordinal(9, "link"))
 
-    def test_third_link_on_a_browser_page_uses_ocr_text(self):
-        inst, desk, _, _ = make()
+    def test_ocr_text_is_never_counted_as_links_unasked(self):
+        # No real link is exposed: which words are the third link can't be told, so numbers.
+        inst, desk, win, _ = make()
         got = inst.click_ordinal(3, "link")
-        self.assertTrue(got.startswith("Clicked"), got)
-        self.assertIn("Subscriptions", got)
+        self.assertIn("can't tell which is the third link", got)
+        self.assertEqual(desk.clicks, [])
+        self.assertTrue(win.shows)
 
     def test_many_text_boxes_asks_for_a_number(self):
         elems = [el("EditControl", "First name", (20, 20, 300, 50)),

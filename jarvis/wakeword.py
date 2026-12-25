@@ -17,7 +17,10 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 import time
+import types
+from collections import deque
 from pathlib import Path
 
 import numpy as np
@@ -33,10 +36,27 @@ MODEL_FILE = DATA_DIR / "wake_personal.npz"
 _features = None
 
 
+def audio_features():
+    """openwakeword's AudioFeatures, without the rest of that package: its __init__ imports a
+    trainer Jarvis never uses, and with it sklearn and pandas (2.5 to 8 s of every start and
+    100 MB, 2026-12-25). Training here imports sklearn itself when it runs."""
+    trainer = "openwakeword.custom_verifier_model"
+    stub = None
+    if "openwakeword" not in sys.modules and trainer not in sys.modules:
+        stub = sys.modules[trainer] = types.ModuleType(trainer)
+        stub.train_custom_verifier = None
+    try:
+        from openwakeword.utils import AudioFeatures
+    finally:
+        if stub is not None:
+            sys.modules.pop(trainer, None)
+    return AudioFeatures
+
+
 def _feat():
     global _features
     if _features is None:
-        from openwakeword.utils import AudioFeatures
+        AudioFeatures = audio_features()
         _features = AudioFeatures(inference_framework="onnx")
     return _features
 
@@ -443,8 +463,35 @@ class PersonalWake:
             self.gate = float(d["gate"]) if "gate" in d else GATE
             self.play_gate = float(d["play_gate"]) if "play_gate" in d else self.gate
         self.last: np.ndarray | None = None        # features of the last scored step
-        from openwakeword.utils import AudioFeatures
+        AudioFeatures = audio_features()
         self.features = AudioFeatures(inference_framework="onnx")   # own streaming state
+        # openWakeWord keeps 10 s of audio and copies all of it into a list every 80 ms to read
+        # the last 0.11 s (1 ms and ~300 page faults a step). Keep 1 s: far more than a step
+        # reads, so the features are the same; reset() only clears it (25 Dec 2026).
+        self.features.raw_data_buffer = deque(self.features.raw_data_buffer, maxlen=RATE)
+        self._stream_features()
+
+    def _stream_features(self) -> None:
+        """Work out only the 80 ms that are new (jarvis.wakestream): the same features for a
+        third of the work, and openWakeWord's own session, with the ~30 MB it grew on its
+        first batch, is let go. Kept as it was if the two ever disagree."""
+        try:
+            from .wakestream import FRAMES as TALL, HOP, MELS, StreamEmbedding
+            whole = self.features.embedding_model_predict
+            model = Path(sys.modules["openwakeword.utils"].__file__).parent / \
+                "resources" / "models" / "embedding_model.onnx"
+            fast = StreamEmbedding(model)
+            mel = np.random.default_rng(0).normal(3, 2, (TALL + 3 * HOP, MELS)).astype(np.float32)
+            for i in range(0, 4 * HOP, HOP):
+                w = mel[None, i:i + TALL, :, None]
+                if not np.allclose(fast(w), whole(w), rtol=0, atol=1e-3):    # values are ~10
+                    raise ValueError("other features than openWakeWord's")
+        except Exception as e:
+            log.warning("personal wake word: working out every window whole (%s: %s)",
+                        type(e).__name__, e)
+            return
+        self.features.embedding_model_predict = fast
+        self.features.embedding_model = None
 
     @staticmethod
     def available(path: Path = MODEL_FILE) -> bool:

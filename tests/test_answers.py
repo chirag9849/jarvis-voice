@@ -84,6 +84,14 @@ class FillTest(unittest.TestCase):
             {"tool": "media", "args": {"action": "play", "app": "netflix"}}]}))
 
 
+class DidItHimselfTest(unittest.TestCase):
+    def test_done_or_got_it_is_no_title(self):
+        slot = {"site": "netflix", "monitor": None}
+        for said in ("Done.", "Got it.", "found it", "Okay, done", "Found it, thanks"):
+            self.assertIsNone(answers.fill(slot, said), said)
+        self.assertEqual(answers.fill(slot, "Found"), ("netflix_open", {"title": "Found"}))
+
+
 class AppAnswerTest(unittest.TestCase):
     def pending(self, a, question, request):
         entry = {}

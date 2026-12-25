@@ -26,17 +26,18 @@ in a new tab" -> new_tab {site} (new_tab(), its address in a new Brave tab, no m
 
 Rule 27: every pattern is a whole request (anchored); "he said pause", "don't stop me
 now", "next time", "volume of sales" never match. When a second hearing exists, it must
-say the same request (like commands.fast_match). Rule 39: volume with no app named is
+say the same request or ask for nothing itself (`_heard`, 2026-12-25). Rule 39: volume with no app named is
 the PC's; with an app, that app's own slider (tools._volume). Full screen is a toggle:
 control.app_control / browser.player_full_screen check the window first.
 """
 from __future__ import annotations
 
 import ctypes
+import functools
 import logging
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from . import whichbrowser
 from .commands import _WORDNUM, _word_number, normalize
@@ -341,7 +342,7 @@ _APP_WORDS = [
     ("netflix", r"netflix"),
     ("prime", r"amazon prime(?: video)?|prime video|prime|amazon video"),
     ("hotstar", r"jio ?hotstar|disney hotstar|disney plus hotstar|hotstar"),
-    ("spotify", r"spotify"),
+    ("spotify", r"spotify|sportify"),         # his mic writes both (25 Dec 2026)
     # "the VLC media player" (2026-11-21 02:06: "Play the VLC media player." went to Claude).
     ("vlc", r"vlc(?: media player| player)?|the video player|video player|media player|"
             r"the player"),
@@ -354,6 +355,9 @@ _ON_APP = rf"(?: (?:on|in) (?:the )?{_APPW}(?: app| player)?)?"
 _HI_DO = r"(?:karo|kar do|kardo|kar de|do|dena|na)"
 _FS = r"(?:full ?screen|full-screen)"
 _NUM = rf"(?P<n>\d{{1,4}}|{_WORDNUM}|a few|few|a couple of|couple of)"
+# With a verb only ("skip half a minute"; "a minute back" may be talk; 25 Dec 2026).
+_NUM_A = _NUM[:-1] + r"|half a|(?:one|two) and a half|a)"
+_PARTS = {"half a": 0.5, "one and a half": 1.5, "two and a half": 2.5, "a": 1}
 _UNIT = r"(?P<u>seconds?|secs?|sec|s|minutes?|mins?|min)"
 
 
@@ -373,6 +377,12 @@ LANES: list[tuple[str, list[re.Pattern]]] = [
         rf"(?:resume|continue) (?:playing|watching|listening)(?: {_OBJ})?{_ON_APP}",
         rf"play(?: {_OBJ})?{_ON_APP}(?: again)?",
         rf"{_APPW} (?:resume|play|continue)",
+        # What is open there already (25 Dec 2026, his words for the paused video).
+        r"play (?:what's|what is|whatever's|whatever is) on (?:my |the |this )?(?:screen|tab|browser)"
+        r"(?: right)?",                               # "right now": normalize takes the "now"
+        rf"play (?:the |this |that |my )?(?:{_APPW} )?tab",
+        rf"play {_APPW} (?:that's|that is|which is) (?:already )?(?:open )?(?:on|in) (?:my |the )?"
+        r"(?:screen|browser|tab)",
         rf"(?:{_OBJ} )?(?:chalao|chala do|chalu karo|chalu kar do|play karo|play kar do|"
         rf"resume karo|resume kar do)",
     )),
@@ -413,15 +423,18 @@ LANES: list[tuple[str, list[re.Pattern]]] = [
         rf"{_FS} (?:{_OBJ}|{_HI_DO})",
         rf"{_APPW} {_FS}",
     )),
+    # "Play this video in full screen" (7 Dec 2026): play when nothing does (Netflix, Prime and
+    # JioHotstar then go full screen themselves, rule 53), else full screen.
+    ("play_full", _rx(rf"(?:play|watch) {_OBJ}{_ON_APP} (?:in |on )?{_FS}(?: mode)?")),
     ("forward", _rx(
         rf"(?:skip|jump|fast forward|fast-forward|forward|seek)(?: forward| ahead)?"
-        rf"(?: by)? {_NUM} {_UNIT}(?: forward| ahead)?{_ON_APP}",
-        rf"(?:go|move)(?: forward| ahead)(?: by)? {_NUM} {_UNIT}{_ON_APP}",
+        rf"(?: by)? {_NUM_A} {_UNIT}(?: forward| ahead)?{_ON_APP}",
+        rf"(?:go|move)(?: forward| ahead)(?: by)? {_NUM_A} {_UNIT}{_ON_APP}",
         rf"{_NUM} {_UNIT} (?:forward|ahead|aage)(?: {_HI_DO})?{_ON_APP}",
         rf"(?:fast forward|fast-forward|skip ahead)(?: it| a bit| a little)?{_ON_APP}",
     )),
     ("back", _rx(
-        rf"(?:rewind|go back|jump back|skip back|move back|seek back)(?: by)? {_NUM} "
+        rf"(?:rewind|go back|jump back|skip back|move back|seek back)(?: by)? {_NUM_A} "
         rf"{_UNIT}{_ON_APP}",
         rf"(?:back|backward|backwards)(?: by)? {_NUM} {_UNIT}{_ON_APP}",
         rf"{_NUM} {_UNIT} (?:back|backward|backwards|behind|peeche|piche)(?: {_HI_DO})?{_ON_APP}",
@@ -436,32 +449,38 @@ _VOL_UP = r"(?:up|louder|higher)"
 # "Turn speaker volume to 40" (2026-11-23 02:20, Claude: the PC's volume, 1.5-9 s).
 _PC = (r"(?:(?:my |the )?(?:pc|pc's|computer|computer's|system|laptop|windows|speaker|"
        r"speakers|master|overall|main) )")
+_BIT = r"(?: (?:a (?:little )?bit|a little|slightly))?"
+_KA = rf"(?:{_APPW} (?:ka |ki |ke )?|{_PC}(?:ka |ki )?)?"           # "Spotify ka volume"
+_ZARA = r"(?:(?:thoda|thodi|zara|aur|thoda sa|thodi si) )*"
 _LEVEL = rf"(?P<n>\d{{1,3}}|{_WORDNUM})(?: ?(?:percent|%))?"
 VOLUME: list[tuple[str, list[re.Pattern]]] = [
     ("up", _rx(
         rf"(?:{_APPW} |{_PC})?volume up{_ON_APP}",
-        rf"turn (?:it|this|that|the volume|the sound|{_OBJ}) up{_ON_APP}",
+        rf"turn (?:it|this|that|the volume|the sound|{_OBJ}) up{_BIT}{_ON_APP}",
         rf"turn up (?:the )?(?:volume|sound)(?: (?:of|on|in|for) (?:the )?{_APPW})?",
         rf"(?:increase|raise|boost) (?:the )?(?:{_APPW} )?volume(?: (?:of|on|in|for) "
         rf"(?:the )?{_APPW})?",
         rf"(?:make it )?louder{_ON_APP}",
-        r"(?:awaaz|awaz|volume) (?:badhao|badha do|tez karo|tez kar do|zyada karo|"
+        rf"{_KA}(?:awaaz|awaz|volume) {_ZARA}(?:badhao|badha do|tez karo|tez kar do|zyada karo|"
         r"zyada kar do|up karo|up kar do)",
     )),
     ("down", _rx(
         rf"(?:{_APPW} |{_PC})?volume down{_ON_APP}",
-        rf"turn (?:it|this|that|the volume|the sound|{_OBJ}) down{_ON_APP}",
+        rf"turn (?:it|this|that|the volume|the sound|{_OBJ}) down{_BIT}{_ON_APP}",
         rf"turn down (?:the )?(?:volume|sound)(?: (?:of|on|in|for) (?:the )?{_APPW})?",
         rf"(?:decrease|lower|reduce) (?:the )?(?:{_APPW} )?volume(?: (?:of|on|in|for) "
         rf"(?:the )?{_APPW})?",
         rf"(?:make it )?(?:quieter|softer){_ON_APP}",
-        r"(?:awaaz|awaz|volume) (?:kam karo|kam kar do|dheere karo|dheere kar do|"
+        rf"{_KA}(?:awaaz|awaz|volume) {_ZARA}(?:kam karo|kam kar do|dheere karo|dheere kar do|"
         r"dheemi karo|ghatao|down karo|down kar do)",
     )),
     ("set", _rx(
-        rf"(?:set |change |put |turn )?(?:the )?(?:{_APPW} |{_PC})?volume(?: (?:of|on|in|for) "
+        rf"(?:set |change |put |turn |make )?(?:the )?(?:{_APPW} |{_PC})?volume(?: (?:of|on|in|for) "
         rf"(?:the )?{_APPW})? (?:to |at )?{_LEVEL}",
+        rf"{_KA}(?:awaaz|awaz|volume) (?:ko )?{_LEVEL} (?:pe |par |tak )?(?:set )?(?:karo|kar do|kardo|rakho)",
         rf"(?:set|turn|put) (?:the )?{_APPW}(?: volume)? (?:to|at) {_LEVEL}",
+        # "Put speaker sound to 60" (13 Dec, Claude: the PC's volume).
+        rf"(?:set|change|put|turn) (?:the )?{_PC}sound (?:to|at) {_LEVEL}",
         # "increase volume to 60%" sets it (2026-11-18 23:31, Claude: set 60).
         rf"(?:increase|raise|boost|decrease|lower|reduce|bring|take) (?:the )?(?:{_APPW} |"
         rf"{_PC})?volume(?: (?:of|on|in|for) (?:the )?{_APPW})? (?:up |down )?(?:to|till) "
@@ -492,13 +511,25 @@ def _named(t: str) -> tuple[str | None, str | None]:
     return None, None
 
 
+# No song said: any music, so Spotify's (25 Dec 2026; "play that song" is Claude's).
+_ANY_MUSIC = re.compile(r"^(?:play (?:the )?music|(?:music|gaana|gana) (?:chalao|chala do|"
+                        r"chalu karo|chalu kar do|play karo|play kar do))$")
+# Read as "play the music" by `decide` only, and not in control mode: requests come without the
+# wake word there, where this is a line from a film.
+_SOME_MUSIC = re.compile(r"(?i)\bplay (?:some|my) music(?=[.!]?\s*$)")
+# "Play what's on my screen", "play the tab": the video he looks at, never Spotify behind it.
+_SHOWN = re.compile(r"^play (?:what|(?:(?:the|this|that|my) )?tab$)")
+
+
 def _seconds(m: re.Match | None) -> int | None:
     if m is None or not m.groupdict().get("n"):
         return 10                                   # "rewind", "fast forward"
+    unit = m["u"] or "s"
+    if m["n"] in _PARTS:                            # "half a minute"; "go back a second" is talk
+        return int(_PARTS[m["n"]] * 60) if unit.startswith("m") else None
     n = _word_number(m["n"])
     if not n:
         return None
-    unit = m["u"] or "s"
     return n * 60 if unit.startswith("m") else n
 
 
@@ -523,14 +554,23 @@ _PRESS = re.compile(rf"^(?:press|hit|click|tap)(?: on)?(?: the)? (?={_CONTROL_WO
 _BUTTON = re.compile(rf"^({_CONTROL_WORD}(?: song| track| video)?) button\b")
 
 
+# "Shift, uh, Chrome to third monitor" (11 Dec 2026): a pause for thought says nothing.
+_UM = re.compile(r"\b(?:uh+|um+|uhm)\b(?! huh)\s*")
+
+
+def no_um(t: str) -> str:
+    return _UM.sub("", t).strip()
+
+
 def _clean(text: str | None) -> str:
-    t = normalize(text or "")
+    t = no_um(normalize(text or ""))
     t = re.sub(r"\s+jarvis$", "", t).strip()
     t = collapse(t)
     t = _BUTTON.sub(r"\1", _PRESS.sub("", t))
     return t
 
 
+@functools.lru_cache(256)        # several lanes ask it of the same hearings
 def parse(text: str | None) -> Request | None:
     """The basic request these words make, or None. Whole requests only (a design rule).
     Several sentences that each make the same request ("Play. Hit play.", "Pause. Pause
@@ -565,6 +605,8 @@ def _parse_one(t: str) -> Request | None:
                 value = _seconds(m) if lane in ("forward", "back") else None
                 if lane in ("forward", "back") and not value:
                     return None
+                if lane == "play" and app is None and _SHOWN.match(t):
+                    kind = "tab" if t.endswith(" tab") and "what" not in t else "shown"
                 if lane == "mute" and "unmute" in t:
                     return Request(lane, app, kind, value, "off")
                 return Request(lane, app, kind, value)
@@ -587,6 +629,138 @@ def _same(a: Request, b: Request) -> bool:
         (b.app is None or b.app == a.app)
 
 
+# ---- one clear hearing, one garbled (25 Dec 2026) ---------------------------------------
+# "Pause Netflix." with "We have script time." waited 3-4 s for Claude, which then did what
+# the clear hearing said: every time in his log before 18 Dec (68 of 68, bare "play" aside).
+# So a clear whole request stands, unless the other hearing asks for something itself.
+
+_NEGATED = re.compile(r"\b(?:not|never|cannot|(?:do|does|did|is|was|wo|ca|would|should)n'?t)\b")
+_NUMBER_WORDS = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3}
+_MORE = re.compile(r"^(?: (?:and|please|now|jarvis))*$")
+PAUSE_SOUND = 0.55          # "Boss" / "Buzz" for "pause" 0.57; "but" 0.36
+PLAY_CLOSE = 0.6            # starting something: the whole phrase must sound like it
+CLOSE = 0.5                 # anything else but a pause ("it's raining" / "open Whisper Flow")
+# A review of 1,304 made-up pairs (25 Dec 2026): one of these in the other hearing only
+# turns the request round, or is about something else ("switch off Spotify").
+_DECIDES = set("""up down off on in out left right front back main primary middle big projector all
+    everything first second third fourth last previous next other another new old exit leave
+    delete cancel quit close kill uninstall clear remove empty stop pause mute unmute undo
+    brightness bright timer alarm light lights temperature no nope nah nahi nahin na mat bas
+    band from keep let playing love hate like download upload share buy sell forget
+    door doors email mail code codex team teams stream history window sun gear risk cost
+    without instead wait later after before until if when unless""".split())
+_ASKED = re.compile(r"\?|^(?:(?:and|so|but|or|well|hey|jarvis) )*(?:what|whats|who|whos|which|when|"
+                    r"where|why|how|is|are|am|was|were|do|does|did|should|shall|can i|can we|"
+                    r"could we|will|would|has|have|kya|kaun|kab|kahan|kaise)\b|"
+                    r"\b(?:kya|kaun|kab|kahan|kaise|kitna|hai)$")
+_TELLS = re.compile(r"^(?:(?:and|so|but|well|yeah|no) )*(?:i|i'\w+|he|she|we|they|it takes)\b")
+_LEAD_IN = set("""please jarvis hey ok okay so and now then just yeah yes can could would you oh
+    the a my""".split())
+
+
+def _numbers(t: str) -> set[int]:
+    return {_NUMBER_WORDS[w] for w in t.split() if w in _NUMBER_WORDS} | \
+        {_word_number(w) for w in re.findall(rf"\b(?:\d{{1,4}}|{_WORDNUM})\b", t)}
+
+
+def backs(text: str, alt: str, value: int | None = None, must: bool = False) -> bool:
+    """May the clear request `text` stand though the other hearing, `alt`, makes no
+    request? Not when alt says no, asks for something else, says more after the same
+    words, names another app or another number. must: alt has to say the number too (a
+    volume or a skip misheard is loud)."""
+    from . import quicklane, soundalike
+    from .brain import _LEAD_FILLER, _clauses, _request_clause, talks_to_others
+    a, t = no_um(normalize(alt)), no_um(normalize(text))
+    if not a or len(a.split()) > 12 or _NEGATED.search(alt.lower().replace("’", "'")) or \
+            talks_to_others(alt):
+        return False
+    at = f" {a} ".find(f" {t} ")
+    if at >= 0 and not _MORE.match(f" {a} "[at + len(t) + 1:].rstrip()):
+        return False                        # "open Claude" / "open Claude Code"
+    verb = t.split()[0]
+    for words in _clauses(alt.lower()):
+        first = (_LEAD_FILLER.sub("", no_um(" ".join(words))).split() or [""])[0]
+        if _request_clause(words) and first != verb and \
+                soundalike.score(verb, first) < PAUSE_SOUND:
+            return False                    # "pause Spotify" / "close Spotify"
+    if quicklane.apps_in(a) - quicklane.apps_in(t):
+        return False
+    from .turn import one_sided, unsure_words
+    said_a, said_t = a.split(), t.split()
+    if one_sided(text, alt) or unsure_words(alt) or (set(said_a) - set(said_t)) & _DECIDES:
+        return False
+    stops = verb in ("pause", "stop")
+    if _TELLS.search(a) or f"un{verb}" in said_a:
+        return False                        # "I hate Netflix", "he opened the camera"
+    things = set(said_t[1:]) - _LEAD_IN
+    if _ASKED.search(alt.lower().strip()) and (
+            not stops or not things & set(said_a) or re.search(r"\b(?:paus|stop)", a)):
+        return False                        # "How was Netflix?" is a misheard "pause Netflix"
+    if not stops and things and things <= set(said_a) and any(
+            soundalike.score(verb, w) < PAUSE_SOUND
+            for w in set(said_a) - set(said_t) - _LEAD_IN):
+        return False                        # the same thing and more: "sound settings"
+    if verb in said_a and set(said_a[:said_a.index(verb)]) - _LEAD_IN or \
+            at > 0 and set(a[:at].split()) - _LEAD_IN:
+        return False                        # his words inside a sentence: "I love the next song"
+    if "volume" in said_t and not {"volume", "sound"} & set(said_a):
+        return False                        # "set brightness to 80", "my grandma is 80"
+    if not stops and soundalike.score(t, a) < (PLAY_CLOSE if verb in _STARTS else CLOSE):
+        return False
+    said = _numbers(a)
+    return value in said if must else value is None or not said or value in said
+
+
+_STARTS = {"play", "resume", "continue", "start", "chalao", "chala"}
+# After a request, only this is still for Jarvis; "Next. That is what she wanted." is talk.
+_TO_JARVIS = re.compile(r"^(?:(?:please|now|thanks|thank you|ok|okay|jarvis|hey jarvis)\b ?)+$|\bjarvis\b")
+
+
+def _in_part(text: str, parse_one):
+    """The one request in several sentences whose others ask for nothing ("Where is it?
+    Shift Brave to the second monitor."), else None. Counts only when both hearings have it.
+    It comes last, unless what follows is said to Jarvis."""
+    from .brain import _clauses, _request_clause, talks_to_others
+    from .turn import unsure_words
+    parts = [p for p in re.split(r"[.!?;]+", text or "") if p.strip()]
+    if not 2 <= len(parts) <= 4 or _NEGATED.search(text.lower().replace("’", "'")) or \
+            talks_to_others(text):
+        return None
+    got = [(p, parse_one(p)) for p in parts]
+    if sum(g is not None for _, g in got) != 1 or any(
+            unsure_words(p) or any(_request_clause(c) for c in _clauses(p.lower()))
+            for p, g in got if g is None):
+        return None
+    at = next(i for i, (_, g) in enumerate(got) if g is not None)
+    if not all(_TO_JARVIS.search(" ".join(re.findall(r"[a-z']+", p.lower())))
+               for p, _ in got[at + 1:]):
+        return None
+    return next(g for _, g in got if g is not None)
+
+
+def _heard(text: str, alt: str) -> Request | None:
+    """The request two hearings make together, else None."""
+    a, b = parse(text), parse(alt)
+    if a and b:
+        return a if _same(a, b) else None
+    from .soundalike import score
+    if a is None:
+        if b == Request("pause") and len(text.split()) == 1 and \
+                score("pause", text) >= PAUSE_SOUND:
+            return b                        # "Boss!" / "Pause"
+        a = _in_part(text, parse)
+        b = b or _in_part(alt, parse)
+        return a if a and b and _same(a, b) else None
+    b = _in_part(alt, parse)
+    if b is not None:
+        return a if _same(a, b) else None
+    if a.lane == "play" and a.app is None and a.kind is None:
+        return None                         # a bare "play" on one hearing is never enough
+    if a.lane == "volume" and not re.search(r"\b(?:volume|sound)\b", normalize(alt)):
+        return None                         # "turn it up" / "turn it off"
+    return a if backs(text, alt, a.value, must=a.value is not None) else None
+
+
 # ---- where it goes ------------------------------------------------------------------
 
 KEYS = {"full_screen", "exit_full_screen", "forward", "back", "mute"}
@@ -594,7 +768,6 @@ CAN = {s: set(KEYS) for s in ("youtube", "netflix", "prime", "hotstar", "vlc")}
 CAN["spotify"] = {"forward", "back"}
 _SEEK_STEP = {"youtube": 10, "netflix": 10, "prime": 10, "hotstar": 10, "vlc": 10,
               "spotify": 5}
-_MAX_PRESSES = 30                                   # control.MAX_SEEK_PRESSES
 _CONTROL_APP = {"youtube": "youtube", "netflix": "netflix", "vlc": "video player",
                 "spotify": "spotify"}
 _MEDIA_WORD = {"youtube": "youtube", "netflix": "netflix", "spotify": "spotify",
@@ -607,8 +780,9 @@ def _key_hit(site: str, lane: str, seconds: int | None) -> tuple[str, dict] | No
     args: dict = {"action": lane}
     if lane in ("forward", "back"):
         step = _SEEK_STEP[site]
-        seconds = max(step, min(int(seconds or step), step * _MAX_PRESSES))
-        seconds = max(1, int(seconds / step + 0.5)) * step   # what the presses really do
+        # What the presses really do; more than they can stays as asked, so the box says it
+        # went less far (control.describe, 2026-12-25).
+        seconds = max(1, int(int(seconds or step) / step + 0.5)) * step
         args["seconds" if site in _CONTROL_APP else "value"] = seconds
     if site in _CONTROL_APP:
         return "app_control", {"app": _CONTROL_APP[site], **args}
@@ -616,9 +790,9 @@ def _key_hit(site: str, lane: str, seconds: int | None) -> tuple[str, dict] | No
 
 
 def _kind_ok(item: Item, kind: str | None) -> bool:
-    if kind == "music":
+    if kind in ("music", "any music"):
         return item.site == "spotify"
-    if kind == "video":
+    if kind in ("video", "shown", "tab"):
         return item.site in SITES or item.site in ("browser", "vlc")
     return True
 
@@ -674,6 +848,19 @@ def _route(req: Request, state: State) -> tuple[str, dict] | None:
     lane = req.lane
     if lane == "volume":
         return _volume_hit(req, state)
+    if lane == "play_full":
+        # Full screen alone only when the video meant plays (25 Dec 2026: with Spotify playing, the
+        # paused video went full screen and stayed paused). YouTube's and VLC's play stays small:
+        # Claude's.
+        own = {"netflix", "prime", "hotstar"}
+        meant = req.app or (state.front_site if state.front_site != "spotify" else None)
+        if state.site_playing(meant) if meant else \
+                any(_kind_ok(s, "video") for s in state.playing()):
+            return _route(replace(req, lane="full_screen"), state)
+        if state.playing() or meant and meant not in own or \
+                not {s.site for s in state.paused()} <= own:
+            return None
+        return _route(replace(req, lane="play"), state)
     if lane == "mute" and req.app is None and req.kind is None:
         return "media", {"action": "unmute" if req.direction == "off" else "mute"}
     if not state.sessions_ok and lane in ("pause", "play", "next", "previous"):
@@ -709,6 +896,14 @@ def _route(req: Request, state: State) -> tuple[str, dict] | None:
             return "next_episode", {}                 # the drives' next episode
         return None
 
+    if lane == "play" and req.kind in ("music", "any music") and front == "vlc":
+        return None                       # its film may run (not in Windows' list): Claude
+    if lane == "play" and not any(s.site == "spotify" for s in state.sessions) and (
+            req.app == "spotify" or req.kind == "any music" and not state.playing() and
+            not state.player_open and not state.sounding()):
+        return "spotify_resume", {}       # not in Windows' list: opened, then its play button
+    if req.kind == "tab" and front in ("vlc", "spotify"):
+        return None                       # no tab in front
     # pause / play / next / previous through Windows' media sessions
     if req.app == "vlc" or (req.app is None and front == "vlc" and not state.playing()
                             and lane in ("pause", "play")):
@@ -726,6 +921,9 @@ def _route(req: Request, state: State) -> tuple[str, dict] | None:
                 return hit
     else:
         mine = [s for s in pool if _kind_ok(s, req.kind)]
+        if req.kind in ("shown", "tab") and (
+                front or (state.front_exe or "").lower() == whichbrowser.exe()):
+            mine = [s for s in pool if s.site == (front or "browser")]   # not another one behind it
         if lane == "play" and state.playing():
             return None                   # one plays, another is paused: which?
     if lane == "pause" and not mine and req.app is None and req.kind != "music" \
@@ -836,7 +1034,7 @@ def _web_label(key: str) -> str | None:
 def decide(text: str, alt: str | None = None, state: State | None = None) \
         -> tuple[str, dict] | None:
     """The action for a clear basic request with a clear target, else None (Claude
-    decides). alt: the second hearing; when it exists it must say the same request."""
+    decides). alt: the second hearing, see _heard."""
     t0 = time.perf_counter()
     from .brain import taught_first
     if taught_first(text, alt):
@@ -845,23 +1043,35 @@ def decide(text: str, alt: str | None = None, state: State | None = None) \
                     decide_ms=round((time.perf_counter() - t0) * 1000, 2))
         log.info("fastlane: %r is in a rule he taught: Claude, who reads it", text)
         return None
-    tab = _new_tab_hit(text, alt)
+    from .turn import one_sided
+    tab = None if one_sided(text, alt) else _new_tab_hit(text, alt)
     if tab is not None:
         LAST.clear()
         LAST.update(lane="new_tab", hit=list(tab), snapshot_ms=getattr(state, "taken_ms", None),
                     decide_ms=round((time.perf_counter() - t0) * 1000, 2))
         log.info("fastlane: %r -> %s (fast; decide %.2f ms)", text, tab, LAST["decide_ms"])
         return tab
+    from . import passwords
+    if not passwords.CONTROL_ON:                 # control mode is on: maybe no wake word
+        text, alt = (h and _SOME_MUSIC.sub("play the music", h) for h in (text, alt))
     req = parse(text)
     out = None
     why = ""
+    if alt and alt.strip():
+        both = _heard(text, alt)
+        if both is None and req is not None:
+            why = "the second hearing says something else"
+        req = both or req
     if req is None:
         why = "no basic request"
-    elif alt and alt.strip() and not _same(req, parse(alt) or Request("?")):
-        why = "the second hearing says something else"
+    elif why:
+        pass
     elif state is None:
         why = "no state"
     else:
+        if req.lane == "play" and req.kind == "music" and any(
+                _ANY_MUSIC.match(_clean(h)) for h in (text, alt) if h):
+            req = replace(req, kind="any music")
         out = _route(req, state)
         why = "" if out else "target unclear"
     LAST.clear()
@@ -945,7 +1155,7 @@ def plan(name: str, args: dict):
 
     def run_session():
         ms, found = _find_sessions(app, title)
-        from . import browser
+        from . import browser, media
         if action == "pause":
             playing = [s for s in found if s.playing]
             if not playing:
@@ -954,7 +1164,7 @@ def plan(name: str, args: dict):
                     # sound (the list lags Netflix): its own key there, checked.
                     return browser.pause_site_tab(app)
                 return f"{shown} isn't playing."
-            return None if ms.pause(playing) == len(playing) else "Couldn't pause it."
+            return media.pause_checked(ms, playing)
         if action == "play":
             if app in TAB_SITES and not any(s.playing for s in found) and \
                     browser.site_sounding(app):
@@ -967,7 +1177,7 @@ def plan(name: str, args: dict):
                         else f"{shown} has nothing paused.")
             pick = paused[0]
             if not pick.browser:
-                return None if ms.act("play", pick) else "Couldn't start it."
+                return media.play_checked(ms, pick)
             out = browser.play_session(ms, pick)
             if out is None and app in browser.PLAYER_NAMES and \
                     _CFG.get("full_screen_on_resume", True):

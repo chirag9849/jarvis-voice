@@ -113,6 +113,13 @@ class WordsTests(Base):
         phoneir.disable()
         self.assertIsNone(phoneir.match("open popcorn"))
 
+    def test_one_hearing_holds_it_back(self):
+        for held in ("close popcorn when this ends", "don't close popcorn",
+                     "should I close popcorn", "close popcorn later"):
+            for pair in (("Close popcorn.", held), (held, "Close popcorn.")):
+                self.assertIsNone(phoneir.match(*pair), pair)
+        self.assertIsNotNone(phoneir.match("Close popcorn.", "close popcorn now"))
+
     def test_other_hearing_must_agree(self):
         self.assertIsNone(phoneir.match("open popcorn", "oh pen pop corner in the movie tonight"))
         self.assertIsNotNone(phoneir.match("open popcorn", "open pop corn"))
@@ -206,7 +213,7 @@ class SinricTests(Base):
         self.api.action = (500, {"success": False, "message": "nope"})
         with self.assertRaises(ToolError) as e:
             phoneir.run_scene("popcorn")
-        self.assertIn("500", str(e.exception))
+        self.assertEqual(str(e.exception), "Sinric Pro didn't take it.")   # the 500 is logged
 
     def test_network_down_never_logs_the_key(self):
         self.req.stop()
@@ -241,6 +248,21 @@ class SinricTests(Base):
         self.assertTrue(sent["url"].startswith("https://api.sinric.pro/api/v1/"))
         self.assertEqual(sent["headers"]["X-SINRIC-API-KEY"], KEY)
         self.assertNotIn(KEY, sent["url"])
+
+
+class HeldBack(unittest.TestCase):
+    def test_the_rest_or_the_other_hearing_holds_it(self):
+        phoneir.enable({"speaker_check": False})
+        self.addCleanup(phoneir.disable)
+        off = ("phone_scene", {"scene": "popcorn", "state": "Off"})
+        self.assertEqual(phoneir.match("Close popcorn.", "close popcorn"), off)
+        self.assertEqual(phoneir.match("Close popcorn. So I don't click there."), off)
+        for text, alt in (("Close popcorn. No, don't.", None), ("Close popcorn. In ten minutes.", None),
+                          ("Close popcorn. When I fall asleep.", None),
+                          ("Close popcorn.", "Please don't close popcorn."),
+                          ("Close popcorn.", "Hey Jarvis, don't"), ("Close popcorn.", "Popcorn band mat karo"),
+                          ("Close popcorn.", "Close popcorn in ten minutes")):
+            self.assertIsNone(phoneir.match(text, alt), (text, alt))
 
 
 class RouterTests(unittest.TestCase):

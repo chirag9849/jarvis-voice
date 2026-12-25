@@ -4,19 +4,24 @@ and what the log says of it, words that only sound forbidden, saved passwords. S
 test_control_talk: nothing real is read, clicked, typed or asked."""
 import json
 import logging
+import sys
 import threading
 import time
 import types
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import fake_tools  # noqa: E402,F401
-from jarvis import control_floor, control_meant as meant
-from jarvis import control_brain as cb, control_live, control_talk as ct, passwords as P, typer
+from jarvis import control_floor, control_meant as meant, control_tier
+from jarvis import control_brain as cb, control_live, control_talk as ct, passwords as P, timing, typer
 from jarvis.control_parts import Done, Said
 from test_control_live import WAIT, Base
 from test_control_talk import Script, TalkBase, closes, opens
 from test_passwords import BOX, LOGIN, SECRET, FakeStore, FakeWorld, page
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import speed_report  # noqa: E402
 
 SAY = [("say", {"text": "ok"})]
 
@@ -237,6 +242,95 @@ class WhileItRuns(TalkBase):
         self.assertIn("his next words change it", past)
         self.assertNotIn("He stopped this here", past)
 
+    def adds(self, words, asked, early=False):
+        """He says `words` while the first step runs; asked: what Claude would do for them alone."""
+        c = self.app.control
+        c.cfg["more_s"] = c.session.cfg["more_s"] = 3.0      # as on his PC, and the next one too
+        control_tier.set_from({"asks": "few"})
+        self.addCleanup(control_tier.set_from, {})
+
+        def then(req):
+            return [("click", {"id": "e1"})] if "to this same request" in json.dumps(req["messages"][-1]) else [("all_there", {})]
+        self.claude.replies["scroll down and click next"].append(then)
+        self.claude.replies[words] = [asked]
+        n = self.claude.n
+        if early:
+            self.live(words)
+            self.gate.set()
+            time.sleep(0.4)
+            self.assertEqual(self.fake.clicked, [])      # it waits for his last word
+        self.say(words, settle=False)
+        time.sleep(0.2)
+        self.gate.set()
+        self.idle()
+        return self.claude.n - n
+
+    def test_what_he_adds_while_a_step_runs_comes_before_the_next_one(self):
+        for i, (words, early) in enumerate((("the subscribe one i mean", False), ("and the subscribe button too", True))):
+            if i:
+                self.setUp()
+            self.running()
+            self.assertLessEqual(self.adds(words, [("click", {"id": "e1"})], early=early), 3, words)
+            self.assertEqual(self.fake.clicked, ["e1"], words)       # was e2, e1: the wrong one and then his
+            self.assertEqual(len([x for x in self.fake.log if x[0] == "scroll"]), 1, words)      # what is done stays done
+            self.assertIn(cb.ADDED[:30], json.dumps(self.claude.requests[-1]["messages"]))
+
+    def test_words_handed_to_it_by_claude_come_before_the_next_step_too(self):
+        self.running()
+        self.assertLessEqual(self.adds("the subscribe one i mean", [("join_running", {})]), 3)
+        self.assertEqual(self.fake.clicked, ["e1"])
+
+    def test_talk_a_question_and_another_order_change_nothing_of_it(self):
+        for i, (words, asked) in enumerate((("the blue shirt suits you", ("not_for_me", {})), ("what is the capital of france", ("say", {"text": "Paris."})),
+                                            ("show my mail tab", ("switch", {"id": "t2"})))):
+            if i:
+                self.setUp()
+            self.running()
+            self.adds(words, [asked])
+            self.assertEqual(self.fake.clicked, ["e2"], words)
+
+    def test_the_steps_of_an_order_wait_once_for_what_he_may_add(self):
+        """Talk in the room goes on: one step after the other waited 3 s for it, twice each (review, 25 Dec 2026)."""
+        self.running()
+        c = self.app.control
+        c.cfg["more_s"] = 0.3
+        run, u = c.running, types.SimpleNamespace(speech_at=1, stop_only=False, partial="and the weather was lovely", at=time.monotonic())
+        with mock.patch.object(c.floor, "open", lambda *a: [u]), mock.patch.object(c.session, "adds_to", lambda *a: True), \
+                mock.patch.object(c.session, "added", lambda *a: None):
+            t = time.monotonic()
+            for _ in range(4):
+                c._adding(run)
+            took = time.monotonic() - t
+        self.gate.set()
+        self.idle()
+        self.assertGreater(took, 0.25)
+        self.assertLess(took, 0.7)
+
+    def test_while_a_message_goes_out_nothing_is_added_to_it(self):
+        for soft in (True, False):                   # False: as if this very step were the one that sends
+            self.setUp()
+            with mock.patch.object(cb.Conversation, "_soft", lambda *a, soft=soft: soft):
+                self.running()                       # the step is under way
+                self.assertEqual(self.app.control.session.current.job.fixed, not soft)
+                self.gate.set()
+                self.idle()
+
+    def test_after_something_went_out_it_is_the_next_order(self):
+        c, said = cb.Conversation.__new__(cb.Conversation), Said("press it")
+        c._wishes, c._called = {}, {}
+        for leads in ("sends", "buys", "deletes", "access", "installs", "joins", "unsure"):
+            said.leads_to = leads
+            self.assertFalse(c._soft("click", {"id": "e2"}, Done(True, "Clicked."), said, 1), leads)
+        said.leads_to = "opens"
+        self.assertTrue(c._soft("click", {"id": "e2"}, Done(True, "Clicked."), said, 1))
+        self.assertTrue(c._soft("scroll", {}, Done(True, ""), said, 1))
+        for name, args in (("ai_ask", {}), ("add_task", {}), ("delete_files", {}), ("type_text", {"text": "hi", "enter": True}), ("press_keys", {"keys": "delete"})):
+            self.assertFalse(c._soft(name, args, Done(True, ""), said, 1), name)
+        self.running()
+        self.app.control.session.current.job.fixed = True
+        self.adds("the subscribe one i mean", [("click", {"id": "e1"})])
+        self.assertEqual(self.fake.clicked, ["e2", "e1"])
+
     def test_wait_holds_the_next_step_until_his_last_word(self):
         self.running()
         self.live("wait")
@@ -362,6 +456,32 @@ class Order(TalkBase):
         self.idle()
         past = [t[0]["content"][0]["text"] for t in self.talk.conv.turns]
         self.assertEqual(past, ["scroll down and click next", "and make it louder a bit"])
+
+    def test_each_order_has_its_own_times(self):
+        """When Claude was asked, its first call and its steps: in the record of the order itself, also of one that is
+        done beside another (jarvis.timing, 25 Dec 2026: the records had no Claude marks for control mode)."""
+        rows = []
+        timing.enable({}, path=self.dir / "timing.jsonl", sink=rows.append)
+        self.addCleanup(timing.disable)
+        self.start_slow()
+        self.claude.replies["and make it louder a bit"] = [[("volume", {"level": 70})]]
+        self.say("and make it louder a bit", settle=False)
+        self.until(lambda: rows, "the record of the one beside it")
+        self.gate.set()
+        self.idle()
+        self.until(lambda: len(rows) >= 2, "both records")
+        side, main = rows[0], rows[1]
+        for r in (side, main):
+            ms = r["ms"]
+            self.assertEqual((r["lane"], speed_report.route(r)), ("talk", "talk"))
+            self.assertLessEqual(ms["asked"], ms["tool"])
+            self.assertLessEqual(ms["tool"], ms["dispatch"])
+            self.assertLessEqual(ms["usable"], ms["dispatch"])
+            self.assertLessEqual(ms["dispatch"], ms["done"])
+            self.assertLessEqual(ms["done"], ms["end_all"])
+        self.assertGreaterEqual(main["asks"], 2)
+        self.assertLess(main["ms"]["asked"], main["ms"]["done"])
+        self.assertNotIn("louder", json.dumps(rows))     # numbers only
 
     def test_one_that_waited_is_asked_once(self):
         flights, real = [], cb.Conversation.ahead
@@ -756,6 +876,17 @@ class InTheMiddleOfIt(TalkBase):
             self.idle()
         self.assertEqual((self.tools.did, self.fake.clicked), ([], []))
         self.assertEqual(self.talk.conv.turns, [])        # not_for_me is kept nowhere
+
+    def test_room_talk_in_the_other_hearing_keeps_the_local_lanes_out(self):
+        """25 Dec 2026: only the first hearing was asked."""
+        self.begin()
+        hit = ("press_keys", {"keys": "ctrl+t"})
+        with mock.patch.object(self.talk, "_new_tab", return_value=hit) as lane:
+            for alt in ("papa is sleeping", "khana laga do"):
+                self.assertIsNone(self.talk.local("pause the video", alt), alt)
+            lane.assert_not_called()
+            for alt in (None, "", "pause the video"):
+                self.assertEqual(self.talk.local("pause the video", alt), hit, alt)
 
     def test_an_order_with_a_reason_reaches_claude_and_nothing_acts_on_the_verb_alone(self):
         self.begin()

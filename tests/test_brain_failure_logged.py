@@ -1,5 +1,5 @@
 """When Claude and the backup brain both fail, the command log row says so and the box
-says why (11-12 Dec 2026: 13 commands lost with no outcome)."""
+says so in plain words (11-12 Dec 2026: 13 commands lost with no outcome)."""
 import unittest
 from unittest import mock
 
@@ -27,7 +27,8 @@ class BrainFailureLogged(unittest.TestCase):
         self.assertIn("TimeoutError", entry["brain_error"])
         self.assertIn("model_ms", entry)
         self.assertEqual(len(shown), 1)
-        self.assertIn("TimeoutError", shown[0][0])
+        self.assertIn("both failed", shown[0][0])
+        self.assertNotIn("TimeoutError", shown[0][0])     # the log's word, not his (2026-12-25)
         self.assertTrue(shown[0][1].get("error"))
 
 

@@ -24,7 +24,7 @@ import numpy as np
 import sherpa_onnx
 from livekit.wakeword import WakeWordModel
 
-from .config import DATA_DIR, ROOT, load_config
+from .config import DATA_DIR, ROOT, final_dirs, load_config
 from .listener import BLOCK, RATE, WAKE_CLIP_S, _path, find_input_device, light_onnx, open_mic
 from .overlay import Overlay
 from .testaudio import VOICES, read_wav, tts, write_wav
@@ -169,7 +169,7 @@ def _impostor_clips(cfg: dict, skip_voice: str | None = None) -> tuple[list[np.n
         for c in COMMANDS[:5]:
             cut_cmd(tts(c, v) * 0.5)
     seen = set()
-    for d in (cfg["stt"]["streaming_dir"], cfg["stt"]["final_dir"]):
+    for d in (cfg["stt"]["streaming_dir"], *final_dirs(cfg["stt"])[:1]):
         for f in sorted((ROOT / d / "test_wavs").glob("*.wav")):
             a = read_wav(f)
             key = (len(a), round(float(a[:1000].sum()), 4))

@@ -199,10 +199,20 @@ class Small(unittest.TestCase):
         self.assertNotIn("482913", self.look("Use code 482913 to sign in", url="https://news.example.com/s",
                                              title="Story - Brave").text)
 
-    @unittest.expectedFailure                    # a known limit, written down in titlemask.mask
     def test_unlabelled_password_in_notepad(self):
         self.assertNotIn("Rosewood", self.look("HDFC login ravi / Rosewood@99", exe="notepad.exe",
                                                title="passwords.txt - Notepad").text)
+
+    def test_a_password_that_only_its_place_names(self):
+        for line in ("HDFC login ravi / Rosewood@99", "r@x.com : Rosewood@99", "user ravi.k | Rose#wood12",
+                     "Netflix: r@x.com Rosewood@99", "Login: ravi, Rosewood@99"):
+            self.assertNotRegex(titlemask.mask(line), "(?i)rose", line)
+        for line in ("How to login to Office@365 - Google Search", "Login page / Office@365", "Login issue #1234 - Brave",
+                     "Sign in - Google Accounts", "r@x.com / Notes 2026", "User guide v2.1.0-Beta!",
+                     "Login ravi / Settings", "user asha / Report_2026.pdf", "r@x.com, me@example.com",
+                     "Mail to r@x.com: Meeting @5PM", "Rosewood@99 cafe - Google Maps", "Fred again.. & Skepta | USB002!",
+                     "Login ravi / https://x.example/A1?b=c", "C# login form / Program.cs - Code"):
+            self.assertEqual(titlemask.mask(line), line)
 
     def test_other_ways_a_code_is_written(self):
         for line in ("Enter 482913 to verify it's you", "HDFC debit pin 4829", "PIN - 4829", "PIN: 4829",

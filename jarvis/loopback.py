@@ -78,18 +78,18 @@ class _Device:
         while self.cap.GetNextPacketSize() > 0:
             data, frames, flags, _, _ = self.cap.GetBuffer()
             if frames:
-                if flags & 0x2:
-                    out.append(np.zeros(frames, np.float32))
-                else:
-                    raw = ctypes.string_at(data, frames * self.align)
-                    x = np.frombuffer(raw, np.float32) if self.bits == 32 else \
-                        np.frombuffer(raw, np.int16).astype(np.float32) / 32768
-                    out.append(x.reshape(-1, self.ch).mean(axis=1).astype(np.float32))
+                out.append(bytes(frames * self.align) if flags & 0x2 else
+                           ctypes.string_at(data, frames * self.align))
             self.cap.ReleaseBuffer(frames)
         now = time.monotonic()
         if out:
             self.last_data = now
-            return np.concatenate(out)
+            x = np.frombuffer(b"".join(out), np.float32 if self.bits == 32 else np.int16)
+            if not x.any():                    # an app playing silence (25 Dec 2026)
+                return np.zeros(len(x) // self.ch, np.float32)
+            if self.bits != 32:
+                x = x.astype(np.float32) / 32768
+            return x.reshape(-1, self.ch).mean(axis=1).astype(np.float32)
         if now - self.last_data > 0.2:
             n = int((now - self.last_data) * self.rate)
             self.last_data = now
@@ -126,9 +126,13 @@ class Envelope:
         buf = np.concatenate([self.pending, np.asarray(x, np.float32)])
         k = len(buf) // self.n
         if k:
-            fr = buf[: k * self.n].reshape(k, self.n) * self.win
-            e = np.log10((np.abs(np.fft.rfft(fr, axis=1)) ** 2)[:, self.band].sum(axis=1)
-                         + FLOOR)
+            fr = buf[: k * self.n]
+            if fr.any():
+                fr = fr.reshape(k, self.n) * self.win
+                e = np.log10((np.abs(np.fft.rfft(fr, axis=1)) ** 2)[:, self.band].sum(axis=1)
+                             + FLOOR)
+            else:                          # silence: the floor, no FFT needed (25 Dec 2026)
+                e = np.full(k, np.log10(FLOOR))
             rest = len(buf) - k * self.n
             for i in range(k):
                 self.frames.append((t_end - (rest + (k - 1 - i) * self.n) / self.rate,
@@ -200,6 +204,16 @@ def above_pc(mic: tuple[np.ndarray, np.ndarray],
             "pc_level": round(float(np.median(at_mic[~split])), 2)}
 
 
+RETRY_S = 60.0                 # a device that can't be heard is tried again after this
+# Windows' own words for the usual two, as they come from COM (signed).
+_COM_WHY = {0x8889000A - 2 ** 32: "another app has it to itself",     # DEVICE_IN_USE
+            0x88890004 - 2 ** 32: "it was unplugged or changed"}      # DEVICE_INVALIDATED
+
+
+def _why(e: Exception) -> str:
+    return _COM_WHY.get(getattr(e, "hresult", None)) or f"{type(e).__name__}: {e}"
+
+
 class Loopback:
     """Loudness (mean square per 80 ms step, with monotonic times) of what each output
     device plays, and its speech-band loudness every 20 ms (Envelope)."""
@@ -215,6 +229,7 @@ class Loopback:
         self.ok = False
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._names: dict[str, str] = {}     # output device id -> its name, read once
 
     def start(self) -> None:
         if self._thread is None:
@@ -247,7 +262,7 @@ class Loopback:
         if n:
             now = time.monotonic()
             seg = buf[: n * hop].reshape(n, hop)
-            ms = np.mean(seg * seg, axis=1)
+            ms = np.mean(seg * seg, axis=1) if seg.any() else np.zeros(n)
             with self._lock:
                 q = self._steps.setdefault(d.name, deque(maxlen=int(self.KEEP_S / STEP_S)))
                 for i in range(n):
@@ -256,12 +271,17 @@ class Loopback:
 
     def _devices(self) -> dict:
         from pycaw.pycaw import AudioUtilities
-        out = {}
-        for dev in AudioUtilities.GetAllDevices(data_flow=0, device_state=1):   # outputs
+        from .pcaudio import endpoints
+        out, names = {}, {}
+        for dev in endpoints(0):                        # active outputs
             try:
-                out[dev.id] = (dev._dev, dev.FriendlyName or dev.id)
+                dev_id = dev.GetId()
+                # The name means reading all the device's properties: only for a new device (25 Dec 2026).
+                names[dev_id] = self._names.get(dev_id) or AudioUtilities.CreateDevice(dev).FriendlyName
+                out[dev_id] = (dev, names[dev_id] or dev_id)
             except Exception:
                 continue
+        self._names = names
         return out
 
     def _loop(self) -> None:
@@ -271,7 +291,10 @@ class Loopback:
         except OSError:
             pass
         open_: dict[str, _Device] = {}
-        failed: dict[str, float] = {}
+        failed: dict[str, float] = {}      # device -> when to try it again
+        said: set[tuple[str, str]] = set()   # (device, why) already in the log (25 Dec
+        # 2026: DJ software holds its controller for itself for hours, and the same
+        # traceback every minute was 42% of the log)
         checked = -1e9
         while not self._stop.is_set():
             now = time.monotonic()
@@ -285,15 +308,21 @@ class Loopback:
                 if present is not None:
                     for dev_id in [k for k in open_ if k not in present]:
                         open_.pop(dev_id).close()
+                    for dev_id in [k for k in failed if k not in present]:
+                        del failed[dev_id]           # unplugged: tried at once when it's back
                     for dev_id, (dev, name) in present.items():
-                        if dev_id in open_ or now - failed.get(dev_id, -1e9) < 60:
+                        if dev_id in open_ or now < failed.get(dev_id, -1e9):
                             continue
                         try:
                             open_[dev_id] = _Device(dev, name)
                             log.info("loopback: hearing %s (%d Hz)", name, open_[dev_id].rate)
-                        except Exception:
-                            failed[dev_id] = now
-                            log.info("loopback: can't hear %s", name, exc_info=True)
+                            said = {s for s in said if s[0] != dev_id}
+                        except Exception as e:
+                            failed[dev_id] = now + RETRY_S
+                            if (dev_id, _why(e)) not in said:
+                                said.add((dev_id, _why(e)))
+                                log.info("loopback: can't hear %s: %s (trying again quietly)",
+                                         name, _why(e))
                 self.ok = bool(open_)
             for dev_id, d in list(open_.items()):
                 try:
@@ -304,11 +333,11 @@ class Loopback:
                             self.far.push(d.name, d.rate, x)
                             if float(np.abs(x).max()) > 1e-4:
                                 self._sound_at = time.monotonic()
-                except Exception:
-                    log.info("loopback: lost %s", d.name, exc_info=True)
+                except Exception as e:
+                    log.info("loopback: lost %s: %s", d.name, _why(e))
                     d.close()
                     open_.pop(dev_id, None)
-                    failed[dev_id] = time.monotonic()
+                    failed[dev_id] = time.monotonic() + RETRY_S
             # Windows buffers 1 s; 30 ms polls are plenty for loudness. The echo
             # canceller wants its reference fresh: 10 ms while something plays (or
             # always, in its "always" mode), jarvis.aec.

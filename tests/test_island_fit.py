@@ -232,6 +232,34 @@ class OverlayGrowTest(unittest.TestCase):
         tmp.cleanup()
 
 
+class SuiLabelTest(unittest.TestCase):
+    """2026-12-25: the words in the white label sat against its top edge."""
+
+    def test_words_sit_in_the_middle_of_the_label(self):
+        np = island.np
+        for s in (1.0, 1.25, 1.5, 2.0):
+            isl = make(s, "sui")
+            for st in (island.State("listening", "Listening", "play it"),
+                       island.State("message", "Jarvis", "No.", error=True),
+                       island.State("answer", "Jarvis", extra={"text": "Three plans."})):
+                lay = isl.layout(st)
+                img = island.Image.new("RGBA", (lay.w, lay.h))
+                if st.mode == "answer":
+                    isl._answer_text(img, 0, 0, lay.w, lay.h, lay, False)
+                else:
+                    isl._sui_text(img, st, 0, 0, lay.w, lay.h, lay)
+                px = np.asarray(img).astype(int)
+                ys, xs = np.nonzero((px == (240, 243, 250, 255)).all(-1))
+                tag = px[ys.min():ys.max() + 1, xs.min():xs.max() + 1, :3]
+                # near black, by capital height: a row holding only the apostrophe's thin
+                # stroke (Consolas lifts it over the capitals) does not count
+                words = np.nonzero((tag.max(-1) < 128).sum(1) > 3 * s)[0]
+                above, below = words.min(), len(tag) - 1 - words.max()
+                self.assertLessEqual(abs(above - below), 1, (s, st.mode, above, below))
+                if st.error:                                          # the triangle too
+                    self.assertTrue((tag == island.SUI_WARN_RGB).all(-1).any(), s)
+
+
 class FallbackFontTest(unittest.TestCase):
     """Without Segoe UI (Linux, Mac, a trimmed Windows) the stand-in font keeps the size
     asked for: before 2026-12-02 it was always Pillow's 10 px default, so previews drew
@@ -269,6 +297,39 @@ class FallbackFontTest(unittest.TestCase):
             self.assertIs(island.font(22, "bold"), island.font(22, "bold"))  # cached
         finally:
             island.font, island.mono_font, island.symbol_font = saved
+
+
+class ReadableTest(unittest.TestCase):
+    """2026-12-25: a wrapped message has no lone last word, and failure words can be read."""
+
+    def test_lines_come_out_about_equal(self):
+        text = 'Send "On my way" to Asha on WhatsApp? Say yes or no.'
+        for theme in THEMES:
+            isl = make(1.0, theme)
+            lay = isl.layout(island.State("message", "Jarvis asks", text))
+            self.assertEqual(len(lay.lines), 2)
+            self.assertEqual(" ".join(lay.lines), text)
+            self.assertGreater(len(lay.lines[1]), 0.6 * len(lay.lines[0]), lay.lines)
+
+    def test_failure_words_stand_out_on_glass(self):
+        def light(c):
+            c = [v / 255 for v in c[:3]]
+            c = [v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4 for v in c]
+            return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+
+        isl = make(1.0)
+        for behind in ((22, 24, 40), (240, 242, 248)):
+            for restricted in (False, True):
+                st = island.State("message", "Jarvis", "I couldn't find it.", error=True,
+                                  restricted=restricted)
+                lay = isl.layout(st)
+                m = isl.margin
+                bg = island.Image.new("RGB", (lay.w + 2 * m, lay.h + 2 * m), behind)
+                col, _, lum = isl._glass(st, lay.w, lay.h, isl.radius(lay.h), 1.5, -1, bg)
+                rows = col[lay.text_y:lay.text_y + lay.line_h, lay.text_x:-20].reshape(-1, 3)
+                body = sorted(light(c) for c in rows.tolist())[len(rows) // 2]
+                a, b = sorted((body, light(island._glass_warn(st, lum > 0.58))))
+                self.assertGreaterEqual((b + 0.05) / (a + 0.05), 4.5, (behind, restricted))
 
 
 if __name__ == "__main__":

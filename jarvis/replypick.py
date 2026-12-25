@@ -241,6 +241,11 @@ def _one(reply: str, choices: list[str]) -> tuple[Pick | None, str]:
     best, second = scored[0], (scored[1][0] if len(scored) > 1 else 0.0)
     if best[0] >= SOUND_MIN and best[0] - second >= SOUND_MARGIN:
         return Pick(best[1], choices[best[1]], "sound", round(best[0], 3)), ""
+    # 25 Dec 2026: only when nothing above fits, a speaker's name with its number as said
+    # ("Sounds like four" for "Sound Slick IV headphones").
+    got = soundalike.pick_device(" ".join(rw), choices)
+    if got is not None:
+        return Pick(choices.index(got), got, "sound", soundalike.DEVICE_MIN), ""
     return None, NONE
 
 

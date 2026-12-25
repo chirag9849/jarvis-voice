@@ -34,6 +34,7 @@ import re
 import sys
 import time
 from dataclasses import dataclass, field
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -505,9 +506,13 @@ def main(argv=None) -> int:
         run(data_dir, dry=True, hours=a.hours, response=resp, out=out)
         return 0
     _lower_priority()
-    logging.basicConfig(filename=str(data_dir / "nightly_review.log"), level=logging.INFO,
-                        format="%(asctime)s %(levelname)s %(message)s", encoding="utf-8")
-    from jarvis import spend
+    # 2026-12-25: capped like jarvis.log (it grew without limit).
+    handler = RotatingFileHandler(data_dir / "nightly_review.log", maxBytes=1_000_000,
+                                  backupCount=2, encoding="utf-8")
+    logging.basicConfig(handlers=[handler], level=logging.INFO,
+                        format="%(asctime)s %(levelname)s %(message)s")
+    from jarvis import refused, spend
+    refused.install("Jarvis nightly review")
     spend.enable()
     try:
         run(data_dir, out=lambda s: log.info("nightly: %s", s))

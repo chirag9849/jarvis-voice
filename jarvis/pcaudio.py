@@ -58,6 +58,15 @@ def pick_mic_apps(active: list[str]) -> tuple[str | None, str | None]:
 _HANDS_FREE = ("hands-free", "hands free", "handsfree")
 
 
+def endpoints(flow: int) -> list:
+    """The active output (flow 0) or input (1) devices as Windows' own objects, for GetId and
+    Activate. For what is read every few seconds: pycaw's GetAllDevices also reads every
+    property of every device, ~120 ms of CPU a call against ~5 ms this way (25 Dec 2026)."""
+    from pycaw.pycaw import AudioUtilities
+    found = AudioUtilities.GetDeviceEnumerator().EnumAudioEndpoints(flow, 1)      # 1 = active
+    return [found.Item(i) for i in range(found.GetCount())]
+
+
 def output_names() -> list[str]:
     """Names of the active output devices from Windows' own list (Core Audio via pycaw),
     never PortAudio's, which is cached until no stream is open."""
@@ -158,9 +167,15 @@ def speaker_present(name_part: str, names=None, states=None) -> bool | None:
                for n in found)
 
 
+# Every caller only asks "louder than 0.0005 to 0.003?": past this the answer is yes, and
+# listening on can't change it (2026-12-25: "pause VLC" listened 1.6 s to a playing video).
+LOUD_ENOUGH = 0.01
+
+
 def process_peak(exes, seconds: float = 1.0) -> float:
     """Loudest sound these processes (e.g. vlc.exe) make over the next `seconds`, on any
-    output device. For apps Windows' media list doesn't show (VLC 3, 2026-11-17)."""
+    output device; back at once when it is over LOUD_ENOUGH (silence takes the full
+    time). For apps Windows' media list doesn't show (VLC 3, 2026-11-17)."""
     import comtypes
     from comtypes import CLSCTX_ALL
     from pycaw.pycaw import (AudioUtilities, IAudioMeterInformation, IAudioSessionControl2,
@@ -192,6 +207,8 @@ def process_peak(exes, seconds: float = 1.0) -> float:
     peak, end = 0.0, time.monotonic() + seconds
     while time.monotonic() < end:
         peak = max([peak] + [m.GetPeakValue() for m in meters])
+        if peak > LOUD_ENOUGH:
+            break
         time.sleep(0.05)
     return peak
 
@@ -251,12 +268,12 @@ class OutputMeter:
         """(app name, session) for every app with a session on any active mic."""
         import psutil
         from comtypes import CLSCTX_ALL
-        from pycaw.pycaw import AudioUtilities, IAudioSessionControl2, IAudioSessionManager2
+        from pycaw.pycaw import IAudioSessionControl2, IAudioSessionManager2
         me = os.getpid()
         found = []
-        for d in AudioUtilities.GetAllDevices(data_flow=1, device_state=1):   # inputs
+        for d in endpoints(1):                                                # inputs
             try:
-                mgr = d._dev.Activate(IAudioSessionManager2._iid_, CLSCTX_ALL, None)                     .QueryInterface(IAudioSessionManager2)
+                mgr = d.Activate(IAudioSessionManager2._iid_, CLSCTX_ALL, None)                     .QueryInterface(IAudioSessionManager2)
                 sessions = mgr.GetSessionEnumerator()
                 for i in range(sessions.GetCount()):
                     ctl = sessions.GetSession(i).QueryInterface(IAudioSessionControl2)
@@ -275,12 +292,22 @@ class OutputMeter:
 
     @staticmethod
     def _read_media_sessions() -> list:
-        from pycaw.pycaw import AudioUtilities, IAudioMeterInformation
+        # The default output's apps, asked for directly: pycaw's GetAllSessions first reads
+        # every property of that device (23 ms every 2 s against 2 ms, 25 Dec 2026).
+        import psutil
+        from comtypes import CLSCTX_ALL
+        from pycaw.pycaw import (AudioUtilities, IAudioMeterInformation, IAudioSessionControl2,
+                                 IAudioSessionManager2)
+        speakers = AudioUtilities.GetDeviceEnumerator().GetDefaultAudioEndpoint(0, 1)  # output, multimedia
+        sessions = speakers.Activate(IAudioSessionManager2._iid_, CLSCTX_ALL, None) \
+            .QueryInterface(IAudioSessionManager2).GetSessionEnumerator()
         meters = []
-        for s in AudioUtilities.GetAllSessions():
+        for i in range(sessions.GetCount()):
             try:
-                if s.Process and s.Process.name().lower() in MEDIA_APPS:
-                    meters.append(s._ctl.QueryInterface(IAudioMeterInformation))
+                ctl = sessions.GetSession(i).QueryInterface(IAudioSessionControl2)
+                pid = ctl.GetProcessId()
+                if pid and psutil.Process(pid).name().lower() in MEDIA_APPS:
+                    meters.append(ctl.QueryInterface(IAudioMeterInformation))
             except Exception:
                 continue
         return meters
@@ -288,11 +315,11 @@ class OutputMeter:
     @staticmethod
     def _read_meters() -> list:
         from comtypes import CLSCTX_ALL
-        from pycaw.pycaw import AudioUtilities, IAudioMeterInformation
+        from pycaw.pycaw import IAudioMeterInformation
         meters = []
-        for d in AudioUtilities.GetAllDevices(data_flow=0, device_state=1):   # outputs
+        for d in endpoints(0):                                                # outputs
             try:
-                meters.append(d._dev.Activate(IAudioMeterInformation._iid_, CLSCTX_ALL, None)
+                meters.append(d.Activate(IAudioMeterInformation._iid_, CLSCTX_ALL, None)
                               .QueryInterface(IAudioMeterInformation))
             except Exception:
                 continue

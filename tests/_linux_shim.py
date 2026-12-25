@@ -63,6 +63,12 @@ class Any:
     def __bool__(self):
         return True
 
+    def __enter__(self):                          # "with auto.UIAutomationInitializerInThread():"
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
     def __iter__(self):
         return iter(())
 

@@ -167,7 +167,7 @@ NEVER: frozenset[str] = frozenset({
 
 # These need the graphics card for themselves, like a game (a design rule), but nobody plays them: Jarvis hears, types and
 # clicks beside them as ever (24 Dec 2026: with Rekordbox open, control mode took no order at all). is_playing().
-CARD_ONLY: frozenset[str] = frozenset({"rekordbox.exe"})
+CARD_ONLY: frozenset[str] = frozenset({"rekordbox.exe", "ravescreen.exe"})
 
 # Folders whose programs are never games, even inside a games library.
 NEVER_FOLDERS: tuple[str, ...] = (

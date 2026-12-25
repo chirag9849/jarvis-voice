@@ -117,6 +117,19 @@ class Base(unittest.TestCase):
         return res, client
 
 
+class LogSizeTest(unittest.TestCase):
+    def test_its_log_is_capped_like_jarvis_log(self):
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(nr.logging, "basicConfig") as basic, \
+                mock.patch.object(nr, "run"), mock.patch.object(nr, "_lower_priority"), \
+                mock.patch("jarvis.refused.install"), mock.patch("jarvis.spend.enable"):
+            self.assertEqual(nr.main(["--data", d]), 0)
+            (handler,) = basic.call_args.kwargs["handlers"]
+            handler.close()
+            self.assertEqual(Path(handler.baseFilename).name, "nightly_review.log")
+            self.assertEqual((handler.maxBytes, handler.backupCount), (1_000_000, 2))
+
+
 class PickTest(Base):
     def test_the_days_failures_and_their_episodes(self):
         day = nr.build_day(nr.load_rows(self.dir, 24, NOW))

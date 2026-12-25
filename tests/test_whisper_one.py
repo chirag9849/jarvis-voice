@@ -19,6 +19,7 @@ from jarvis import spend, whisper
 from jarvis.config import DEFAULTS
 
 WAIT = 5.0
+REAL_WAIT_UP = whisper.Whisper._wait_up
 
 
 def wait_for(cond, timeout=WAIT):
@@ -205,6 +206,123 @@ class Games(Base):
         w._watcher.join(WAIT)
         self.assertFalse(w._watcher.is_alive())
         self.assertTrue(self.launched[0].ended)
+
+
+class StartsAgain(Base):
+    """A server that failed to start or died is started again (20 Dec 2026: one failed
+    start at sign-in left it off for 12.5 hours). _game_step by hand, with a fake clock."""
+
+    def setUp(self):
+        super().setUp()
+        self.now = 1000.0
+        p = mock.patch.object(whisper.time, "monotonic", lambda: self.now)
+        p.start()
+        self.addCleanup(p.stop)
+        q = mock.patch.object(whisper.Whisper, "_upkeep")    # no thread of its own here
+        q.start()
+        self.addCleanup(q.stop)
+
+    def begin(self, games=None):
+        with mock.patch.object(whisper, "_games", return_value=games):
+            w = whisper.Whisper(dict(self.cfg))
+            w.start(keep_trying=True)
+        self.addCleanup(w.stop)
+        return w
+
+    def running(self):
+        return [p for p in self.launched if not p.ended]
+
+    def test_a_failed_start_is_tried_again_with_growing_pauses(self):
+        self.up_ok = False
+        w = self.begin()
+        self.assertFalse(w.ready)
+        self.assertIsNotNone(w._watcher)
+        with self.assertRaises(whisper.WhisperOff):          # nothing waits on it
+            w.transcribe(np.zeros(1600, np.float32))
+        at, starts = w._later(), []
+        for _ in range(3600):                                # two hours, 2 s apart
+            before = len(self.launched)
+            at = w._game_step(at)
+            if len(self.launched) > before:
+                starts.append(self.now)
+            self.assertLessEqual(len(self.running()), 1)
+            self.now += 2
+        gaps = [b - a for a, b in zip([1000.0] + starts, starts)]
+        self.assertEqual(gaps[:7], [30, 60, 120, 240, 480, 600, 600])
+        self.up_ok = True
+        self.now = at
+        w._game_step(at)
+        self.assertTrue(w.ready)
+        self.assertEqual(len(self.running()), 1)
+
+    def test_a_server_that_died_is_started_again(self):
+        w = self.begin()
+        self.assertTrue(w.ready)
+        at = w._game_step(0.0)
+        self.assertEqual(len(self.launched), 1)              # it runs: nothing to do
+        self.launched[0].ended = True                        # it crashed
+        at = w._game_step(at)
+        self.assertFalse(w.ready)                            # no command waits on it
+        self.now = at - 1
+        at = w._game_step(at)
+        self.assertEqual(len(self.launched), 1)
+        self.now += 1
+        w._game_step(at)
+        self.assertTrue(w.ready)
+        self.assertEqual(len(self.running()), 1)
+
+    def test_one_that_keeps_dying_waits_longer_each_time(self):
+        w, at, pauses = self.begin(), 0.0, []
+        for _ in range(3):
+            self.launched[-1].ended = True
+            at = w._game_step(at)
+            pauses.append(at - self.now)
+            self.now = at
+            at = w._game_step(at)
+        self.assertEqual(pauses, [30, 60, 120])
+        self.now += whisper.STEADY_S                         # then it ran fine for a while
+        self.launched[-1].ended = True
+        self.assertEqual(w._game_step(at) - self.now, 30)
+
+    def test_never_started_while_a_game_runs(self):
+        games = FakeGames(None)
+        self.up_ok = False
+        w = self.begin(games)
+        at = w._later()
+        games.game, self.up_ok, self.now = "cs2.exe", True, at + 1000
+        at = w._game_step(at)
+        self.assertEqual(len(self.launched), 1)              # only the first, failed one
+        games.game = None
+        w._game_step(at)
+        self.assertTrue(w.ready)
+
+    def test_a_game_that_begins_during_a_start_ends_that_start(self):
+        w, games = self.begin(FakeGames(None)), FakeGames("cs2.exe")
+        w._games = games
+        with mock.patch.object(whisper.Whisper, "_post", side_effect=AssertionError):
+            self.assertFalse(REAL_WAIT_UP(w, FakeProc("m", 1), "u", 30.0))
+
+    def test_a_leftover_server_ends_before_the_next_starts(self):
+        w = self.begin()
+        w.ready = False                                      # up, but its start went wrong
+        w._game_step(0.0)
+        self.assertEqual(len(self.launched), 2)
+        self.assertEqual(self.running(), [self.launched[1]])
+
+
+class StartsAgainWatch(Base):
+    def test_the_watch_itself_brings_it_back(self):
+        self.up_ok = False
+        with mock.patch.object(whisper, "RETRY_S", 0.02),                 mock.patch.object(whisper, "_games", return_value=None):
+            w = whisper.Whisper(dict(self.cfg))
+            w.start(keep_trying=True)
+        self.addCleanup(w.stop)
+        self.assertFalse(w.ready)
+        self.up_ok = True
+        self.assertTrue(wait_for(lambda: w.ready))
+        self.launched[-1].ended = True                       # and after a crash
+        n = len(self.launched)
+        self.assertTrue(wait_for(lambda: len(self.launched) > n and w.ready))
 
 
 class HindiOnDemand(Base):

@@ -977,9 +977,10 @@ def _find_native(w, ctx: Ctx, where: str):
     return Box(ctx.hwnd, "uia", kind, elem=b, name=str(b.get("name") or "")), None
 
 
-def _find_on_page(w, ctx: Ctx, where: str):
+def _find_on_page(w, ctx: Ctx, where: str, look: bool = False):
     """A browser page: one search-like placeholder (Windows OCR), one click on it, then
-    the focus must be an editable box there."""
+    the focus must be an editable box there. look: stop before the click, (None, None) when
+    there is a box to click."""
     if not _cfg.get("ocr", True) or ctx.page in ("chat", "look", "signin", "settings"):
         return None, CLICK_FIRST
     from . import progress
@@ -1008,6 +1009,8 @@ def _find_on_page(w, ctx: Ctx, where: str):
     if not w.same_window(int(w.foreground() or 0), ctx.hwnd) or \
             tuple(w.rect(ctx.hwnd)) != ctx.rect:
         return None, CHANGED
+    if look:
+        return None, None
     x, y = t.center
     w.click(x, y)
 
@@ -1368,6 +1371,40 @@ def _answer_word(text: str) -> str:
     return t
 
 
+def _nowhere(where: str, app: str) -> str | None:
+    """Looked for before asking (2026-12-25: he said yes and it then failed for lack of a
+    box): why there is nowhere to type, or None. Reads only: nothing is brought to the
+    front, clicked, focused or typed, so an app behind other windows is only checked to be
+    open."""
+    from .agent import BROWSERS
+    with _com():
+        w = _w()
+        w.prepare()
+        if app:
+            _, key, shown = TYPE_APPS[app]
+            hwnd = int(w.find_app(key) or 0)
+            if not hwnd:
+                return NOT_OPEN.format(app=shown[:1].upper() + shown[1:])
+            if not w.same_window(int(w.foreground() or 0), hwnd):
+                return None
+        ctx = _context(w)
+        if isinstance(ctx, str):
+            return ctx
+        if ctx.page == "blocked":
+            return Restricted(ctx.why or SECRET_BOX)
+        box, no = _from_focus(w, ctx, where)
+        if box or no:
+            return no
+        if ctx.exe in BROWSERS:
+            if app in BROWSER_APPS and where != "search":
+                return None                             # its address bar
+            return _find_on_page(w, ctx, where, look=True)[1]
+        box, no = _find_native(w, ctx, where)
+        if no in (NO_BOX, MANY) and where != "search":
+            return _blind_refusal(w, ctx)               # typed blind, when that is allowed
+        return no
+
+
 def _ask_first(text: str, enter: bool, where: str, app: str, auto_enter: bool):
     """The hearings disagreed: "Type "hello"?" in the box; yes types, no doesn't, other
     words run as a new command (on_answer None)."""
@@ -1421,7 +1458,8 @@ def run(text: str, enter: bool = False, where: str = "", app: str = "",
         return TOO_LONG
     app = app if app in TYPE_APPS else ""
     if check:
-        return _ask_first(text, enter, where, app, auto_enter)
+        no = _nowhere(where, app)
+        return no if no else _ask_first(text, enter, where, app, auto_enter)
     with _com():
         w = _w()
         w.prepare()

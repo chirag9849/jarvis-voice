@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.1.8 (2026-12-25): more that Jarvis does by itself, and many fixes
+
+- Windows: "shift everything to the third monitor", one window by its name, "put Excel on the left and Brave on the right". "Undo that" / "put it back" takes back the last window, screen, sound or volume change.
+- Calls: "mute me" and "turn my camera off" in Teams, Zoom or Google Meet. It reads the button first and presses only when needed.
+- The page in front: ask a free question about it or about a PDF, "add this to my calendar" (it only fills in the form, you press Save), "log this application" for job applications, "watch this page" to hear when it changes.
+- Text you selected: "make this shorter", "fix the grammar", "make this formal", "translate this to Hindi". "Insert my intro" types a text you saved.
+- Files: "move my last download to the Invoices folder", "use the Downloads folder" in a Save or Open window, "tell me when the download finishes", "save this as a PDF" in Word, Excel or PowerPoint.
+- Time: reminders that repeat ("every weekday", "har din") and routines that run at a set time ("run my work setup every weekday at 9"). One missed while the PC was off is not run late.
+- Video: "when this ends, close popcorn". Plain "play Netflix" carries on your last show, and "next episode" goes on from what VLC played.
+- Claude: "which chats are done" and "tell me when X is done" for Claude Code chats on this PC. "Show Claude this" puts a picture of the window into the Claude app; you press Enter.
+- Price alerts: "tell me if Nvidia drops below 130". It reads the Equity agent's prices, so only what that agent follows, and it never buys or sells.
+- "Check this deck", "check this model" and "check promises for <company>" (a report on what a company's management said and did). The first two need Microsoft's free MarkItDown tool on the PC, which Nova does not install.
+- Telegram: status, screenshots when you ask, photos and documents saved to Downloads. Sharing into Second Brain works only with Second Brain switched on (`[second_brain] enabled = true`).
+- Faster and lighter: less waiting before an action, about 1 GB less memory, quicker start. Plain requests still work when Claude is down.
+- Hearing: a newer free model on your PC for new installs. An install you update keeps the old one.
+- Chinese, Japanese, Korean, Indian and other scripts show properly in the box.
+- Control mode: moves windows between screens, opens a new tab at once, and checks that the open chat is the person you named before a message is sent. What only a page, a message or a file asks for is left out.
+- Safety: web pages can no longer use the model servers on your PC, the screen agent refuses more buttons that order or pay, and a crafted PDF can no longer use up the memory.
+- Many fixes: a mic that went deaf without a word, a box that froze, a command that hung and blocked "shut down", timers and reminders that did something else than asked.
+
 ## v0.1.7 (2026-12-24): control mode, and a new setup for Nova
 
 - Control mode (`[control_mode]`, off until you switch it on): say "Hey Jarvis, open control mode" and keep talking. Jarvis opens, clicks, types, reads pages and moves files, order after order, and you can add to an order or correct it while it runs. "Terminate" stops everything at once, "exit control mode" ends it.

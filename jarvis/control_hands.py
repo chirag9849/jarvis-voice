@@ -69,6 +69,7 @@ QUIET_S = 0.35         # ... which is: no input of his for this long
 CELL = 10              # a cell of the small picture changed (0-255; a text cursor is about 6)
 CHUNK = 40             # characters typed between two checks that all is still well
 PAGE_TRIES = 25        # pages scrolled at most while looking for a text
+MANY_PAGES = 10        # so many at once, for "right to the end", are Claude's guess at how long the page is
 SLOW = {"notepad.exe"}  # Windows 11 Notepad loses letters of a burst: one at a time there
 LETTER_S = 0.015       # ... this far apart
 AGAIN_S = 10.0         # a press that showed nothing is looked at once more for this long
@@ -166,6 +167,9 @@ _CHAT_APP = re.compile(
     r"(?:microsoft |google |facebook )?(?:whatsapp(?: web| business)?|telegram(?: web)?|teams|"
     r"slack|discord|messenger|signal|skype|chats?|instagram|brave|chrome|edge|"
     r"(?:mozilla )?firefox)", re.I)
+# A page's title that says the site or the part of it, and no person: "Instagram • Messages", "(2) Messaging".
+_NO_CHAT = re.compile(r"\W*(?:\d+\W+)?(?:(?:instagram|facebook|linkedin|messenger|messages?|messaging|inbox|chats?|direct|google|microsoft|telegram|whatsapp|"
+                      r"slack|discord|teams|brave|notifications?|home|for|web|new|x|twitter)\b\W*)+", re.I)
 
 
 # The one thing a program's save question is about, in its own words, and the button that loses it.
@@ -288,6 +292,10 @@ class Ask(Exception):
 
 class Which(Exception):
     """More than one conversation fits his words: he says which."""
+
+
+def _which(fit: list[str]) -> Which:
+    return Which("Which one: " + ", ".join(f"\"{_word(n, 40)}\"" for n in fit[:5][:-1]) + f" or \"{_word(fit[:5][-1], 40)}\"?")
 
 
 class Him(Exception):
@@ -540,6 +548,20 @@ def _his(said) -> list[str]:
     return [s for s in out if s.strip()]
 
 
+# "Right to the end", "all the way up", "sabse neeche": the whole way, not "the end of chapter two" and not "until ...".
+_WHOLE_WAY = re.compile(
+    r"\bto (?:the|its) (?:\w+ )?(?:(?P<end>end|bottom)|top|start|beginning)\b(?! of (?!(?:the|this|that) (?:\w+ )?(?:page|chat|list|article|document|site|feed)\b))|"
+    r"\ball the way (?:(?P<down>down)|up)\b|\b(?:sab ?se|ek ?dum|bilkul) (?:(?P<neeche>nee?che|end|aakhir\w*)|u+par)\b", re.I)
+_NOT_THE_WAY = re.compile(r"\b(?:not|don['\u2019]?t|never|mat|nahi|until|till|before|unless|then)\b", re.I)
+
+
+def _whole_way(said) -> str:
+    """Does he want the very end (or top) of what is in front? "": neither, or both."""
+    ways = {"end" if any(m.groupdict().values()) else "top" for s in _his(said) if not _NOT_THE_WAY.search(s)
+            for m in _WHOLE_WAY.finditer(s)}
+    return ways.pop() if len(ways) == 1 else ""
+
+
 def _he_reads(line: str, said) -> str:
     """The question he says yes to, without secrets of a page. A code that he dictated himself stands
     in it as it will be typed, also a wrong one in its place: he could not see the slip otherwise."""
@@ -670,6 +692,25 @@ _TAKES_OFF = re.compile(r"^(?:(?:winget|choco|scoop|pipx?\d?(?:\.\d+)?|uv pip|py
 # What it runs can't be read in the line: it comes from the net, or it is written in code.
 _UNSEEN = re.compile(r"\s-e(?:nc?|ncodedcommand)?\s+[A-Za-z0-9+/=]{8,}|\b(?:iex|invoke-expression)\b|\bmshta\b.*https?:|"
                      r"\b(?:curl|wget|iwr|irm|invoke-\w+)\b.*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b", re.I)
+# Windows' own tools that fetch, run or change the system from one line (2026-12-25; certutil went at once). What
+# only shows something ("certutil -hashfile", "sc query", "reg query", "schtasks /query") is none of them.
+_PROGRAM = r"\.(?:exe|msix?|bat|cmd|ps1|vbs|hta|scr|dll)\b"
+_WINDOWS_TOOL = re.compile(
+    r"^(?:[^\s\"']*[\\/])?(?:"
+    r"certutil(?:\.exe)?\b.*\s[-/](?:urlcache|url|decode(?:hex)?|(?:add|del|repair)store|import\w*|setreg|delreg|f)\b|"
+    r"bitsadmin(?:\.exe)?\b.*\s/(?:transfer|create|addfile\w*|setnotifycmdline|resume|complete)\b|start-bitstransfer\b|certreq(?:\.exe)?\b.*\s-post\b|"
+    r"(?:mshta|regsvr32|regsvcs|regasm|installutil|cmstp|odbcconf|pcalua)(?:\.exe)?\s+[^\s?]|rundll32(?:\.exe)?\s+(?!user32(?:\.dll)?\s*,\s*lockworkstation)\S|"
+    r"(?:[wc]script|msiexec)(?:\.exe)?\b.*(?:https?:|\\\\)|(?:curl|wget|iwr|irm|invoke-(?:webrequest|restmethod))(?:\.exe)?\s.*" + _PROGRAM + r"|"
+    r"reg(?:\.exe)?\s+(?:add|import|restore|load|unload|copy)\b|regedit(?:\.exe)?\b.*\s(?:/s|\S+\.reg)\b|(?:set|new)-itemproperty\b.*\bhk(?:lm|cu|cr|ey)|"
+    r"schtasks(?:\.exe)?\b.*\s/(?:create|change|delete|run|end)\b|(?:register|set|start|enable|disable)-scheduledtask\b|"
+    r"sc(?:\.exe)?\s+(?:\\\\\S+\s+)?(?:create|config|start|stop|failure|sdset|privs)\b|net1?(?:\.exe)?\s+(?:stop|start\s+\S|share\s+\S+=|accounts\s+/)|"
+    r"(?:new|set|stop|start|restart|suspend)-service\b|bcdedit(?:\.exe)?\s+/(?!enum|v\b|\?)|bootrec(?:\.exe)?\s+/|"
+    r"wmic(?:\.exe)?\b.*\b(?:call|create|delete|set|uninstall)\b|invoke-(?:wmi|cim)method\b|"
+    r"netsh(?:\.exe)?\b.*\s(?:add|set|delete|reset|import|exec|install|uninstall)\b|(?:set|new|enable|disable)-netfirewall\w*|"
+    r"dism(?:\.exe)?\b.*/(?:enable|disable|add|remove|apply|set-|restorehealth|startcomponentcleanup)|(?:enable|disable)-windowsoptionalfeature\b|"
+    r"set-executionpolicy\b|(?:set|add)-mppreference\b|takeown(?:\.exe)?\s+/(?!\?)|icacls(?:\.exe)?\b.*\s/(?:setowner|reset|deny|remove)|"
+    r"wevtutil(?:\.exe)?\s+(?:cl|clear-log|sl)\b|manage-bde(?:\.exe)?\b.*\s-(?:off|on|unlock|protectors)\b|disable-bitlocker\b|"
+    r"wbadmin(?:\.exe)?\s+delete\b|(?:wsl(?:\.exe)?\s+)?--(?:unregister|import)\b|cmdkey(?:\.exe)?\s+/(?:add|generic|delete))", re.I)
 _BUTTONS = ("ButtonControl", "SplitButtonControl", "MenuItemControl", "HyperlinkControl",
             "CheckBoxControl")
 _ROWS = ("ListItemControl", "DataItemControl", "TreeItemControl")
@@ -960,14 +1001,35 @@ def _spec(name, text, props, required=()):
 _ID = {"type": "string", "description": "Id from elements or find, like e7."}
 
 
+# A program by its whole path, or by any path when its name says that it is one. "./format" is a project's own script.
+_BY_PATH = re.compile(r"(?:(?:[a-z]:|%\w+%|\$env:\w+|\\\\|[\\/](?=(?:usr|s?bin)[\\/]))[^\s\"']*[\\/]([^\s\\/\"']+)|"
+                      r"[^\s\"']*[\\/]([^\s\\/\"']+\.(?:exe|com)))(?=\s|$)", re.I)
+
+
+def _bare(part: str) -> str:
+    """A command without what leads in to it, and its program without its folder and its quotes, so that the lists above
+    see it: '"C:\\Windows\\System32\\sc.exe" stop x' is 'sc.exe stop x', without quotes too (2026-12-25)."""
+    for _ in range(4):                           # "C:\...\cmd.exe /c C:\...\sc.exe stop x"
+        at = _LEADS_IN.match(part)
+        rest = part[at.end():] if at else part
+        q = at.group()[-1:] if at and at.group()[-1:] in ("'", '"') else "\"'"       # none: the line was cut in a folder, "(x86)"
+        m = re.match(rf"(?:[^\s{q}]*[\\/](?:[^{q}]*?[\\/])?)?([^\s\\/{q}]+)[{q}](?=[\s/]|$)", rest) or _BY_PATH.match(rest)
+        if not m:
+            return rest
+        part = f"{m.group(m.lastindex)} {rest[m.end():].lstrip()}"
+    return part
+
+
 def command_does(text: str) -> str:
     """What a command line does that nobody can take back: "deletes", "off" (the PC), "unseen" (nobody can read what it
-    runs), "lets in" (somebody gets a right), "uninstalls" (a program), "" = none of these."""
+    runs), "lets in" (somebody gets a right), "uninstalls" (a program), "system" (a tool of Windows fetches, runs or
+    changes something), "" = none of these."""
     text = _PROMPT.sub("", next((x for x in reversed(str(text or "").splitlines()) if x.strip()), ""))   # a window gives all it shows
     parts = [_LEADS_IN.sub("", p.strip()) for p in _NEXT_COMMAND.split(text)]
+    parts += [b for b in (_bare(p.strip()) for p in _NEXT_COMMAND.split(text)) if b not in parts]      # only ever finds more
     return "deletes" if any(map(_DESTROYS.match, parts)) else "off" if any(map(_TURNS_OFF.match, parts)) else \
         "lets in" if any(map(_LETS_IN.match, parts)) else "unseen" if _UNSEEN.search(text) else \
-        "uninstalls" if any(map(_TAKES_OFF.match, parts)) else ""
+        "uninstalls" if any(map(_TAKES_OFF.match, parts)) else "system" if any(map(_WINDOWS_TOOL.match, parts)) else ""
 
 
 class Hands:
@@ -1302,9 +1364,10 @@ class Hands:
     # ---- asking ----------------------------------------------------------------------------
 
     def _need(self, job: Job, kind: str, line: str, *key, money: bool = False,
-              for_good: bool = False, about: dict | None = None) -> None:
+              for_good: bool = False, about: dict | None = None, sure: bool = False) -> None:
         """A step of kind B: go on when he allowed exactly this, else ask. about: what it acts
-        on, by its names on the live screen; without it an "allowed" in his order never counts."""
+        on, by its names on the live screen; without it an "allowed" in his order never counts.
+        sure: he is asked in "few" too."""
         job.asked = True
         if job.carry and kind not in ("delete", "download", "unsaved", "key", "type"):
             about = None                             # words he hasn't seen: a fresh yes
@@ -1314,7 +1377,7 @@ class Hands:
         key = (kind, line, *key)
         if job.trust:
             return
-        if not job.carry and control_tier.goes(kind, money, for_good, str(getattr(job.said, "leads_to", "") or "")):
+        if not sure and not job.carry and control_tier.goes(kind, money, for_good, str(getattr(job.said, "leads_to", "") or "")):
             job.seen.append(key)                     # only the riskiest steps are asked about
             return
         if key not in job.ok:
@@ -2011,6 +2074,9 @@ class Hands:
                 r = last = worse
             elif self._loses(loss, p, own) and not self._asked_for(job, r or last, now, p, own, around, el):
                 return self._need(job, "loses", do + loss.says, *key, loss.quote)
+        if now.role in _ROWS and not fetching and {getattr(x, "what", "unknown") for x in (r, last)} == {"unknown"} and \
+                self._chat_he_named(job, now, p):
+            return
         if r is None and last is None:
             return
         r = r or last
@@ -2211,6 +2277,23 @@ class Hands:
     def _beside(self, p: Place) -> list[str]:
         return [n for _, n, _ in self.desk.controls(p.hwnd, *_ROWS)]
 
+    def _chat_he_named(self, job: Job, now: Live, p: Place) -> bool:
+        """WhatsApp shows by its place and its time that this row is a chat: then any part of its name will do, and nobody has to
+        wonder whether the rest of it is a command. Two chats that his words fit: he says which."""
+        from . import control_chat
+        if not control_chat.is_whatsapp(p) or "Which one: " in str(getattr(job.said, "asked", "")):
+            return False
+        try:
+            fit = control_chat.Chats(self).named(now, " ".join(_his(job.said)))
+        except (Stopped, agent.Refused):
+            raise
+        except Exception:
+            log.debug("hands: couldn't read the list of chats", exc_info=True)
+            return False
+        if len(fit) > 1:
+            raise _which(fit)
+        return bool(fit) and not getattr(job.said, "unsure", False)
+
     def _conversation(self, job: Job, now: Live, p: Place, own: str) -> bool:
         """A conversation that the app shows as a button: he named it, and only it fits."""
         said = job.said
@@ -2224,8 +2307,7 @@ class Hands:
                  if not kinds.never_named(n)]
         fit = aims.fitting(words, names) if words else []
         if len(fit) > 1:
-            raise Which("Which one: " + ", ".join(f"\"{_word(n, 40)}\"" for n in fit[:5][:-1]) +
-                        f" or \"{_word(fit[:5][-1], 40)}\"?")
+            raise _which(fit)
         return gate.conversation(own, his, now.role)
 
     @staticmethod
@@ -2521,10 +2603,11 @@ class Hands:
             each = self._which(drafts, sure)
             line = f"Send {each} {who}" if sure else \
                 f"Press Send {who}" + (_WHICH if len(drafts) > 1 else _ELSEWHERE) + each
+            wrong = self._not_theirs(job, p, " ".join(t for t, _, _ in drafts))
             self._sending = ([(El("box", r, p.hwnd, n, "EditControl"), t) for t, n, r in drafts],
                              "", "")
-            return self._need(job, "send", line, p.hwnd, p.host, title,
-                              tuple(t for t, _, _ in drafts))
+            return self._need(job, "send", wrong + line, p.hwnd, p.host, title,
+                              tuple(t for t, _, _ in drafts), sure=wrong.startswith("This is"))
         line = f"Send \"{text}\" {who}" if text else \
             f"Press Send {who}: I can't read the message"
         file = box is not None and re.search(r"\bcaption\b", box.name or "", re.I)
@@ -2532,11 +2615,38 @@ class Hands:
             line = (f"Send \"{text}\"" if text else "Press Send") + \
                 f" {who}, with the picture or file that is shown there"
         self._sending = ([(el, text)] if box is not None else [], text, "")
+        if wrong := self._not_theirs(job, p, text):
+            return self._need(job, "send", wrong + line, p.hwnd, p.host, title, text, sure=wrong.startswith("This is"))
         names = (to[1].strip(),) if to else _of_title(title)
         about = text and not file and {"targets": names, "among": self._like_it(job, p, names),
                           "text": aims.greeting_off(text, names, job.said)}
         self._need(job, "send", line, p.hwnd, p.host, title, text,
                    about=None if file else self._pressed(job, p) or about or None)
+
+    def _not_theirs(self, job: Job, p: Place, text: str) -> str:
+        """The beginning of the question, when the open chat isn't that of the person he named, or nobody can read whose it is
+        (25 Dec 2026: "tell Priya" went to whoever's chat was open). "": it is, or he named nobody. Another name asks in "few"
+        too; an unreadable one only where sending is asked about anyway (a page that never says it would ask every time)."""
+        from . import control_chat
+        if not control_chat.not_theirs(job.said, text, [], self._beside(p)):
+            return ""                                # nobody named: nothing is read for it
+        try:
+            whose = [w for w in self._chat_who(p) if not _CHAT_APP.fullmatch(w) and not _NO_CHAT.fullmatch(w)]
+            for _, name, _ in self.desk.controls(p.hwnd, *EDIT):
+                m = re.match(r"\W*message (?:to )?[@#]?(\w.{1,40})$", name or "", re.I)
+                whose += [m[1].strip()] if m else []
+            if not whose and control_chat.is_whatsapp(p):
+                whose = [w for w in [control_chat.Chats(self).over()] if w]
+        except (Stopped, agent.Refused):
+            raise
+        except Exception:
+            log.debug("hands: couldn't read whose chat it is", exc_info=True)
+            whose = []
+        whose = [re.sub(r"^group\s+", "", w, flags=re.I) for w in whose]
+        if not control_chat.not_theirs(job.said, text, whose, self._beside(p)):
+            return ""
+        log.info("hands: the open chat isn't the one he named, or can't be read: he is asked")
+        return f"This is {_word(whose[0], 40)}'s chat. " if whose else "I can't read whose chat this is. "
 
     def _pressed(self, job: Job, p: Place) -> dict | None:
         """His order is to press Send or Enter, by that name, and names nobody else."""
@@ -3677,7 +3787,8 @@ class Hands:
                 text = (typed[1] if typed[0] == p.hwnd else "") or shows.strip().splitlines()[-1]
                 line = {"deletes": "which deletes for good", "off": "which turns the PC off or signs you out",
                         "lets in": "which gives somebody a right on this PC", "unseen": "and I can't read what that runs",
-                        "uninstalls": "which takes a program off the PC"}[does]
+                        "uninstalls": "which takes a program off the PC",
+                        "system": "which fetches or runs something, or changes Windows itself"}[does]
                 return self._need(job, {"deletes": "delete", "lets in": "access"}.get(does, "risky"),
                                   "Run \"" + text.replace(chr(34), chr(39)) + f"\" in {p.name}, {line}", *key, for_good=does == "deletes",
                                   about={"say": "run the deleting command"} if does == "deletes" else None)     # nobody can say "rm -rf" aloud
@@ -3759,13 +3870,16 @@ class Hands:
         hwnd = int(d.foreground() or 0)
         if not hwnd or d.is_shell(hwnd):
             raise agent.Refused("There is no window in front to scroll.")
-        if args.get("until"):
-            return self._scroll_until(job, hwnd, str(args["until"]),
-                                      "up" if args.get("to") == "up" else "down")
-        to = str(args.get("to") or "down")
+        his = _whole_way(job.said)
+        to = str(args.get("to") or args.get("until") and his or "down")
         if to not in ("down", "up", "top", "end"):
             raise ValueError(to)
         pages = max(0.2, min(float(args.get("pages") or 1), 20.0))
+        # He said "right to the end": all of it at once (25 Dec 2026: page by page it stopped half way down a long page).
+        if his == {"down": "end", "up": "top"}.get(to) and (args.get("until") or pages >= MANY_PAGES):
+            to = his
+        if args.get("until"):
+            return self._scroll_until(job, hwnd, str(args["until"]), to)
         self._as_planned(job)
         if to in ("top", "end"):
             return self._scroll_whole(job, hwnd, to)
@@ -3802,7 +3916,7 @@ class Hands:
 
     def _scroll_until(self, job: Job, hwnd: int, text: str, way: str) -> Done:
         """To a text: straight there when the page has it already, else page by page (long
-        pages load more as they go)."""
+        pages load more as they go). way "end" or "top": all the way when the page doesn't have it."""
         d = self.desk
         self._place(hwnd)
         for n in range(PAGE_TRIES + 1):
@@ -3814,6 +3928,12 @@ class Hands:
                 self._act(job, hwnd, lambda: d.show_text(hwnd, text), start_s=0.5)
                 if d.text_at(hwnd, text) == "showing":
                     return Done(True, f"Scrolled to \"{text}\".")
+            if way in ("top", "end"):
+                r = self._scroll_whole(job, hwnd, way)
+                if not d.text_at(hwnd, text):
+                    return replace(r, text=f"{r.text} \"{text}\" isn't on it.")
+                self._act(job, hwnd, lambda: d.show_text(hwnd, text), start_s=0.5)
+                return Done(True, f"Scrolled to \"{text}\".")
             s = self._act(job, hwnd, lambda: self._wheel(job, hwnd, way, 1), start_s=0.8)
             if not s.changed:
                 break

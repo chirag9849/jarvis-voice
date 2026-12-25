@@ -23,7 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCES = ("live", "guided", "replay")
-ROUTES = ("local", "claude", "screen", "backup", "none")
+ROUTES = ("local", "claude", "talk", "screen", "backup", "none")     # talk: control mode's conversation
 PATHS = ("before", "after")
 MIN_PAIRS = 15
 FIRST, DONE = "LAST WORD TO FIRST ACTION", "LAST WORD TO ACTION DONE"
@@ -89,7 +89,7 @@ def route(r: dict) -> str:
     if r.get("steps"):
         return "screen"
     lane = str(r.get("lane"))
-    return lane if lane in ("claude", "backup", "none") else "local"
+    return lane if lane in ("claude", "talk", "backup", "none") else "local"
 
 
 def spans(rows: list[dict]) -> dict[str, list[int]]:

@@ -24,7 +24,7 @@ from dataclasses import replace
 from typing import Any
 
 from . import control_allow as allow, control_brain as cb, control_local, control_mode as cm, \
-    control_gate as gate, control_doubt, control_meant as meant, control_save, control_tier, control_words
+    control_gate as gate, control_doubt, control_meant as meant, control_save, control_tier, control_words, whenends
 from .control_parts import Done, Own, Said, Step
 
 log = logging.getLogger("jarvis")
@@ -145,12 +145,28 @@ _POINTS_PLAYER = re.compile(r"\b(?:again|same|other|another|ones?|those|both|ins
                             r"windows?|first|second|third|fourth|last time|also|not)\b", re.I)
 # Fixed phrases of the feature modules that Claude does better with what is open and what was
 # said: they had no idea of "the first one" and ended at "I couldn't find that tab".
-TO_CLAUDE = frozenset("""tab_switch close_thing summarize find_file labels recall memory_about
-type_text press_key scroll new_tab like later continue_watching clipboard_back handy""".split())
+TO_CLAUDE = frozenset("""tab_switch close_thing summarize ask_page find_file labels recall memory_about
+type_text press_key scroll new_tab like later continue_watching clipboard_back handy
+save_pdf
+move_file
+half_windows
+move_windows rewrite_selected what_is_this""".split())     # 2026-12-25: "undo that" there is about its own
+# last step, and it looks and rewrites by itself
 # The habit lanes may do these for words that name the thing itself.
 HABITS = frozenset("""open_app open_place volume media spotify_play netflix_open youtube_play
 theme""".split())
 OPENS = frozenset("open_app open_place netflix_open whatsapp_open streaming".split())
+# "Open a new tab" and nothing else, in our letters ("नए tab में जाओ" is "nae tab men jao"): the one plain window order
+# he gave three times and more that always went through Claude, 1.5 to 2.8 s (25 Dec 2026). "The new tab" is one that is
+# there already, "a new tab of YouTube" has a page to it: Claude.
+_NEW_TAB = re.compile(
+    r"^(?:(?:please|now|okay|ok) )?(?:(?:open|start|make|create|(?P<go>go to)) (?:(?:up )?an? )?(?:new|fresh|empty|blank) tab|"
+    r"(?:ek )?(?:new|na(?:y|e|i)\w*) tab (?:(?P<ja>me|mein|men|main) ja(?:o|iye)|(?:khol\w*|bana\w*)(?: (?:do|de|karo))?))"
+    r"(?: (?:in|on) (?:the |my )?(?P<where>[a-z ]+?))?(?: please)?$")
+# "Open / switch to / go to / full screen / close <app>" and nothing else (25 Dec 2026: 5 to 24 s each through Claude).
+_APP_ORDER = re.compile(r"^(?:(?:please|now|okay|ok) )?(?P<do>open|switch to|go to|full ?screen|close) "
+                        r"(?:(?:the|my) )?(?P<app>.+?)(?: please)?$")
+BY_WORLD = frozenset({"switch", "close", "arrange"})   # the instant lane does these with Claude's tools and checks
 _MORE = re.compile(r"^(?:(?:show |read )?(?:me )?more|go on|carry on|continue|keep going|read on|"
                    r"(?:the )?next page|aur(?: dikhao)?)$")
 _FAILED = re.compile(r"^(?:sorry\b|i (?:couldn'?t|can'?t|could not|cannot|didn'?t|don'?t|wasn'?t)\b|"
@@ -171,6 +187,18 @@ def failed(result) -> bool:
     from .tools import Failed
     return isinstance(result, Failed) or isinstance(result, str) and \
         _FAILED.match(result.strip()) is not None
+
+
+def _same(word: str, names) -> bool:
+    """Is this program's or site's name one of these, spaces and case aside?"""
+    from . import wincontrol
+    got = wincontrol._squash(word or "")
+    return bool(got) and got in {wincontrol._squash(n) for n in names}
+
+
+def _windows_of(s, names) -> list:
+    """The open windows of that program, by its name or its .exe."""
+    return [w for w in s.windows if _same(w.app, names) or _same(w.exe.removesuffix(".exe"), names)]
 
 
 # ---- today's actions as a part ------------------------------------------------------------------
@@ -255,7 +283,7 @@ class Old:
         self._here.heard, self._here.cancel = (words, str(getattr(said, "alt", "") or "")), cancel
         try:
             if name == "feature":
-                from . import extras
+                from . import extras, routineclock
                 from .agent import hard_request
                 if hard_request(args["command"]):        # the command it is about to give
                     return Done(False, Own("The features don't do that one. Use the tool for it, or do "
@@ -265,6 +293,9 @@ class Old:
                 if hit is None or hit[0] == "password":
                     return Done(False, Own("There is no such feature."))
                 name, args = hit
+                # Claude gave "run work setup" for "kindly run work setup at 9": its time was lost.
+                if later := routineclock.claude_ran_now(hit, words, self._here.heard[1]):
+                    return Done(False, Own(later[1]["say"]))
                 weighed = gate.tool(name, args, feature=True)
                 if isinstance(weighed, gate.Use):
                     return Done(False, Own(f"The features don't do that one here. Use the tool {weighed.tool} for it."))
@@ -734,6 +765,7 @@ class _Ui(cb.NoUi):
         no = t.control.hold_step(self.run, name)
         if no:
             return no
+        whenends.he_ran(name, args)
         if self.steps is not None:
             self.steps.append(name)
             if name not in cb.SHOWS:
@@ -1036,14 +1068,143 @@ class Talk:
         other = commands.match(alt, "model") if alt and hit is None else None
         return bool(other and other[0] == "jarvis_shutdown")
 
+    def _new_tab(self, text: str, alt: str | None) -> tuple | None:
+        """A new tab, when both hearings order just that and his browser is in front. "Go to" may mean an empty one
+        that is open already: Claude."""
+        from . import control_world, whichbrowser
+        got = [_NEW_TAB.match(cm.plain(cm.after_name(t))) for t in (text, alt) if (t or "").strip()]
+        if not got or not all(got):
+            return None
+        if not all(m["where"] in (None, "browser", "brave") or whichbrowser.is_it(m["where"]) for m in got):
+            return None
+        s = self._browser_in_front()
+        if s is None:
+            return None
+        if any(m["go"] or m["ja"] for m in got) and any(control_world._BLANK.match(t.title or "") for t in s.tabs):
+            return None
+        return "press_keys", {"keys": "ctrl+t"}
+
+    def _app_order(self, text: str, alt: str | None) -> tuple | None:
+        """(tool, args) of the free path when both hearings order just that with one app's name, and one window of it
+        is open. A page, a chat, two windows, a terminal or anything longer: None, Claude."""
+        from . import quicklane, whichbrowser
+        if not quicklane.enabled() or self.world is None:
+            return None
+        got = {(m["do"].replace(" ", ""), m["app"]) if (m := _APP_ORDER.match(cm.plain(cm.after_name(t)))) else None
+               for t in (text, alt) if (t or "").strip()}
+        if len(got) != 1 or None in got:
+            return None
+        do, name = got.pop()
+        known = quicklane._app(name)
+        names = {name, known, quicklane._installed(known or name)} - {None}
+        if any(quicklane._refused(n.lower()) for n in names):
+            return None
+        if do == "open" and (hit := quicklane.decide(text, alt)) and hit[0] in ("whatsapp_open", "appletv"):
+            return hit                           # their own action
+        wins = _windows_of(self.world.snapshot(), names)
+        if len(wins) != 1:
+            return None
+        if do == "close":
+            return "close", {"ids": [wins[0].id], "app": wins[0].app}
+        if do == "fullscreen":                   # only the browser has a free way there
+            return ("app_control", {"app": "brave", "action": "full_screen"}) if known == whichbrowser.name() else None
+        return "switch", {"id": wins[0].id, "app": wins[0].app}
+
+    def _screen_order(self, text: str, alt: str | None) -> tuple | None:
+        """(tool, args) when both hearings order just "open / move X on <screen>", that screen is there, and X is one
+        open window ("this": the one in front) or, said with "open", one installed program that is closed. None:
+        Claude. The words and the screen are jarvis.stage's."""
+        from . import games, pccontrol, quicklane, stage, tools
+        if not quicklane.enabled() or self.world is None or games.is_playing():    # a full-screen game: Claude
+            return None
+        got = {stage.placing(cm.plain(cm.after_name(t))) for t in (text, alt) if (t or "").strip()}
+        if len(got) != 1 or None in got:
+            return None
+        opens, name, spec = got.pop()
+        s = self.world.snapshot()
+        screen = pccontrol.resolve_screens(spec, s.slow.screens)
+        if not isinstance(screen, list) or len(screen) != 1:
+            return None
+        number = screen[0]["number"]
+        if name == "this":
+            known, wins = None, [] if opens else [w for w in s.windows if w.id == s.front]
+        else:
+            known = quicklane._app(name)
+            names = {name, known, quicklane._installed(known or name)} - {None}
+            wins = _windows_of(s, names)
+        if len(wins) == 1:
+            if opens and name != "this" and any(_same(t.site_name, names) for t in s.tabs):
+                return None                      # a tab of that name too: which one he means is Claude's
+            return "arrange", {"items": [{"id": wins[0].id, "to": "screen", "screen": number}], "app": wins[0].app}
+        if wins or not opens or name == "this":
+            return None
+        program = quicklane._installed(known or name)        # closed: a program only, never a page or a chat
+        if not program or known in quicklane._OPEN_AS or tools.is_claude(program) or \
+                tools.web_app(known or program, self.app.cfg) is not None:
+            return None
+        return "open_app", {"name": program, "monitor": number}
+
+    def _by_world(self, text: str, name: str, args: dict, entry: dict, meta: dict) -> str | None:
+        """"Switch to / close <app>" and a move to a screen of the instant lane, by the tool Claude would call. What
+        it would ask leave for, or couldn't do, goes to Claude with nothing done; the program's own question about
+        unsaved work is shown."""
+        said = self.said(text, meta)
+        done = None
+        try:
+            if not (said.unsure and name == "close"):
+                done = self.world.run(name, args, said, self.app._cancel)
+        finally:
+            self.conv.forget()
+        if done is None or done.go is not None or not done.ok and not done.ask:
+            for k in ("tool", "args", "source", "lane"):
+                entry.pop(k, None)
+            if done is None:
+                return ""
+            return f"The PC wanted to ask: {done.ask}" if done.ask else \
+                "The PC tried this at once and couldn't:\n" + cb.fence(done.text, "from_screen")
+        line = cb.plain_line(done.text)
+        entry["outcome"] = "asked" if done.ask else f"done: {line}"
+        self.conv.noted(done)
+        self.conv.did_together(text, [(name, done)])
+        if done.ask:
+            self.conv.wait_for(text, done.ask)
+            self._show(cb.Outcome("asked", done.ask), said, entry, meta.get("gen"))
+        else:
+            self.control.done_box(text, line)
+        self.conv.record(text, line or done.ask)
+        return None
+
+    def _browser_in_front(self):
+        """What is open now, when a window with tabs is in front. None: another program, or its tabs aren't known."""
+        s = self.world.snapshot() if self.world is not None else None
+        return s if s is not None and any(t.window == s.front for t in s.tabs) else None
+
+    def _press(self, args: dict, said: Said) -> str | None:
+        """A key of the instant lane goes the way of Claude's, with all its checks. None: pressed; else why not."""
+        from .tools import Failed
+        if (s := self._browser_in_front()) is None:
+            return Failed("Another window came to the front.")
+        said.front = s.front                     # Hands looks once more right before the key
+        hands = next((p for p in self.parts if any(x["name"] == "press_keys" for x in p.specs())), None)
+        done = hands.run("press_keys", args, said, self.app._cancel) if hands is not None else Done(False, "No keys here.")
+        if done.unsure:
+            return done.text                     # it was sent: told to him, never pressed again by Claude
+        return None if done.ok and not done.ask else Failed(done.ask or done.text)
+
     def local(self, text: str, alt: str | None) -> tuple | None:
         """(tool, args) when a local lane is certain; None: Claude."""
-        from . import brain, control_live, extras, fastlane, split
-        if self.permit.waits or self.conv.waits() or \
-                cm.meaning(text)[0] or brain.taught_first(text, alt):
+        from . import brain, control_live, extras, fastlane, routines, split
+        routines.answer(text)                    # anything but an answer closes its "delete it?" (2026-12-25)
+        if self.permit.waits or self.conv.waits():
             return None
-        if not for_jarvis(text, False, control_live.judge, self.names):
-            return None                          # it may be talk in the room: Claude decides
+        if whenends.armed() and (hit := whenends.match(text, alt)) == ("ends_off", {"op": "cancel"}):
+            return hit                           # "cancel that": the words its box tells him to say (2026-12-25)
+        if cm.meaning(text)[0] or brain.taught_first(text, alt):
+            return None
+        if not all(for_jarvis(h, False, control_live.judge, self.names) for h in (text, alt) if h and h.strip()):
+            return None                          # it may be talk in the room, by either hearing: Claude decides
+        if (hit := self._new_tab(text, alt) or self._screen_order(text, alt)) is not None:
+            return hit
         app, points = self.app, _POINTS.search(text)
         snap = None
         if app._extras_on():
@@ -1054,11 +1215,11 @@ class Talk:
                     return None if _POINTS_PLAYER.search(text) else hit
             hit = extras.match(text, alt)
             if hit is not None:
-                return None if hit[0] in TO_CLAUDE else hit
+                return self._app_order(text, alt) if hit[0] in TO_CLAUDE else hit
         if points or split.find(text):
             return None
         hit = app._habit_lane(text, alt, snap)
-        return hit if hit is not None and hit[0] in HABITS else None
+        return hit if hit is not None and hit[0] in HABITS else self._app_order(text, alt)
 
     # ---- one request ----
 
@@ -1325,13 +1486,16 @@ class Talk:
 
     def _instant(self, text: str, hit: tuple, entry: dict, meta: dict) -> str | None:
         """A local lane's action. None: done (or it asks him). Else what to tell Claude."""
-        from .tools import Confirm, Question, ToolError
+        from .tools import Confirm, Plan, Question, ToolError
         app, (name, args) = self.app, hit
         args = Old._allowed_all(name, args, self.said(text, meta))
         if gate.tool(name, args, feature=True) is not None:
             return ""                            # not one to do at once: Claude, and his yes
         try:
-            plan = app._plan_for(name, args)
+            plan = Plan("New tab", lambda: self._press(args, self.said(text, meta))) if name == "press_keys" else \
+                Plan(f"{'Move' if name == 'arrange' else name.title()}  \u00b7  {args.get('app')}", lambda: None) \
+                if name in BY_WORLD else \
+                app._plan_for(name, args)
         except ToolError as e:
             return f"The PC tried this at once and couldn't: {e}"
         if plan.ask or plan.shutdown:
@@ -1348,14 +1512,17 @@ class Talk:
             app.end_duck(pause=True, wait=True)
         box: list = []
 
-        if name == "timer" and args.get("op") in ("set", "remind", "cancel") and self.world is not None and hasattr(self.world, "timer_now"):
+        if name in BY_WORLD:
+            return self._by_world(text, name, args, entry, meta)
+        if name == "timer" and not args.get("repeat") and args.get("op") in ("set", "remind", "cancel") and self.world is not None and hasattr(self.world, "timer_now"):
             return self._timer(text, args, entry, meta)
 
         def go():
             box.append(app._run_plan(plan, text, hide=False))
+            whenends.he_ran(name, args)
             return box[0] if isinstance(box[0], str) else None
         undo = self._volume_back(text) if name == "volume" and not args.get("app") else None
-        outside = getattr(self.world, "outside", None) if name in OPENS else None
+        outside = getattr(self.world, "outside", None) if name in OPENS or name == "press_keys" else None
         try:
             seen = outside(go) if outside is not None else (go(), None)[1]
         finally:
@@ -1390,7 +1557,7 @@ class Talk:
         else:
             entry["outcome"] = "done" + (f": {got}" if isinstance(got, str) and got else "")
             if isinstance(got, str) and got:
-                self.answer(got)
+                self.answer(getattr(got, "box", got))      # jarvis.chats: names for the box only
             else:
                 self.control.done_box(text, plan.label)
         did = seen.text if seen is not None and seen.ok and seen.opened else ""

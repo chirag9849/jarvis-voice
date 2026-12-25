@@ -112,6 +112,9 @@ _COMMAND = re.compile(r"^(?:pause|stop|close|exit|quit|turn|set|switch|mute|unmu
                       r"shut|search|type|send|move|shift|open|launch|remind|remember|"
                       r"tell|show me|find)\b")
 MAX_TITLE_WORDS = 8
+# He did it himself ("click yours there"): no title.
+_DID_IT = re.compile(r"^(?:(?:all )?done|(?:got|found|clicked|picked) it)"
+                     r"(?:\W+(?:now|thanks|thank you))?$")
 
 
 def _title(text: str, site: str) -> str | None:
@@ -121,6 +124,8 @@ def _title(text: str, site: str) -> str | None:
     low2 = _LEAD.sub("", low)
     cut = len(low) - len(low2)
     t, low = t[cut:], low2
+    if _DID_IT.match(low):
+        return None
     m = _PLAY.match(low)
     if m:
         t, low = t[m.end():], low[m.end():]

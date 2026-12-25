@@ -16,11 +16,39 @@ class TimingTest(unittest.TestCase):
                 self.assertEqual(before, 0.0)
                 self.assertGreater(linger, 0.0)
 
+    def test_the_primary_screen_changes_at_once(self):
+        self.assertEqual(pace.timing("primary_monitor", {"screen": 3})[0], 0.0)
+        self.assertEqual(pace.timing("primary_monitor", {}, {"unsure": True})[0], 0.9)
+
+    def test_openers_decided_on_this_pc_do_not_wait(self):
+        self.assertEqual(pace.local_now("open_app", pace.START_S, "rule"), 0.0)
+        self.assertEqual(pace.local_now("open_app", pace.START_S, "habit"), 0.0)
+        for tool, before, source in [("open_app", pace.START_S, "model"),
+                                     ("open_app", pace.START_S, None),
+                                     ("open_app", 0.9, "rule"),       # an unsure wake
+                                     ("type_text", pace.START_S, "rule"),
+                                     ("phone_scene", pace.START_S, "rule")]:
+            self.assertEqual(pace.local_now(tool, before, source), before, (tool, source))
+
     def test_starting_something_waits_a_little(self):
         before, linger = pace.timing("youtube_play", {"query": "x"})
         self.assertEqual(before, pace.START_S)
         self.assertGreater(linger, 0.0)
         self.assertEqual(pace.timing("spotify_play", {"query": "x"}, base=0.2)[0], 0.2)
+
+    def test_the_same_move_by_claudes_list_waits_as_little(self):
+        # 2026-12-25: "window" moved a window at once, "window_ctl" after 0.9 s.
+        for tool, ops in (("window_ctl", ("focus", "minimize", "maximize", "restore", "move")),
+                          ("browser", ("switch", "full_screen"))):
+            for op in ops:
+                self.assertEqual(pace.timing(tool, {"op": op}, base=0.9)[0], 0.0, (tool, op))
+        for tool, op in (("window_ctl", "close"), ("window_ctl", None), ("browser", "close"),
+                         ("browser", "navigate"), ("browser", "reload"), ("keys", "focus"),
+                         ("browser", "back"), ("browser", "forward")):
+            self.assertEqual(pace.timing(tool, {"op": op}, base=0.9), (0.9, 0.0), (tool, op))
+        self.assertEqual(pace.timing("window_ctl", {"op": "move"}, {"unsure": True}, base=0.9),
+                         (0.9, 0.0))
+        self.assertEqual(pace.timing("pick_song", {"n": 1}, base=0.9)[0], pace.START_S)
 
     def test_heavier_things_keep_the_full_wait(self):
         for tool, args in [("screen_task", {"goal": "x"}), ("audio_output", {"device": "x"}),

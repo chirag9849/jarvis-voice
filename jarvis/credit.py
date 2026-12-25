@@ -17,6 +17,7 @@ Claude" (or saying the new balance) turns it back on.
 """
 from __future__ import annotations
 
+import datetime
 import json
 import logging
 import threading
@@ -37,7 +38,7 @@ _lock = threading.Lock()
 # never raise: charge() runs inside every Claude call, and an exception there threw the
 # answer away for the local one's and kept Claude off all session (stress test
 # 2026-11-18). A bad balance or spend = balance unknown; a bad note time = no note yet.
-_NUMBERS = ("balance", "spent", "warned_at", "warned_step", "empty_at", "empty_warned")
+_NUMBERS = ("balance", "spent", "warned_at", "warned_step", "empty_at", "empty_warned", "ends_said")
 _warned_bad = False
 
 
@@ -149,12 +150,12 @@ def note(now: float | None = None) -> tuple[str | None, bool]:
     """(a line for the box, whether it says a paid API ran out). A paid API that ran out
     (jarvis.spend) comes first: said when it pauses, then every few hours while it stays
     paused. Else low Claude credit: at most every 3 h (sooner below the next whole
-    dollar). (None, False) otherwise. Records that it warned."""
+    dollar), else that it ends within 7 days: once a day. (None, False) otherwise. Records that it warned."""
     now = time.time() if now is None else now
     notes = spend.take_notices(now)
     if notes:
         return " ".join(notes), True
-    return _low(now), False
+    return _low(now) or _ends(now), False
 
 
 def _low(now: float) -> str | None:
@@ -171,6 +172,23 @@ def _low(now: float) -> str | None:
         d["warned_at"], d["warned_step"] = now, step
         _save(d)
     return f"About ${max(left, 0.0):.2f} of Claude credit left. Top up at {REFILL}."
+
+
+def _ends(now: float) -> str | None:
+    """The credit has a last day (config [spend] credit_ends): one line a day while under 7 days are left."""
+    today = datetime.date.fromtimestamp(now)
+    try:
+        end = datetime.date.fromisoformat(spend.credit_ends)
+    except ValueError:
+        return None                                # none set, or not a date
+    left = (end - today).days
+    with _lock:
+        d = _load()
+        if not 0 <= left < 7 or d.get("ends_said") == today.toordinal():
+            return None
+        _save({**d, "ends_said": today.toordinal()})
+    when = "today" if left == 0 else "tomorrow" if left == 1 else f"in {left} days, on {end.day} {end:%B}"
+    return f"The Claude credit ends {when}. Top up at {REFILL}."
 
 
 def clear_empty() -> None:

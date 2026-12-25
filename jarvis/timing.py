@@ -13,6 +13,7 @@ The marks (ms after `wake`; a missing one didn't happen or can't be known):
   last_word     the end of the last voiced sound, worked out from the kept audio afterwards
   speech_end    the same as the voice detector saw it (quiet, minus its min_silence)
   end           silence declared: Jarvis decides he has finished
+  commit        Scribe was asked for its final text before that (jarvis.realtime "commit")
   partial / scribe_partial         first live text, local / Scribe
   words_local / words_scribe       first live text with the final words that never changed after
   choice_local / choice_scribe     first live text for which the local lanes already choose
@@ -21,7 +22,8 @@ The marks (ms after `wake`; a missing one didn't happen or can't be known):
   heard         the text is settled, the wake and voice checks included
   lanes / lanes_done   the local lanes start / none of them took it
   asked / token / tool / answered   Claude: request sent, first token, first complete tool
-                call, answer complete (token and tool need [timing] first_token)
+                call, answer complete (token and tool need [timing] first_token). Control mode
+                has asked and tool only; asked lies before heard when it was asked ahead
   decided       the action is chosen (any lane)
   usable        that action passed the plan's validation and every check: it may run
   dispatch      the action's code starts
@@ -147,8 +149,11 @@ class Times:
             self._live["scribe"] = [x for x in list(getattr(call, "partials", None) or [])]
             ms = getattr(call, "ms", None)
             if ms is not None and "end" in self.at:
-                # Counted from the end of speech, so right even for a late answer.
-                self.mark("scribe", at=self.at["end"] + ms / 1000)
+                # Counted from its commit, so right even for a late answer.
+                asked = min(getattr(call, "asked_at", None) or self.at["end"], self.at["end"])
+                if asked < self.at["end"]:
+                    self.mark("commit", at=asked)
+                self.mark("scribe", at=asked + ms / 1000)
 
     def work_out(self, choose=None) -> None:
         """After the command: the end of his last word, and the first right live text.
@@ -248,9 +253,11 @@ def words(text: str | None) -> str:
     return re.sub(r"^(?:(?:hey|hi|ok|okay)\s+)?jarvis\s*", "", t)
 
 
-def last_voiced(audio, rate: int = 16000) -> float | None:
+def last_voiced(audio, rate: int = 16000, times: float = 1.6, share: float = 0.15) \
+        -> float | None:
     """Seconds into `audio` where the last voiced sound ends (three 20 ms frames in a row
-    clearly above the background), or None when nothing stands out."""
+    clearly above the background), or None when nothing stands out. Voiced: over `times`
+    the background and `share` of the way from it to his loudest."""
     import numpy as np
     n = rate // 50
     k = len(audio) // n
@@ -261,7 +268,7 @@ def last_voiced(audio, rate: int = 16000) -> float | None:
     floor, peak = float(np.percentile(level, 10)), float(np.percentile(level, 95))
     if peak < 1e-4 or peak < 2 * floor:
         return None
-    loud = level > max(1.6 * floor, floor + 0.15 * (peak - floor))
+    loud = level > max(times * floor, floor + share * (peak - floor))
     run = loud[2:] & loud[1:-1] & loud[:-2]
     hit = np.flatnonzero(run)
     return None if not len(hit) else float((hit[-1] + 3) * n / rate)
@@ -455,6 +462,8 @@ def _write(row: dict) -> None:
             return
         line = json.dumps(row, separators=(",", ":"))
         with _write_lock:
+            from .voicelog import rotate_if_big
+            rotate_if_big(_path)      # 2026-12-25: over ~20 MB kept as .1, like the command log
             _path.parent.mkdir(parents=True, exist_ok=True)
             with _path.open("a", encoding="utf-8") as f:
                 f.write(line + "\n")
@@ -468,28 +477,87 @@ def ask(client, req: dict, on) -> object:
     """client.messages.create(**req), telling `on(name)` "asked", "token", "tool", "answered".
     With [timing] first_token the same request is streamed and its complete message
     returned, so the caller sees no difference; nothing acts on a part of it. The limit in
-    req["timeout"] stays the limit for the whole answer, as without streaming."""
+    req["timeout"] stays the limit for the whole answer, as without streaming.
+    on.opened(stream), if `on` has it, gets the stream when it opens (hang_up ends it from
+    another thread). An answer that ends halfway is charged here for what came of it, since
+    no message is returned that the caller could charge: with on.charge(usage) if `on` has it,
+    else to the ledger, named on.purpose."""
     on("asked")
     if not (_on and _cfg.get("first_token")) or not hasattr(client.messages, "stream"):
         resp = client.messages.create(**req)
         on("answered")
         return resp
     import anthropic
+    import httpx2                          # what anthropic 2.9 runs on (jarvis.speed)
     limit = req.get("timeout")
     limit = getattr(limit, "read", limit)
-    t0 = time.monotonic()
-    with client.messages.stream(**req) as s:
-        for ev in s:
-            if getattr(ev, "type", "") in ("content_block_start", "content_block_delta"):
-                on("token")
-            elif getattr(ev, "type", "") == "content_block_stop" and \
-                    getattr(getattr(ev, "content_block", None), "type", "") == "tool_use":
-                on("tool")
-            if isinstance(limit, (int, float)) and time.monotonic() - t0 > limit:
-                raise anthropic.APITimeoutError(request=s.response.request)
-        resp = s.get_final_message()
+    from . import spend
+    t0, command, s = time.monotonic(), spend.current_command(), None
+    whole = False
+    try:
+        with client.messages.stream(**req) as s:
+            if hasattr(on, "opened"):
+                on.opened(s)
+            for ev in s:
+                if getattr(ev, "type", "") in ("content_block_start", "content_block_delta"):
+                    on("token")
+                elif getattr(ev, "type", "") == "content_block_stop" and \
+                        getattr(getattr(ev, "content_block", None), "type", "") == "tool_use":
+                    on("tool")
+                elif getattr(ev, "type", "") == "message_stop":
+                    whole = True
+                if isinstance(limit, (int, float)) and time.monotonic() - t0 > limit:
+                    raise anthropic.APITimeoutError(request=s.response.request)
+            if not whole:
+                # The answer stopped halfway without an error (2026-12-25): half a tool call
+                # ran with the arguments it had, and no answer at all was an AssertionError.
+                raise anthropic.APIConnectionError(request=s.response.request)
+            resp = s.get_final_message()
+    # A line that broke during the answer is the same error as without streaming, so the
+    # fresh try and the fallback route apply (2026-12-25).
+    except Exception as e:
+        _charge_half(s, req, on, command)
+        if isinstance(e, httpx2.TimeoutException):
+            raise anthropic.APITimeoutError(request=None) from e
+        if isinstance(e, httpx2.TransportError):
+            raise anthropic.APIConnectionError(request=None) from e
+        raise
     on("answered")
     return resp
+
+
+def _charge_half(s, req: dict, on, command: str | None) -> None:
+    """The tokens of an answer that ended halfway (2026-12-25), as the stream counted them so far:
+    all of the question; of the answer only what Claude had reported, which it does at the end."""
+    from . import credit, spend
+    try:
+        usage = s.current_message_snapshot.usage
+    except Exception:                            # not opened, or nothing had come: nothing to pay
+        return
+    if hasattr(on, "charge"):
+        try:
+            on.charge(usage)
+        except Exception:
+            log.debug("timing: couldn't count half an answer", exc_info=True)
+    elif spend.enabled():                        # no ledger: a test, or switched off
+        credit.charge(usage, model=req.get("model"), purpose=getattr(on, "purpose", "half answer"), command=command)
+
+
+def hang_up(s) -> None:
+    """End a stream that another thread is reading: that thread's read fails at once, and the
+    connection is closed. Never raises."""
+    try:
+        import socket
+        net = s.response.extensions.get("network_stream")
+        sock = net.get_extra_info("socket") if net is not None else None
+        if sock is not None:
+            sock.shutdown(socket.SHUT_RDWR)      # wakes the reader; a close alone may not
+    except Exception:
+        log.debug("timing: couldn't shut a stream's line", exc_info=True)
+    try:
+        s.close()
+    except Exception:
+        log.debug("timing: couldn't close a stream", exc_info=True)
 
 
 def brain_marks():

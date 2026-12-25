@@ -210,9 +210,9 @@ def start() -> str:
             popen(cmd, cwd=str(cwd), creationflags=flags,
                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                   stderr=subprocess.DEVNULL, close_fds=True)
-    except Exception as e:
+    except Exception:
         log.exception("second brain: couldn't start it")
-        return f"I couldn't start Second Brain ({e.__class__.__name__})."
+        return "I couldn't start Second Brain."
     _forget()
     log.info("second brain: started %s", cmd)
     return "Starting Second Brain."
@@ -715,6 +715,27 @@ def control(text: str) -> tuple[str, dict] | None:
     if more is not None:
         return CONTROL, {"action": more[0], "text": more[1]}
     return None
+
+
+_ONOFF_RX = [
+    ("stop_second_brain", re.compile(
+        rf"{_OFF}\s+(?:up\s+)?{_T}|(?:turn|switch|shut|power)\s+{_T}\s+(?:off|down)")),
+    ("start_second_brain", re.compile(
+        rf"{_ON}\s+(?:up\s+)?{_T}|(?:turn|switch|power|fire|boot)\s+{_T}\s+(?:on|up)"))]
+# Not his own words (a note, a question): those stay with Claude.
+_BUTTONS = {"search", "clear", "bring_back", "pause", "resume", "review", "show_me", "open_note"}
+
+
+def button(text: str) -> tuple[str, dict] | None:
+    """Second Brain on / off or one of its buttons when that is the whole sentence, for the
+    quick lane (25 Dec 2026: each waited 3-4 s for Claude). Stricter than intent()."""
+    s = _control_text(text).lower()
+    if not re.search(r"\b(?:cards|notes)\b", str(text).lower()):       # "close the ... notes"
+        for tool, rx in _ONOFF_RX:
+            if rx.fullmatch(s):
+                return tool, {}
+    got = control(text)
+    return got if got and got[0] == CONTROL and got[1]["action"] in _BUTTONS else None
 
 
 def _control_from_model(text: str, args: dict, answering: bool,

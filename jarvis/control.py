@@ -43,7 +43,7 @@ APPS = {"youtube": ("brave.exe",), "brave": ("brave.exe",), "spotify": ("spotify
         "hotstar": ("brave.exe",),
         # Apple TV is its own Windows app, never the website (design note).
         "apple tv": ("appletv.exe",)}
-FRIENDLY = {"brave.exe": "Brave", "spotify.exe": "Spotify", "vlc.exe": "VLC",
+FRIENDLY = {"brave.exe": "Brave", "taskmgr.exe": "Task Manager", "spotify.exe": "Spotify", "vlc.exe": "VLC",
             "whatsapp.exe": "WhatsApp", "whatsapp.root.exe": "WhatsApp",
             "explorer.exe": "File Explorer", "claude.exe": "Claude",
             "wispr flow.exe": "Wispr Flow", "appletv.exe": "Apple TV"}
@@ -571,11 +571,15 @@ def describe(app: str, action: str, seconds: int | None = None,
         if v is None:
             raise BadKeys("What speed? Say it like 1.5x.")
         return f"speed {v:g}x"
-    mods, key, _ = resolve(app, action, seconds, keys)
+    mods, key, presses = resolve(app, action, seconds, keys)
     what = action.replace("_", " ") if action != "other" else "+".join(
         [m.capitalize() for m in mods] + [key.upper() if len(key) == 1 else key])
     if seconds and action in ("forward", "back"):
-        what += f" {seconds} s"
+        # What the presses really do (2026-12-25: "skip 10 minutes" said 600 s, went 300).
+        step = ACTIONS[app][action][1] or int(seconds)
+        what += f" {presses * step} s"
+        if int(seconds) > presses * step and presses == MAX_SEEK_PRESSES:
+            what += ", the most at once"
     return what
 
 
@@ -602,12 +606,12 @@ def resolve(app: str, action: str, seconds: int | None = None,
 PLAYING = 0.002        # a player louder than this over ~1 s is playing
 
 
-def player_playing(seconds: float = 1.0) -> bool:
+def player_playing(seconds: float = 1.0, exes=PLAYERS) -> bool:
     """Is a video player (VLC...) making sound? VLC 3 isn't in Windows' media list, so
     Jarvis listens to it instead (2026-11-17: "pause VLC" got "it isn't playing")."""
     from .pcaudio import process_peak
     try:
-        return process_peak(PLAYERS, seconds) > PLAYING
+        return process_peak(exes, seconds) > PLAYING
     except Exception:
         log.debug("couldn't read the players' sound", exc_info=True)
         return False
@@ -780,7 +784,21 @@ def _is_full(hwnd: int) -> bool:
     if not user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
         return False
     m = mi.rcMonitor
+    if user32.IsZoomed(hwnd) and r.left < m.left and r.right > m.right:
+        return False          # maximised where no taskbar shows: its hidden borders stick out
     return r.left <= m.left and r.top <= m.top and r.right >= m.right and r.bottom >= m.bottom
+
+
+def _settled(hwnd: int) -> None:
+    """Wait (0.6 s at most) until its place and size stay the same for 50 ms."""
+    seen: list = []
+
+    def same() -> bool:
+        r = wintypes.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(r))
+        seen.append((r.left, r.top, r.right, r.bottom, bool(user32.IsZoomed(hwnd))))
+        return len(seen) > 1 and seen[-1] == seen[-2]
+    _so(same, 0.6)
 
 
 def app_control(app: str, action: str, seconds: int | None = None,
@@ -826,8 +844,7 @@ def app_control(app: str, action: str, seconds: int | None = None,
             # with F11: try Esc, and F11 if the window is still full screen. A video
             # player only gets Esc (VLC's F11 is its "full screen interface").
             _press(hwnd, [], "esc", 1, site=site)
-            time.sleep(0.4)
-            if _is_full(hwnd) and app != "video player":
+            if not _so(lambda: not _is_full(hwnd), 0.6) and app != "video player":
                 _press(hwnd, [], "f11", 1, site=site)
             log.info("control: left full screen in %s", app)
             return None
@@ -838,10 +855,15 @@ def app_control(app: str, action: str, seconds: int | None = None,
 
 # ---- windows -------------------------------------------------------------------
 
-def find_window(app: str) -> int | None:
+def find_window(app: str, tabs: bool = True) -> int | None:
     """The top window of an app by name ("brave", "spotify", "whatsapp", "vlc"), or the
-    window in front when app is empty."""
-    want = re.sub(r"[^a-z0-9]", "", (app or "").lower())
+    window in front when app is empty. tabs False: the program's own windows only; no browser
+    window counts by its title, and no tab is shown."""
+    # "the Cloudflare app", "settings window": the name without those words (2026-12-25).
+    bare = re.sub(r"^(?:the|my) | (?:app|application|program|window)$", "", (app or "").strip().lower())
+    if bare in ("other", "active", "that", "second", "last", "next"):      # "the other window" names none
+        bare = ""
+    want = re.sub(r"[^a-z0-9]", "", bare if len(bare) > 2 else (app or "").lower())
     if not want or want in ("it", "this", "window", "app", "current", "front", "thiswindow"):
         hwnd = user32.GetForegroundWindow()
         buf = ctypes.create_unicode_buffer(64)
@@ -864,6 +886,7 @@ def find_window(app: str) -> int | None:
     # Windows' own window list, not UI Automation's desktop: a window that isn't
     # responding (a game loading, 2026-11-21 20:29) held every look up for 4-11 s.
     from . import winfocus
+    from .history import BROWSER_EXES
     wins = []
     cls = ctypes.create_unicode_buffer(64)
     for hwnd, _, name in winfocus.top_windows():
@@ -872,8 +895,9 @@ def find_window(app: str) -> int | None:
             if cls.value in SHELL_CLASSES:        # the desktop and taskbar aren't apps
                 continue
             exe = _exe(hwnd)
+            title = name if tabs or exe.lower() not in BROWSER_EXES else ""
             wins.append((hwnd, re.sub(r"[^a-z0-9]", "", friendly(exe).lower()),
-                re.sub(r"[^a-z0-9]", "", name.lower())))
+                re.sub(r"[^a-z0-9]", "", title.lower())))
         except Exception:
             continue
     # The app's own name first ("spotify" is Spotify, not a Brave tab called Spotify),
@@ -884,7 +908,14 @@ def find_window(app: str) -> int | None:
     for hwnd, _, title in wins:
         if len(want) >= 4 and want in title:
             return hwnd
-    return _tab_window(app)
+    hwnd = _tab_window(app) if tabs else None
+    if hwnd is None and len(want) >= 5:
+        # Heard a little off ("record box" for rekordbox), as "open record box" already allows
+        # (2026-12-25): the program's own name only, never a title.
+        import difflib
+        close = difflib.get_close_matches(want, [name for _, name, _ in wins], n=1, cutoff=0.85)      # 0.8 took Steam for Teams
+        hwnd = next((h for h, name, _ in wins if name in close), None)
+    return hwnd
 
 
 def _tab_window(app: str) -> int | None:
@@ -983,16 +1014,32 @@ def monitors() -> list[dict]:
 
     def rank(m) -> tuple:
         # The first screen with each listed refresh rate takes that place in the order.
-        if m["hz"] in order and m["hz"] not in used:
-            used.add(m["hz"])
-            return (0, order.index(m["hz"]))
+        hz = 60 if m["hz"] == 59 and 59 not in order else m["hz"]     # 59.94 Hz: Windows says 59
+        if hz in order and hz not in used:
+            used.add(hz)
+            return (0, order.index(hz))
         return (1, m["rect"][0], m["rect"][1])
     ranked = sorted(found, key=lambda m: (m["rect"][0], m["rect"][1]))
     keys = {id(m): rank(m) for m in ranked}
     found.sort(key=lambda m: keys[id(m)])
-    for i, m in enumerate(found):
-        m["number"] = i + 1
+    # 2026-12-25: a listed screen keeps its number while another one is off (with screen 1
+    # off, the projector became "screen 2"). The others take the numbers left over.
+    listed = {keys[id(m)][1] + 1 for m in found if keys[id(m)][0] == 0}
+    spare = (n for n in range(1, len(order) + len(found) + 1) if n not in listed)
+    for m in found:
+        k = keys[id(m)]
+        m["number"] = k[1] + 1 if k[0] == 0 else next(spare)
+    found.sort(key=lambda m: m["number"])
     return found
+
+
+def no_screen(number: int, mons: list[dict]) -> str:
+    """The line for a screen that isn't there."""
+    if 1 <= number <= len(SCREEN_ORDER) and mons:
+        name = SCREEN_NAMES.get(int(SCREEN_ORDER[number - 1]))
+        return f"Screen {number}{f' (the {name})' if name else ''} isn't on. Windows only sees " \
+               f"{' and '.join(str(m['number']) for m in mons)}."
+    return f"You have {len(mons)} screens: say 1 to {len(mons)}."
 
 
 def monitor_of(hwnd: int, mons: list[dict] | None = None) -> int | None:
@@ -1016,14 +1063,109 @@ def screens_summary() -> str:
     return "Screens (the user's numbers): " + "; ".join(parts) + "." + tail
 
 
-def move_to_monitor(hwnd: int, number: int) -> str | None:
+def _show(hwnd: int, cmd: int, nowait: bool = False) -> bool:
+    """ShowWindow: 9 restore, 3 maximize. nowait (jarvis.stage, 2026-12-25): posted, so a
+    frozen program can't hold Jarvis, then watched for a second. False: it didn't happen."""
+    if not nowait:
+        user32.ShowWindow(hwnd, cmd)
+        return True
+    user32.ShowWindowAsync(hwnd, cmd)
+    for _ in range(20):
+        if bool(user32.IsZoomed(hwnd)) == (cmd == 3):
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _so(ok, wait_s: float = 1.0) -> bool:
+    """Did the step really happen? Looked at once, then for up to a second (2026-12-25: 86 of
+    88 window commands said "done" and nobody had looked)."""
+    for _ in range(round(wait_s / 0.05)):
+        if ok():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def show(hwnd: int, cmd: int) -> bool:
+    """ShowWindow: 3 maximize, 6 minimize, 9 restore. False: it isn't so afterwards (a program
+    run as administrator doesn't listen to Jarvis)."""
+    small = bool(user32.IsIconic(hwnd))
+    timing.effect()
+    user32.ShowWindow(hwnd, cmd)
+    done = _so({3: lambda: user32.IsZoomed(hwnd) or _is_full(hwnd),
+                6: lambda: user32.IsIconic(hwnd) or not user32.IsWindowVisible(hwnd),
+                # From the taskbar it comes back as it was, so maximised is right too.
+                9: lambda: not user32.IsIconic(hwnd) and
+                (small or not user32.IsZoomed(hwnd))}[cmd])
+    timing.saw(done)
+    return done
+
+
+def is_in_front(hwnd: int) -> bool:
+    """That window is in front, or a window it owns is (its own dialog, 2026-12-25)."""
+    fg = user32.GetForegroundWindow()
+    return fg == hwnd or bool(fg) and int(user32.GetAncestor(fg, 3) or 0) == hwnd    # GA_ROOTOWNER
+
+
+def as_admin(hwnd: int) -> bool:
+    """That window's program runs as administrator (Task Manager always does): Windows lets no
+    ordinary program move, close or press anything in it (2026-12-25: "didn't move", no reason)."""
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    if not pid.value:
+        return False
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    adv = ctypes.WinDLL("advapi32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    adv.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    proc = k32.OpenProcess(0x1000, False, pid.value)      # PROCESS_QUERY_LIMITED_INFORMATION
+    if not proc:
+        return ctypes.get_last_error() == 5
+    token = wintypes.HANDLE()
+    try:
+        ok = adv.OpenProcessToken(proc, 0x0008, ctypes.byref(token))      # TOKEN_QUERY
+        refused = not ok and ctypes.get_last_error() == 5                 # refused: it is above Jarvis
+        if ok:
+            k32.CloseHandle(token)
+        return refused
+    finally:
+        k32.CloseHandle(proc)
+
+
+def admin_line(name: str) -> str:
+    return f"{name} runs as administrator, so Windows doesn't let me move it. Win + Shift + arrow does."
+
+
+def unmoved(action: str, name: str) -> str:
+    """The line for a window that didn't do it."""
+    return f"{name} didn't " + {"restore": "go back to its normal size",
+                                "front": "come to the front"}.get(action, action) + "."
+
+
+def move_to_monitor(hwnd: int, number: int, front: bool = True,
+                    nowait: bool = False) -> str | None:
     """Move a window to screen `number` (1 = leftmost), keeping it maximized / full
-    screen if it was. Returns a message if it can't."""
+    screen if it was. Returns a message if it can't. front False (jarvis.stage, several
+    windows): it goes on top without taking the keyboard. nowait (jarvis.stage): never
+    wait inside Windows for the program."""
     mons = monitors()
-    if not 1 <= number <= len(mons):
-        return f"You have {len(mons)} screens: say 1 to {len(mons)}."
-    dest = mons[number - 1]
+    dest = next((m for m in mons if m["number"] == number), None)
+    if dest is None:
+        return no_screen(number, mons)
+    if not nowait and user32.IsIconic(hwnd):
+        # Out of the taskbar first (2026-12-25): placing a minimised window doesn't change
+        # where it comes back, so it came up on its old screen and the box said nothing.
+        timing.effect()
+        user32.ShowWindow(hwnd, 9)
     if monitor_of(hwnd, mons) == number:
+        if front and not nowait:
+            bring_to_front(hwnd)                          # there, but maybe behind others
+            if user32.IsIconic(hwnd):
+                timing.saw(False)
+                return f"{friendly(_exe(hwnd))} didn't move: it is still minimised."
         return None
     full = _is_full(hwnd)
     exe = _exe(hwnd)
@@ -1032,14 +1174,18 @@ def move_to_monitor(hwnd: int, number: int) -> str | None:
         # Full screen doesn't move between screens: leave it, move, then go back in.
         try:
             app_control(app if app != "brave" else _brave_site(hwnd), "exit_full_screen")
-            time.sleep(0.4)
+            _so(lambda: not _is_full(hwnd), 1.0)          # F11 jumps back to its old place first
+            _settled(hwnd)
         except Exception:
             full = False
     placement_max = bool(user32.IsZoomed(hwnd))
+    later = 0x4000 if nowait else 0                       # SWP_ASYNCWINDOWPOS
     if placement_max:
         timing.effect()
-        user32.ShowWindow(hwnd, 9)                        # SW_RESTORE
-        time.sleep(0.15)
+        if not _show(hwnd, 9, nowait):                    # SW_RESTORE
+            user32.ShowWindowAsync(hwnd, 3)               # that one is still queued
+            return "That window isn't responding."
+        _so(lambda: not user32.IsZoomed(hwnd), 0.5)
     r = wintypes.RECT()
     user32.GetWindowRect(hwnd, ctypes.byref(r))
     wl, wt, wr, wb = dest["work"]
@@ -1047,20 +1193,73 @@ def move_to_monitor(hwnd: int, number: int) -> str | None:
     h = min(r.bottom - r.top, wb - wt)
     x, y = wl + (wr - wl - w) // 2, wt + (wb - wt - h) // 2
     timing.effect()
-    user32.SetWindowPos(hwnd, None, x, y, w, h, 0x0004 | 0x0010)   # NOZORDER | NOACTIVATE
+    # Twice: onto a screen of another scale the first one makes it resize itself. (A maximised
+    # one gets that screen's size anyway.)
+    for _ in range(2 if nowait or not placement_max else 1):
+        user32.SetWindowPos(hwnd, None, x, y, w, h, 0x0004 | 0x0010 | later)   # NOZORDER | NOACTIVATE
     if placement_max:
-        time.sleep(0.1)
+        # Maximised before it is there, it would fill its old screen.
+        _so(lambda: monitor_of(hwnd, mons) == number, 0.5)
         timing.effect()
-        user32.ShowWindow(hwnd, 3)                        # SW_MAXIMIZE
-    bring_to_front(hwnd)
+        _show(hwnd, 3, nowait)                            # SW_MAXIMIZE
+    if front:
+        bring_to_front(hwnd)
+    else:
+        user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | later)  # HWND_TOP, no activate
     if full and app:
-        time.sleep(0.4)
+        _settled(hwnd)
         try:
             app_control(app if app != "brave" else _brave_site(hwnd), "full_screen")
         except Exception:
             log.debug("couldn't go back to full screen", exc_info=True)
+    if not nowait:                                        # jarvis.stage looks itself
+        there = _so(lambda: monitor_of(hwnd, mons) == number)
+        timing.saw(there)
+        if not there:
+            at = monitor_of(hwnd, mons)
+            log.info("control: %s didn't move to screen %d", exe, number)
+            if as_admin(hwnd):
+                return admin_line(friendly(exe))
+            return f"{friendly(exe)} didn't move" + (f": it is still on screen {at}." if at else ".")
     log.info("control: moved %s to screen %d", exe, number)
+    if full and app and not nowait and not _so(lambda: _is_full(hwnd), 2.0):
+        timing.saw(False)
+        return f"{friendly(exe)} is on screen {number}, but it didn't go back to full screen."
     return None
+
+
+def _running_game(hwnd: int) -> bool:
+    from . import stage
+    row = stage.WORLD.row(hwnd)
+    if stage._player(row.exe):
+        return False                                      # a video about the game, not the game
+    row.title = _title(hwnd)
+    return stage.WORLD.game(row)
+
+
+def move_asked(hwnd: int, number: int) -> str | None:
+    """A move he asked for by voice: move_to_monitor, but never the game that is running, never
+    waiting on a frozen program, and one that is there already is brought up and named
+    (2026-12-25: four of the last nine moves did nothing and said "done", three of them about
+    another window than he meant)."""
+    from . import livestate, stage
+    w = stage.WORLD
+    name = livestate._app_name(w.row(hwnd).exe, _title(hwnd))
+    if _running_game(hwnd):
+        return f"I left {name} alone: it's the game that is running."
+    for _ in range(6):                                    # one still loading gets 3 s
+        t = time.monotonic()
+        if not w.hung(hwnd):
+            break
+        time.sleep(max(0.0, 0.5 - (time.monotonic() - t)))
+    else:
+        return f"{name} didn't move: it isn't answering."
+    if not user32.IsIconic(hwnd) and w.screen_of(hwnd, w.screens()) == number:
+        # Not bring_up: its last try minimises and restores, which breaks a full-screen film.
+        up = bring_to_front(hwnd) or _so(lambda: is_in_front(hwnd), 0.5)
+        timing.saw(True)
+        return f"{name} is already on screen {number}" + ("." if up else ", but it didn't come to the front.")
+    return move_to_monitor(hwnd, number)
 
 
 def move_front_to(number: int, settle_s: float = 0.8) -> str | None:
@@ -1072,6 +1271,8 @@ def move_front_to(number: int, settle_s: float = 0.8) -> str | None:
     user32.GetClassNameW(hwnd, cls, 64)
     if not hwnd or cls.value in SHELL_CLASSES:
         return "I couldn't tell which window to move."
+    if _running_game(hwnd):                               # it kept the front (2026-12-25)
+        return "I couldn't move it: the game that is running is in front."
     return move_to_monitor(hwnd, number)
 
 
@@ -1095,26 +1296,27 @@ def put_back(hwnd: int, small: bool, front: int) -> None:
         bring_to_front(front)
 
 
-def window(action: str, app: str = "", monitor: int | None = None) -> str | None:
+def window(action: str, app: str = "", monitor: int | None = None, tabs: bool = True) -> str | None:
     if action == "identify":
         return None                                       # the app shows the numbers
-    hwnd = find_window(app)
+    from . import stage                                   # keeps a move's place for "undo"
+    stage.forget()
+    hwnd = find_window(app) if tabs else find_window(app, tabs=False)
     if hwnd is None:
         raise RuntimeError(f"I couldn't find {app or 'that window'}.")
     if action == "move":
         if not monitor:
             raise RuntimeError("Which screen? Say a number, like screen 2.")
-        return move_to_monitor(hwnd, int(monitor))
-    show = {"maximize": 3, "minimize": 6, "restore": 9}
+        n = int(monitor)
+        return stage.one("window", hwnd, n, lambda: move_asked(hwnd, n))
     if action == "front":
-        timing.saw(bool(bring_to_front(hwnd)))
+        done = bool(bring_to_front(hwnd)) or _so(lambda: is_in_front(hwnd))
+        timing.saw(done)
     else:
-        timing.effect()
-        user32.ShowWindow(hwnd, show[action])
+        done = show(hwnd, {"maximize": 3, "minimize": 6, "restore": 9}[action])
         if action != "minimize":
             bring_to_front(hwnd)
-        if timing.current() is not None:
-            small, big = bool(user32.IsIconic(hwnd)), bool(user32.IsZoomed(hwnd))
-            timing.saw({"minimize": small, "maximize": big and not small,
-                        "restore": not small and not big}[action])
+    if not done:
+        log.info("control: window %s didn't work on %s", action, _exe(hwnd))
+        return unmoved(action, friendly(_exe(hwnd)))
     log.info("control: window %s %s", action, _exe(hwnd))

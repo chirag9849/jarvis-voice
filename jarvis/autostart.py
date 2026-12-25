@@ -187,7 +187,10 @@ def mic_ready(name_part: str) -> bool:
     safe here because no stream is open before Jarvis starts."""
     import sounddevice as sd
     try:
-        sd._terminate()
+        try:
+            sd._terminate()
+        except Exception:                # not running: an earlier start of it failed
+            log.debug("couldn't close PortAudio first", exc_info=True)
         sd._initialize()
         wasapi = next((i for i, api in enumerate(sd.query_hostapis())
                        if api["name"] == "Windows WASAPI"), None)

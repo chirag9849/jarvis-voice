@@ -46,6 +46,7 @@ import lzma
 import os
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -1182,6 +1183,18 @@ def owner_of(run, repo):
     return m.group(1), m.group(2)
 
 
+def remove_tree(path):
+    """Remove a temp folder that holds a git repo. Git's objects are read-only, and Windows
+    refuses to delete those, so a plain rmtree left every one behind in Temp (2026-12-25)."""
+    for folder, _, names in os.walk(path):
+        for name in names:
+            try:
+                os.chmod(os.path.join(folder, name), stat.S_IREAD | stat.S_IWRITE)
+            except OSError:
+                pass
+    shutil.rmtree(path, ignore_errors=True)
+
+
 def clear_dir(path):
     for name in os.listdir(path):
         if name == ".git":
@@ -1496,7 +1509,7 @@ def _main(a, run, input_fn, out, fetch):
         try:
             found, notes = scan_history(run, pub, checks, tmp, gi)
         finally:
-            shutil.rmtree(tmp, ignore_errors=True)
+            remove_tree(tmp)
         out("Public repo: %s (%s)" % (pub.full, pub.url))
         out("History, tags and releases: %d finding(s)" % len(found))
         for _k, m in found:
@@ -1620,7 +1633,7 @@ def _main(a, run, input_fn, out, fetch):
             out("release %s created on %s" % (a.release, pub.full))
         return 0
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        remove_tree(tmp)
 
 
 if __name__ == "__main__":

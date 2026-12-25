@@ -992,6 +992,13 @@ class FrontNames(unittest.TestCase):
         s.forget()
         self.assertEqual(s.front_names("press it", 30), cs.PAGE_LINE)
 
+    def test_after_a_switch_the_read_begins_at_once(self):
+        """What control_brain does then: the tab is known to be in front, so nothing on it is still changing."""
+        s = see(FakeScreen(page(A("Mustard"))))
+        s.forget()
+        s.prewarm()
+        self.assertIn("Mustard", s.front_names("press it", 30))
+
 
 class Private(unittest.TestCase):
     """Owner's message 334: in control mode mail, chats, bank and account pages are read when
@@ -1734,6 +1741,15 @@ class Elements(unittest.TestCase):
         self.assertIn('link "Next page" below the screen', d.text)
         self.assertIn("12 on screen, 2 below", d.text)
         self.assertNotIn("Bookmark", d.text)
+
+    def test_links_of_the_main_part_are_marked(self):
+        # "Open the first link": the header's links come first in the list, so the main part's are marked.
+        s = see(FakeScreen(article()))
+        d = s.run("elements", {}, SAID, threading.Event())
+        self.assertIn('link "Home" [in a menu]', d.text)
+        self.assertIn('link "the first ruling" [main part]', d.text)
+        self.assertNotIn("main part", [r for r in d.text.split("\n") if '"Terms of use"' in r][0])
+        self.assertIn("main part", next(t for t in cs.SPECS if t["name"] == "elements")["description"])
 
     def test_the_tooltip_goes_with_the_control(self):
         """An icon may say "Delete" only in its tooltip: the hands judge it by that too."""

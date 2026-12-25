@@ -32,8 +32,13 @@ class SwitchTest(unittest.TestCase):
 
     def test_off_by_default_whatever_the_coin(self):
         from jarvis.config import DEFAULTS
-        self.assertEqual(DEFAULTS["realtime"], realtime.DEFAULTS)
-        for cfg in (None, DEFAULTS["realtime"], {"prepare": True}, {"mode": "on"}):
+        # 2026-12-25: mode "on" takes "commit" alone; none of the parts that ask, act or end
+        # the listening sooner.
+        self.assertEqual(DEFAULTS["realtime"], {**realtime.DEFAULTS, "commit": True})
+        realtime.configure({**DEFAULTS["realtime"], "mode": "on"})
+        self.assertEqual(realtime.choose().parts, {"commit"})
+        for cfg in (None, DEFAULTS["realtime"], {"prepare": True},
+                    {"mode": "on"}):
             realtime.configure(cfg)
             self.assertIs(realtime.choose(lambda: 0.0), realtime.BEFORE)
 

@@ -27,6 +27,7 @@ from __future__ import annotations
 import io
 import logging
 import re
+import secrets
 import subprocess
 import threading
 import time
@@ -95,6 +96,11 @@ def game_now(games=None) -> str | None:
         return None
 
 
+RETRY_S = 30.0             # first pause before a server that failed or died is started again
+RETRY_MAX_S = 600.0        # it doubles with each failure up to this
+STEADY_S = 600.0           # up this long = it works: the next pause is RETRY_S again
+
+
 class WhisperOff(RuntimeError):
     """The server is stopped on purpose (a game has the graphics card, or Jarvis stops)."""
 
@@ -115,6 +121,10 @@ class Whisper:
         self.cfg = cfg
         self.url = f"http://127.0.0.1:{int(cfg.get('port', 8766))}"
         self.hindi_url = None
+        # The servers answer only under this path. whisper-server has no key and lets every origin
+        # in, so any web page in his browser could reach /inference and /load (25 Dec 2026).
+        # Never log it.
+        self._secret = "/" + secrets.token_hex(32)
         self.proc: subprocess.Popen | None = None
         self.hindi_proc: subprocess.Popen | None = None
         self.ready = False
@@ -124,6 +134,8 @@ class Whisper:
         self._off = ""                       # why it's stopped on purpose ("" = it isn't)
         self._wait_s = 30.0
         self._games = None
+        self._pause = RETRY_S                # the next pause before starting it again
+        self._up_at = 0.0                    # when it last came up (monotonic)
         self._watcher: threading.Thread | None = None
         self._watch_stop = threading.Event()
         self._hi_lock = threading.Lock()
@@ -140,7 +152,8 @@ class Whisper:
         args = [str(self._path("exe")), "-m", str(model), "--host", "127.0.0.1",
                 "--port", str(port), "-l", "en", "-nt", "-t", "4"]
         log.info("starting whisper-server: %s", " ".join(args))
-        proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        proc = subprocess.Popen(args + ["--request-path", self._secret],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 creationflags=subprocess.CREATE_NO_WINDOW)
         try:
             from .brain import _kill_with_parent        # "shut down" ends it too (a design rule)
@@ -155,10 +168,16 @@ class Whisper:
         while time.monotonic() < deadline:
             if proc.poll() is not None:
                 return False
+            if self._games is not None and game_now(self._games):
+                return False                     # a game began meanwhile (a design rule)
             try:
                 self._post(url, silence, None, 5.0)    # loads it on the GPU
                 return True
-            except requests.RequestException:
+            except requests.RequestException as e:
+                if getattr(e.response, "status_code", None) == 404:
+                    log.warning("whisper: another whisper-server already answers at %s (left over "
+                                "from an earlier start?); end it first", url)
+                    return False
                 time.sleep(0.3)
         return False
 
@@ -185,10 +204,12 @@ class Whisper:
         return (self._path("large_model") if self.two and self.cfg.get("large_model")
                 else self._path("model"))
 
-    def start(self, wait_s: float = 30.0) -> None:
+    def start(self, wait_s: float = 30.0, keep_trying: bool = False) -> None:
         """Starts the English server (and, without hindi_on_demand, the Hindi one), or,
         while a GPU game runs, leaves them off (ready False) until it ends. Then keeps
-        watch: games every `game_check_s`, the on-demand Hindi server every 0.25 s."""
+        watch: games every `game_check_s`, the on-demand Hindi server every 0.25 s.
+        keep_trying: a start that fails doesn't raise; the watch tries again (20 Dec 2026:
+        it failed once at sign-in and stayed off for 12.5 hours without a word)."""
         exe, model = self._path("exe"), self._model()
         if not exe.exists() or not model.exists():
             raise RuntimeError(f"Whisper isn't installed ({exe.name} / {model.name})")
@@ -200,13 +221,23 @@ class Whisper:
             log.info("whisper: not started: %s is running (no graphics card while he plays); "
                      "it starts when the game ends", game)
         else:
-            self._up(wait_s)
-        if (self._games is not None or self.hindi_on_demand) and self._watcher is None:
+            try:
+                self._up(wait_s)
+            except Exception as e:
+                if not keep_trying:
+                    raise
+                self._off = "it didn't start"
+                log.warning("whisper: it didn't start (%s: %s); Parakeet hears meanwhile, "
+                            "trying again in %.0f s", type(e).__name__, e, self._pause)
+        if (keep_trying or self._games is not None or self.hindi_on_demand) and \
+                self._watcher is None:
             self._watcher = threading.Thread(target=self._upkeep, daemon=True,
                                              name="whisper-upkeep")
             self._watcher.start()
 
     def _up(self, wait_s: float) -> None:
+        if self.proc is not None or self.hindi_proc is not None:
+            self._down("starting again")         # never two servers at once
         model = self._model()
         self.proc = self._launch(model, int(self.url.rsplit(":", 1)[1]))
         hindi = self.cfg.get("hindi_model")
@@ -222,6 +253,7 @@ class Whisper:
             self._down("didn't come up")
             raise RuntimeError("whisper-server didn't come up")
         self._off = ""
+        self._up_at = time.monotonic()
         self.ready = True
         if self.hindi_proc is not None:
             if self._wait_up(self.hindi_proc, hindi_url, wait_s):
@@ -313,18 +345,20 @@ class Whisper:
 
     # ---- the passes ---------------------------------------------------------------------
 
-    @staticmethod
-    def _post(url: str, audio: np.ndarray, language: str | None, timeout: float,
+    def _post(self, url: str, audio: np.ndarray, language: str | None, timeout: float,
               prompt: str = "") -> str:
         data = {"response_format": "json", "temperature": "0.0"}
         if language:
             data["language"] = language
         if prompt:
             data["prompt"] = prompt
-        r = requests.post(url + "/inference",
-                          files={"file": ("a.wav", _wav(audio), "audio/wav")},
-                          data=data, timeout=timeout)
-        r.raise_for_status()
+        try:
+            r = requests.post(url + self._secret + "/inference",
+                              files={"file": ("a.wav", _wav(audio), "audio/wav")},
+                              data=data, timeout=timeout)
+            r.raise_for_status()
+        except requests.RequestException as e:   # its text names the address, and callers log it
+            raise type(e)(str(e).replace(self._secret, ""), response=e.response) from None
         return str(r.json().get("text", "")).strip()
 
     def transcribe(self, audio: np.ndarray, timeout: float | None = None,
@@ -378,15 +412,16 @@ class Whisper:
             self._end(proc)
 
     def _upkeep(self) -> None:
-        """Games every `game_check_s` (a GPU game stops both servers; its end starts the
-        English one again, after a failed start again every 30 s), and the on-demand
-        Hindi server every tick."""
+        """Every `game_check_s`: games (a GPU game stops both servers; its end starts the
+        English one again) and whether the English server still runs (one that failed to
+        start or died is started again, _later); the on-demand Hindi server every tick."""
         tick = float(self.cfg.get("upkeep_s", 0.25))
         every = float(self.cfg.get("game_check_s", 2.0))
-        next_game, retry_at = 0.0, 0.0
+        next_game = 0.0
+        retry_at = 0.0 if self.ready or self.gaming else self._later()
         while not self._watch_stop.wait(tick):
             now = time.monotonic()
-            if self._games is not None and now >= next_game:
+            if now >= next_game:
                 next_game = now + every
                 retry_at = self._game_step(retry_at)
                 if self._watch_stop.is_set():
@@ -394,8 +429,14 @@ class Whisper:
             if self.hindi_on_demand:
                 self._hindi_upkeep()
 
+    def _later(self) -> float:
+        """When to start it again after a failure: RETRY_S from now, twice as long after
+        each further one."""
+        pause, self._pause = self._pause, min(RETRY_MAX_S, self._pause * 2)
+        return time.monotonic() + pause
+
     def _game_step(self, retry_at: float) -> float:
-        game = game_now(self._games)
+        game = game_now(self._games) if self._games is not None else None
         if game:
             if not self.gaming:
                 self.gaming = game
@@ -403,6 +444,14 @@ class Whisper:
                          "the graphics card (Scribe and Parakeet hear meanwhile)", game)
                 self._down(f"{game} has the graphics card")
             return retry_at
+        if self.ready and self.proc is not None and self.proc.poll() is not None:
+            code = self.proc.poll()
+            if time.monotonic() - self._up_at >= STEADY_S:
+                self._pause = RETRY_S
+            log.warning("whisper: the server stopped by itself (exit code %s); Parakeet hears "
+                        "meanwhile, starting it again in %.0f s", code, self._pause)
+            self._down("it stopped by itself")
+            return self._later()
         if not self.gaming and (self.ready or time.monotonic() < retry_at):
             return retry_at
         was, self.gaming = self.gaming, None
@@ -410,15 +459,15 @@ class Whisper:
         try:
             self._up(self._wait_s)
         except Exception as e:
-            self._off = "starting again after the game failed"
-            log.warning("whisper: couldn't start again after %s (%s); trying again in 30 s",
-                        was or "the game", e)
-            return time.monotonic() + 30.0
+            self._off = "starting again failed"
+            log.warning("whisper: couldn't start again%s (%s); trying again in %.0f s",
+                        f" after {was}" if was else "", e, self._pause)
+            return self._later()
         if self._watch_stop.is_set():                # Jarvis stopped meanwhile
             self._down("stopped")
             return retry_at
         self.restart_s = time.monotonic() - t
-        log.info("whisper: %s ended: whisper-server back in %.1f s", was or "the game",
+        log.info("whisper: %swhisper-server back in %.1f s", f"{was} ended: " if was else "",
                  self.restart_s)
         return retry_at
 

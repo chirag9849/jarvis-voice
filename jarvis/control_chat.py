@@ -41,13 +41,18 @@ SHOWN = 5              # names given back to choose from
 
 _LITTLE = frozenset("a an and the my of for in on to with group chat chats conversation gc whatsapp ka ki ke ko aur".split())
 WHOLE, PART, SHORT, NEARLY, WEAK = 5, 4, 3, 2, 1     # rank: 6 is the name to the letter
+# How he speaks of somebody, seldom in the name of the chat (25 Dec 2026: "Sharma ji" found none). The first few fit anybody;
+# the others say a little more of who it is, so then he is asked. An uncle or a brother is somebody else.
+_JI = frozenset("ji jee saab sahab sahib".split())
+_ADDRESS = _JI | frozenset("sir maam madam mam mr mrs ms miss mister dr prof".split())
+_ONE_WORD = {"doctor": "dr", "professor": "prof"}
 
 
 def words(name) -> list[str]:
     """Its words in small letters; letters said one by one ("A F R", "A.F.R.") are one word."""
     t = unicodedata.normalize("NFKC", control_words.roman(name)).lower()
     out, letters = [], ""
-    for w in [*re.findall(r"[^\W_]+", re.sub(r"['\u2019]s\b", "", t)), ""]:
+    for w in [*re.findall(r"[^\W_]+", re.sub(r"['\u2019]s\b|(?<=\bma)['\u2019](?=am\b)", "", t)), ""]:
         if len(w) == 1 and w.isalpha():
             letters += w
             continue
@@ -55,7 +60,7 @@ def words(name) -> list[str]:
             out.append(letters)
             letters = ""
         if w:
-            out.append(w)
+            out.append(_ONE_WORD.get(w, w))
     return out
 
 
@@ -116,6 +121,7 @@ def rank(said: str, title: str) -> tuple[int, bool]:
     if not h or not t:
         return 0, False
     left, free, strong, initials, weak, near = set(h), set(t), 0, False, 0, 0
+    title = _ADDRESS - _JI                           # "Doctor" fits every doctor: by that alone nobody is found
 
     def take(test) -> int:
         n = 0
@@ -141,8 +147,15 @@ def rank(said: str, title: str) -> tuple[int, bool]:
             strong, initials = strong + 1, True
     weak = take(_shorter)
     near = take(_near)
-    if left:
-        return 0, False                              # he said something that isn't in this name
+    if left:                                         # he said something that isn't in this name
+        hit = [i for i in h if i not in left]        # a "ji" stands after the name: "Sahib Singh" is somebody's own name
+        address = {his[i] for i in left}
+        if not (strong and address <= _ADDRESS and any(his[i] not in _ADDRESS for i in hit) and
+                all(i > max(hit) for i in left if his[i] in _JI)):
+            return 0, False
+        return (PART if address <= _JI and not (weak or near or initials) else WEAK), False
+    if free and {his[i] for i in h} <= title:
+        return WEAK, False
     if weak or near:
         clear = strong >= 1 and not near or strong >= 2 and weak + near == 1
         return (NEARLY if clear else WEAK), initials
@@ -151,8 +164,123 @@ def rank(said: str, title: str) -> tuple[int, bool]:
     return (WHOLE if not free else PART), False
 
 
+def _no_ji(called: str) -> str:
+    """The name without the "ji" after it: WhatsApp's own search finds nothing with it."""
+    ws = called.split()
+    while len(ws) > 1 and ws[-1].lower().strip(".,") in _JI:
+        ws = ws[:-1]
+    return " ".join(ws)
+
+
 def _flat(name) -> str:
     return " ".join(str(name or "").split()).casefold()
+
+
+def _another(his: str, name: set) -> bool:
+    """Does a word of this name stand in his order beside another name ("Sahib Singh" for Karan Singh's row)?"""
+    ws = re.findall(r"[^\W_]+", control_words.roman(his))
+    for i, w in enumerate(ws):
+        if w.lower() in name and any(0 < j < len(ws) and ws[j][0].isupper() and ws[j].lower() not in name | _LITTLE | (_ADDRESS if j > i else _ADDRESS - _JI) and
+                                     len(ws[j]) > 1
+                                     for j in (i - 1, i + 1)):
+            return True
+    return False
+
+
+# ---- whom does he mean, and whose chat is open? --------------------------------------------------
+
+# Nobody by name: "tell him", "ask everyone", "tell my friend", a program.
+_NOBODY = frozenset("""me you him her them us it this that these those here there everyone everybody all both one ones someone somebody anyone
+who whom what when where why how if whether about to for in on at with and or that i im ive we he she they is are hi hello hey ok okay yes no
+the a an my our his your their first second third last next same other others new message messages msg text texts reply chat chats group person people
+isko usko inko unko ise use inhe unhe sabko sab mujhe hume ye yeh wo woh isse usse kisi kisko jarvis claude chatgpt gemini whatsapp telegram
+instagram insta slack discord teams messenger friend friends boss colleague guy girl wife husband team class now please just also back up tab window app
+enter send it myself yourself himself herself using normal text page web site desktop wale wali wala mein ka ki ke ko se par pe bhej bhejo likh likho karo kar""".split())
+# "message", "text" and the like are things too ("wahi message dobara bhej"): a name in small letters counts only where an order begins.
+_BEGINS = re.compile(r"(?:^|[.,;:!?]|\b(?:and|then|also|please|just|aur|phir|to|you|jarvis|tab|app|window|chat))\s*$", re.I)
+# He says who it is to him, and the chat may have any name: only one that is called so tells.
+_KIN = [frozenset(x.split()) for x in ("mom mum mummy mumma mama maa ma mother ammi amma", "dad daddy papa father pappa abbu baba",
+                                       "bhai bhaiya bro brother", "didi sister sis behen behan", "uncle chacha mama", "aunty auntie chachi masi bua")]
+_TELL_TO = re.compile(r"\b(?:tell|message|msg|text|ask|ping|inform|whatsapp|dm|(?:reply|write|respond|get back|talk|say \w+)(?: back)? to|"
+                      r"send (?:(?:a |an |the |this |that |my )?(?:message|msg|text|reply|note|it|this|that|hi|hello) )?to|"
+                      r"(?:chat|conversation) (?:with|of))\s+", re.I)
+# Here a name is only what is written like one, and no word of the message.
+_SEND_TO = re.compile(r"\b(?:send|forward|share)\s+(?:(?:\S+\s+){1,5}?to\s+)?(?=(?-i:[A-Z]))", re.I)
+_OPENS = re.compile(r"\bopen\s+(?:the\s+|my\s+)?(?=(?-i:[A-Z])[^,.;]*?(?:\bchat\b|\band (?:then )?(?:write|type|tell|say|send|message|text)\b))", re.I)
+_BEFORE = re.compile(r"((?:[^\W_]+\s+){0,2}[^\W_]+)(?:['\u2019]s chat\b|\s+(?:k[aie] chat|wal[aie] chat|ko\s+(?:bol|bata|likh|bhej|message|msg|"
+                     r"reply|pu+ch|poo?ch|text|send|whatsapp|keh|kah))\w*)", re.I)
+_WORD = re.compile(r"[^\W_]+(?:['\u2019][^\W_]+)*")
+_ROW_END = re.compile(r"\s(?=\d{1,2}[:.]\d\d\b|(?:yesterday|today)\b)", re.I)       # after the name of a row: its time, its last message
+
+
+def _names_at(text: str) -> list[str]:
+    """The name or names that this begins with: "Priya and Karan I'm late", "the mess group that ..."."""
+    out, got = [], []
+    ws = [(m[0], text[:m.start()].rstrip()[-1:] in tuple(".,;:!?") and m.start() > 0) for m in _WORD.finditer(text)][:9]
+    for i, (w, gap) in enumerate(ws):
+        low = re.sub(r"['\u2019]s$", "", w.lower())
+        if not got and low in ("the", "my", "to") and i < 2:
+            continue
+        if got and low in ("and", "aur") and i + 1 < len(ws) and ws[i + 1][0][:1].isupper() and ws[i + 1][0].lower() not in _NOBODY:
+            out, got = [*out, " ".join(got)], []
+            continue
+        if low in _NOBODY or "'" in low or "\u2019" in low or got and (gap or not w[:1].isupper() and low not in _ADDRESS) or len(got) == 3:
+            break
+        got.append(re.sub(r"['\u2019]s$", "", w))
+    return [*out, " ".join(got)] if got else out
+
+
+def people(hearing: str, text: str = "") -> list[str]:
+    """Whom he names to be written to in this hearing of his order. text: the message itself, whose words name nobody."""
+    his = " ".join(control_words.roman(str(hearing or "")).split())
+    mine = " ".join(control_words.roman(str(text or "")).split())
+    ws = _WORD.findall(mine)                         # Claude writes it with a full stop or a comma that he didn't say
+    at = re.search(r"(?<!\w)" + r"\W+".join(map(re.escape, ws)) + r"(?!\w)", his, re.I) if len(mine) > 2 and ws else None
+    if at:
+        his = his[:at.start()] + " . " + his[at.end():]
+    out = [n for m in _TELL_TO.finditer(his) for n in _names_at(his[m.end():]) if n[:1].isupper() or _BEGINS.search(his[:m.start()])]
+    out += [n for r in (_SEND_TO, _OPENS) for m in r.finditer(his) for n in _names_at(his[m.end():]) if not set(words(n)) <= set(words(mine))]
+    for m in _BEFORE.finditer(his):
+        ws = m[1].split()
+        while ws and (ws[0].lower() in _NOBODY or not ws[0][:1].isupper() and len(ws) > 1 and ws[-1].lower() not in _ADDRESS or
+                      ws[0].lower() in ("open", "kholo", "go", "aur", "phir", "then")):
+            ws = ws[1:]
+        if ws and ws[-1].lower() not in _NOBODY and (ws[0][:1].isupper() or _kin(" ".join(ws)) or ws[-1].lower() in _ADDRESS or
+                                                     len(ws) == len(m[1].split()) == 1 and _BEGINS.search(his[:m.start()])):
+            out.append(" ".join(ws))
+    return list(dict.fromkeys(out))
+
+
+def _kin(name: str) -> frozenset:
+    ws = [w for w in words(name) if w not in _LITTLE | _ADDRESS]
+    return next((k for k in _KIN if len(ws) == 1 and ws[0] in k), frozenset())
+
+
+def _alike(name: str, title: str) -> bool:
+    """The last word of the name is the same and the others begin alike: it was heard wrong ("Ada Mehta" for Asha Mehta). With another
+    surname it is another person: Priya Shah and Priya Sharma."""
+    a, b = ([w for w in words(x) if w not in _LITTLE | _ADDRESS] for x in (name, title))
+    same = set(a) & set(b)
+    return bool(same) and a[-1] in same and all(any(w[0] == o[0] and SequenceMatcher(None, w, o).ratio() >= 0.5 for o in b if o not in same) for w in a if w not in same)
+
+
+def not_theirs(said, text: str, open_: list, rows=()) -> str:
+    """The one he named, when none of these names of the open chat fits; "" when one does, by sound or by a part of it too, or when
+    he named nobody. rows: the other chats, for "mom" and "my brother", who may be saved under any name; for a word in small letters,
+    which may be no name at all ("message thanks"); and for a name that only sounds like the open one, when another row has it."""
+    heard = [str(said or ""), str(getattr(said, "alt", "") or "")]
+    named = [n for h in heard for n in people(h, text)] or people(getattr(said, "request", "") or "", text)
+    rows = [_ROW_END.split(str(r or ""))[0] for r in rows]
+
+    def there(n: str) -> int:
+        return max((rank(_called(n), r)[0] for r in rows), default=0)
+    for n in named:
+        kin = _kin(n)
+        fit = max((rank(_called(n), o)[0] or int(_alike(n, o)) for o in open_), default=0)
+        if fit >= PART or fit and there(n) <= fit or any(kin & set(words(o)) for o in open_):
+            return ""
+    return next((n for n in named if (any(_kin(n) & set(words(r)) for r in rows) if _kin(n) else
+                                      n != n.lower() or n.split()[-1] in _ADDRESS or there(n) >= PART)), "")
 
 
 def same_name(a: str, b: str) -> bool:
@@ -334,6 +462,22 @@ class Chats:
         self._twins = {t for t in titles if sum(r.title == t for r in rows) > 1}
         return n, short, titles
 
+    def named(self, now: Live, his: str) -> list[str]:
+        """This row of the chat list, which he named by any part of its name, then the other chats there that the same words fit.
+        []: it is no chat of the list (one has a time beside its name), or he named none of it."""
+        v = self._view()
+        if v is None:
+            return []
+        rows = [r for r in v.rows if not r.message and any(_TIME.fullmatch(t.strip()) for t in r.texts) and self._in_list(v, r)]
+        at = (_mid(now.rect), (now.rect[1] + now.rect[3]) / 2)
+        mine = next((r.title for r in rows if (b := self.h.desk.live(r.refs[0]).rect) and b[0] <= at[0] <= b[2] and b[1] <= at[1] < b[3]), "")
+        name, said = set(_telling(words(mine))), set(words(his))
+        hit = name & said
+        if not (name <= said and name or hit - _ADDRESS) or _another(his, name):
+            return []
+        others = [] if name <= said else [r.title for r in rows if r.title != mine and hit <= set(words(r.title))]
+        return list(dict.fromkeys([mine, *others]))
+
     def _is_open(self, v: View, title: str) -> bool | None:
         """Is this chat open? None: nothing says whose it is."""
         said = _TO.search(v.message[1].name) if v.message else None
@@ -351,6 +495,19 @@ class Chats:
                 if now is not None and now.rect[0] >= self._edge(v) and now.rect[1] < t + 0.3 * (b - t):
                     return True
         return False
+
+    def over(self) -> str:
+        """The name that stands over the open chat: the highest text to the right of the list. "": none can be read."""
+        v = self._view()
+        if v is None:
+            return ""
+        _, t, _, b = v.p.rect
+        got = []
+        for ref, name, _ in list(self.h.desk.controls(v.p.hwnd, "TextControl"))[:200]:      # each one costs a look at the window
+            now = self.h.desk.live(ref) if name.strip() else None
+            if now is not None and now.rect[0] >= self._edge(v) and now.rect[1] < t + 0.12 * (b - t):
+                got.append((now.rect[1], now.rect[0], name.strip()))
+        return min(got)[2] if got else ""
 
     def _open_name(self, v: View) -> str:
         said = _TO.search(v.message[1].name) if v.message else None
@@ -535,7 +692,7 @@ class Chats:
         if v.search is None:
             return n, fit
         others = [_called(x) for x in map(_in_hearing, heard) if x]
-        tries = [(called, called)]
+        tries = [(_no_ji(called), called)]
         ws = [w for w in _telling(words(called)) if len(w) > 2]
         if len(ws) > 1:
             tries.append((max(ws, key=len), called))         # one word of it that was heard wrong finds nothing

@@ -15,12 +15,12 @@ onnxruntime==1.32.0
 livekit-wakeword==2.1.2
 pillow==13.0.0
 psutil==7.2.2
-pypdf==7.1.1
+pypdf==7.4.2
 pywebrtc-audio==0.2.0
 requests==2.34.2
 scikit-learn==1.9.1
 scipy==1.18.1
-sherpa-onnx==2.0.1
+sherpa-onnx==2.0.4
 sounddevice==0.5.6
 soundfile==0.14.0
 websockets==17.1

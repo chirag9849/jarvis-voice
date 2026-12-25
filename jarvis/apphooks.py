@@ -390,9 +390,10 @@ class AppHooks:
                 app._busy.release()
 
     def show_until_input(self, text: str, status: str = "Jarvis",
-                         color: str | None = None) -> None:
+                         color: str | None = None, owner=True) -> None:
         """Shown now and held until his key press or click; a new command's box replaces
-        it (he is at the PC then anyway)."""
+        it (he is at the PC then anyway). A named owner's box never replaces another's
+        held box (2026-12-25: a timer's alert was lost)."""
         app = self.app
         if getattr(app, "_stopping", False) or not text:
             return
@@ -408,10 +409,73 @@ class AppHooks:
             if not self._wait_free():
                 log.info("held box dropped (Jarvis stayed busy): %r", text[:80])
                 return
+            if owner is not True and app.held_by() not in (None, owner):
+                return
             app._forward_away(text)
+            text = getattr(text, "box", text)            # jarvis.chats: names for the box only
             app.overlay.message(text, status=status, error=warn,
                                 full=len(text) > 160 or "\n" in text)
-            app.hold_until_input()
+            app.hold_until_input(owner)
+
+    # ---- a routine at its set time (jarvis.routineclock) ------------------------------
+
+    _ears = None
+
+    def locked(self) -> bool:
+        """Is the PC locked, or on its sign-in screen?"""
+        from .control_watch import WinEvents
+        return WinEvents()._locked()
+
+    def rekordbox_open(self) -> bool:
+        import psutil
+        return any((p.info["name"] or "").lower() == "rekordbox.exe" for p in psutil.process_iter(["name"]))
+
+    def recording(self) -> bool:
+        """A call, or a dictation: an app records from a microphone."""
+        pcs = getattr(getattr(self.app, "listener", None), "pc_sound", None)
+        return pcs is not None and bool(pcs.call_app() or pcs.mic_taken())
+
+    def in_command(self) -> bool:
+        talk = getattr(self.app, "control", None)        # control mode: a task of its own runs
+        return self.busy() or (talk is not None and talk._something())
+
+    def countdown_ears(self, callback) -> None:
+        """While "Say stop to skip" is up, both stop ears take "stop" and "skip" too; None: off."""
+        lis = getattr(self.app, "listener", None)
+        if lis is None:
+            return
+        if callback is None:
+            if self._ears is not None and lis.idle_stop is self._ears:
+                lis.idle_stop = None
+            lis.idle_stop_words, self._ears = (), None
+        elif lis.idle_stop is None:              # the switch-off's warning keeps the ears it has
+            def heard() -> None:
+                callback()
+                self.app._cut_event().set()      # its box goes at once
+            self._ears, lis.idle_stop_words, lis.idle_stop = heard, ("stop", "skip"), heard
+
+    def run_scheduled(self, label: str, fn) -> bool:
+        """Run fn as a command of its own, on the caller's thread. False: Jarvis is busy."""
+        from .tools import Plan
+        app = self.app
+        if getattr(app, "_stopping", False) or not app._busy.acquire(timeout=2.0):
+            return False
+        tools = app.tools
+        saved = tools.screen_allowed, getattr(tools, "heard", None)
+        self._remote_tid = threading.get_ident()        # its steps' own boxes show at once
+        try:
+            app._cancel.clear()
+            app._handle_done = False                    # "terminate" stops it
+            tools.screen_allowed, tools.heard = True, None
+            result = app._run_plan(Plan(label, fn), label, hide=False)
+            app._flash(str(result), status="Routine", reading=True, full=True)
+        finally:
+            with app._stop_lock:
+                app._handle_done, app._stop_box = True, False
+            tools.screen_allowed, tools.heard = saved
+            self._remote_tid = None
+            app._busy.release()
+        return True
 
     # ---- commands -------------------------------------------------------------------
 
@@ -897,6 +961,9 @@ class AppHooks:
                 # A "terminate" or click from before must not stop this new command
                 # (only voice's handle cleared it; review 2026-11-22).
                 cancel.clear()
+            from .telegram_link import stopped
+            if stopped():                        # his "stop" came before this one began
+                return "Stopped."
             typed = self._typed_words(text) if self._unrestricted() else None
             said = typed.words if typed else text     # what Claude may see of his words
             if decided is None:
@@ -990,7 +1057,8 @@ class AppHooks:
                         f"{result.question}")
             if isinstance(result, Question):
                 return result.text
-            return str(result or "Done.")
+            # `remote` (jarvis.askpage): the answer is for his chat, only the plain text for logs.
+            return str(getattr(result, "remote", None) or result or "Done.")
         finally:
             self._remote_tid = None
             app._busy.release()
@@ -1119,7 +1187,7 @@ class AppHooks:
                 return PHONE_TIER
             if isinstance(result, Question):
                 return result.text
-            out = str(result or "Done.")
+            out = str(getattr(result, "remote", None) or result or "Done.")
             return out if not is_refusal(out) else out
         finally:
             from . import redact

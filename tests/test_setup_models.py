@@ -1,6 +1,9 @@
 """scripts/setup_models.py: --help, and the size question (no network, no downloads)."""
+import hashlib
 import importlib.util
 import io
+import sys
+import tarfile
 import tempfile
 import threading
 import unittest
@@ -114,6 +117,19 @@ class SetupModelsTest(unittest.TestCase):
         install.assert_not_called()
 
 
+class PinTests(unittest.TestCase):
+    def test_both_fetchers_expect_the_same_files(self):
+        sys.path.insert(0, str(ROOT / "tools"))
+        self.addCleanup(sys.path.remove, str(ROOT / "tools"))
+        import fetch_models as fm
+        for name, digest in fm.SHA256.items():
+            self.assertEqual(sm.SHA256[sm._name(fm.MODELS[name][2])], digest, name)
+        self.assertEqual({sm._name(fm.MODELS[n][2]): v for n, v in fm.FIXED.items()},
+                         {name: (base, files) for name, (base, _, files) in sm.FIXED.items()})
+        for _, _, files in sm.FIXED.values():
+            self.assertEqual(list(files)[-1], "tokens.txt")
+
+
 class CutDownloadTests(unittest.TestCase):
     """A slow or dropping connection on a friend's PC: a local test server only, no real download."""
 
@@ -165,6 +181,42 @@ class CutDownloadTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()), self.assertRaises(Exception):
             sm.install(url, self.root / "models", "file")
         self.assertLessEqual(len(asked), 5)
+
+    def test_an_archive_that_is_not_the_expected_one_is_deleted(self):
+        url, _ = self.serve(b"another file", cuts=0)
+        with mock.patch.dict(sm.SHA256, {"model.bin": "0" * 64}), \
+                redirect_stdout(io.StringIO()), self.assertRaisesRegex(RuntimeError, "SHA-256"):
+            sm.install(url, self.root / "models", "tar")
+        self.assertFalse((self.root / "cache" / "model.bin").exists())
+
+    def fixed(self, base, digest):
+        return mock.patch.dict(sm.FIXED, {"model.bin": (base, 0, {"encoder.int8.onnx": digest, "tokens.txt": digest})})
+
+    def test_the_fixed_files_come_first_and_go_on_after_a_cut(self):
+        body = bytes(range(256)) * (3 * 4096)
+        url, asked = self.serve(body, cuts=1)
+        base = url.removesuffix("model.bin")
+        with self.fixed(base, hashlib.sha256(body).hexdigest()), redirect_stdout(io.StringIO()):
+            sm.install(url, self.root / "models", "tar")
+        self.assertEqual((self.root / "models" / "model.bin" / "tokens.txt").read_bytes(), body)
+        self.assertEqual(asked, [0, 1 << 20, 0])            # two files, the archive never asked
+        self.assertTrue((self.root / "models" / ".done-model.bin").exists())
+
+    def test_the_archive_is_the_second_source(self):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:bz2") as t:
+            info = tarfile.TarInfo("pack/model.onnx")
+            info.size = 5
+            t.addfile(info, io.BytesIO(b"model"))
+        body = buf.getvalue()
+        url, asked = self.serve(body, cuts=0)
+        said = io.StringIO()
+        with self.fixed(url.removesuffix("model.bin"), "0" * 64), \
+                mock.patch.dict(sm.SHA256, {"model.bin": hashlib.sha256(body).hexdigest()}), redirect_stdout(said):
+            sm.install(url, self.root / "models", "tar")
+        self.assertEqual((self.root / "models" / "pack" / "model.onnx").read_bytes(), b"model")
+        self.assertIn("trying the release page", said.getvalue())
+        self.assertFalse((self.root / "models" / "model.bin" / "encoder.int8.onnx").exists())
 
     def test_a_damaged_archive_is_fetched_again_on_the_next_try(self):
         for kind in ("tar", "zip"):

@@ -2,10 +2,14 @@
 history, fake capture, fake es.exe. Nothing here touches the real PC."""
 import base64
 import logging
+import os
+import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -463,7 +467,7 @@ class LockClipShotFindTests(unittest.TestCase):
                 run=lambda a, timeout=8.0: seen.append(a) or (0, listing.encode()),
                 open_path=lambda p: opened.append(p))
         out = run("find_file", {"query": "resume pdf"})
-        self.assertEqual(seen[0][1:], ["-n", "40", "-sort", "date-modified-descending", "resume", "ext:pdf"])
+        self.assertEqual(seen[0][1:], ["-n", "1000", "-sort", "date-modified-descending", "resume", "ext:pdf"])
         self.assertIn("1. Resume 2026.pdf  (E:\\Docs)", out)
         self.assertIn("5. resume v3.pdf  (D:\\b)", out)
         self.assertNotIn("AppData", out)
@@ -471,6 +475,96 @@ class LockClipShotFindTests(unittest.TestCase):
         self.assertEqual(run("find_file", {"open": 2}), "Opened Resume.pdf.")
         self.assertEqual(opened, ["E:\\Docs\\Resume.pdf"])
         self.assertEqual(run("find_file", {"open": 9}), "I found 5: say a number from 1 to 5.")
+
+    def test_window_picture_keeps_to_the_screens(self):
+        rects = []
+        for r, want in (((-32000, -32000, -31840, -31972), None),           # minimised
+                        ((5700, 900, 6100, 1200), (5700, 900, 5760, 1086))):   # partly off the screens
+            _enable(window_rect=lambda h, r=r: r, capture=lambda r: rects.append(r) or np.zeros((2, 2, 3), np.uint8),
+                    pictures=lambda: Path("Q:/nowhere"), write=lambda p, b: None)
+            out = run("screenshot", {"target": "window"})
+            if want is None:
+                self.assertIn("isn't on a screen", out)
+                self.assertEqual(rects, [])
+            else:
+                self.assertEqual(rects, [want])
+
+    def test_find_by_a_loosely_said_name(self):
+        self.assertEqual(pc._es_terms("chapter two pdf"), ["chapter", "two|2", "ext:pdf"])
+        self.assertEqual(pc._es_terms("chapter 2 pdf"), ["chapter", "2|two", "ext:pdf"])
+        self.assertEqual(pc._es_terms("arjun's notes"), ["arjun", "notes"])
+
+    def test_find_offers_the_closest_when_a_word_is_wrong(self):
+        from jarvis import files
+        names = ["E:\\Docs\\Harbour Hotel valuation.pdf", "E:\\Docs\\Hotel bill.txt", "E:\\Docs\\Valuation basics.pdf"]
+        index = mock.Mock()
+        index.search.return_value = [files.Hit(p, False, 1.0) for p in names]
+        opened = []
+        with mock.patch.object(files, "SHARED", index):
+            _enable(es_path=lambda: "C:/Everything/es.exe", run=lambda a, timeout=8.0: (0, b""),
+                    open_path=lambda p: opened.append(p))
+            out = run("find_file", {"query": "harbor hotel valuation pdf"})
+            self.assertIn("The closest:\n1. Harbour Hotel valuation.pdf", out)
+            self.assertNotIn("basics", out)
+            self.assertNotIn("bill", out)
+            run("find_file", {"open": 1})
+            self.assertEqual(opened, names[:1])
+            self.assertIsInstance(run("find_file", {"query": "zebra pdf"}), tools.Failed)
+
+    def test_a_found_file_that_is_gone_says_so(self):
+        self.assertEqual(pc._open_path_real("Q:\\nowhere\\Resume.pdf"), "Resume.pdf isn't there any more.")
+
+    def test_open_the_last_download(self):
+        for text, kind in (("open the last download", ""), ("Open my latest download.", ""),
+                           ("open the last file I downloaded", ""), ("open the most recent downloaded file", ""),
+                           ("open the last PDF I downloaded", "pdf"), ("open what I just downloaded", "")):
+            with self.subTest(text=text):
+                self.assertEqual(pc.match(text, text), ("find_file", {"latest": True, "kind": kind}))
+        for text in ("open the downloads folder", "open the last tab", "download the last file",
+                     "open the last download folder"):
+            with self.subTest(text=text):
+                self.assertIsNone(pc.match(text))
+        self.assertIsNone(pc.match("open the last download", "open the last tab"))
+        with tempfile.TemporaryDirectory() as d:
+            opened = []
+            _enable(downloads=lambda: d, open_path=lambda p: opened.append(Path(p).name))
+            latest = {"latest": True, "kind": ""}
+            self.assertIn("no file", run("find_file", latest))
+
+            def put(name, ahead, data=b"x"):
+                (Path(d) / name).write_bytes(data)
+                t = time.time() + ahead
+                os.utime(Path(d) / name, (t, t))
+            put("old.pdf", 10), put("song.mp3", 20)
+            self.assertEqual(run("find_file", latest), "Opened song.mp3.")
+            self.assertEqual(run("find_file", {"latest": True, "kind": "pdf"}), "Opened old.pdf.")
+            put("setup.exe", 30)
+            self.assertIn("setup.exe. I only open", run("find_file", latest))
+            put("film.mkv.crdownload", 40)
+            self.assertIn("isn't finished", run("find_file", latest))
+            self.assertEqual(opened, ["song.mp3", "old.pdf"])
+            # An unfinished film is no reason to hold back the PDF; an unfinished PDF is.
+            self.assertEqual(run("find_file", {"latest": True, "kind": "pdf"}), "Opened old.pdf.")
+            put("bill.pdf.crdownload", 50)
+            self.assertIn("isn't finished", run("find_file", {"latest": True, "kind": "pdf"}))
+
+    def test_the_last_download_is_never_a_lock_hidden_empty_or_temp_file(self):
+        import ctypes
+        with tempfile.TemporaryDirectory() as d:
+            opened = []
+            _enable(downloads=lambda: d, open_path=lambda p: opened.append(Path(p).name))
+            for ahead, (name, data) in enumerate((("Report.docx", b"x"), ("~$Report.docx", b"x"), ("empty.pdf", b""),
+                                                  ("half.tmp", b"x"), ("secret.txt", b"x")), 1):
+                if name == "secret.txt" and sys.platform != "win32":
+                    continue                             # the hidden attribute is Windows only
+                p = Path(d) / name
+                p.write_bytes(data)
+                os.utime(p, (time.time() + 10 * ahead,) * 2)
+            if sys.platform == "win32":
+                self.assertTrue(ctypes.windll.kernel32.SetFileAttributesW(str(Path(d) / "secret.txt"), 2))
+            run("find_file", {"latest": True, "kind": ""})
+            run("find_file", {"latest": True, "kind": "word"})
+            self.assertEqual(opened, ["Report.docx"] * 2)
 
     def test_find_refuses_programs(self):
         _enable(es_path=lambda: "C:/Everything/es.exe",

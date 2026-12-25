@@ -18,7 +18,7 @@ import numpy as np
 import sherpa_onnx
 import sounddevice as sd
 
-from .config import DATA_DIR, ROOT, load_config
+from .config import DATA_DIR, ROOT, final_dirs, load_config
 from .listener import open_mic
 from .overlay import Overlay
 from .testaudio import write_wav
@@ -108,7 +108,7 @@ def _boost(a: np.ndarray) -> np.ndarray:
 def score(cfg: dict, takes: dict[str, list[np.ndarray]]) -> dict:
     from livekit.wakeword import WakeWordModel
     ww = WakeWordModel(models=[ROOT / cfg["wake"]["model"]])
-    fd = ROOT / cfg["stt"]["final_dir"]
+    fd = final_dirs(cfg["stt"])[0]
     parakeet = sherpa_onnx.OfflineRecognizer.from_transducer(
         encoder=str(fd / "encoder.int8.onnx"), decoder=str(fd / "decoder.int8.onnx"),
         joiner=str(fd / "joiner.int8.onnx"), tokens=str(fd / "tokens.txt"),

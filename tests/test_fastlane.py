@@ -3,6 +3,7 @@ target, the second hearing, TV lines, timing, the snapshot and the fast_media pl
 Fakes only: no real media sessions, windows, keys or volume."""
 import logging
 import unittest
+from dataclasses import replace
 from unittest import mock
 
 from jarvis import browser, control, fastlane, media, tools
@@ -211,7 +212,7 @@ class TargetTest(unittest.TestCase):
 
     def test_seek_seconds_are_what_the_presses_do(self):
         self.assertEqual(d("skip 25 seconds", st(YT))[1]["seconds"], 30)
-        self.assertEqual(d("skip 10 minutes", st(YT))[1]["seconds"], 300)   # 30 presses
+        self.assertEqual(d("skip 10 minutes", st(YT))[1]["seconds"], 600)   # the box: 300 s at most
         self.assertEqual(d("skip 3 seconds", st(SP))[1]["seconds"], 5)
         self.assertEqual(d("forward 45 seconds", st(PV))[1],
                          {"app": "prime", "action": "forward", "value": 50})
@@ -272,12 +273,13 @@ class SecondHearingTest(unittest.TestCase):
         self.assertEqual(d("pause", st(YT), alt="Pause."), ("media", {"action": "pause"}))
         self.assertEqual(d("pause netflix", st(NF, SP), alt="pause"),
                          ("media", {"action": "pause", "app": "netflix"}))
-        for alt in ("How was the video?", "pause spotify", "skip 20 seconds", "posture",
-                    "volume 50", "pours"):
-            text = "skip 30 seconds" if alt.startswith("skip") else \
-                "volume 40" if alt.startswith("volume") else "pause netflix" \
-                if alt == "pause spotify" else "pause"
+        for text, alt in (("pause netflix", "pause spotify"), ("volume 40", "volume 50"),
+                          ("skip 30 seconds", "skip 20 seconds")):
             self.assertIsNone(d(text, st(NF), alt=alt), (text, alt))
+        # Words that ask for nothing don't count (2026-12-25; OneClearHearingTest).
+        for alt in ("posture", "pours"):
+            self.assertEqual(d("pause", st(NF), alt=alt), ("media", {"action": "pause"}), alt)
+        self.assertIsNone(d("pause", st(NF), alt="How was the video?"))
         self.assertEqual(d("pause", st(YT), alt="   "), ("media", {"action": "pause"}))
 
 
@@ -443,6 +445,8 @@ class FakeMS:
 
     def act(self, cmd, s):
         self.done.append((cmd, s.title))
+        now = {"pause": "Paused", "play": "Playing"}.get(cmd)      # Windows' list follows
+        self._s = [replace(x, status=now) if now and x == s else x for x in self._s]
         return self.works
 
     def pause(self, ss):
@@ -529,6 +533,78 @@ class PlanTest(unittest.TestCase):
             [Session("Brave", "Paused", "The Boys")], {"app": "prime", "action": "play"},
             titles=["Prime Video: The Boys - Brave"])
         fs.assert_not_called()
+
+
+class OneClearHearingTest(unittest.TestCase):
+    """25 Dec 2026: one clear hearing, one garbled. The clear request stands, unless the
+    other hearing asks for something itself."""
+    PAUSE = ("media", {"action": "pause"})
+
+    def setUp(self):
+        fastlane.enable({})
+
+    def check(self, state, cases):
+        for text, alt, want in cases:
+            with self.subTest(text=text, alt=alt):
+                self.assertEqual(d(text, state, alt), want)
+
+    def test_what_plays(self):
+        level = ("volume", {"direction": "set", "level": 45})
+        self.check(st(NF, **NF_FRONT), [
+            ("Pause Netflix.", "How was Netflix?", self.PAUSE),
+            ("Boss!", "Pause", self.PAUSE),
+            ("What a goal! Pause the video.", "Pause the video.", self.PAUSE),
+            ("Uh, pause the video.", "Pause the video.", self.PAUSE),
+            ("Set volume to 45.", "Sat volume at forty five", level),
+            ("Pause.", "Don't pause it.", None), ("Pause.", "Close it.", None),
+            ("Pause.", "Pause and remember the milk.", None),
+            ("Pause Netflix.", "Close Netflix.", None),
+            ("Pause Netflix.", "Pause Spotify.", None),
+            ("Great boss!", "Pause", None), ("Close", "Pause", None),
+            ("Open Brave. Pause the video.", "Pause the video.", None),
+            # A volume misheard is loud: both must say the number.
+            ("Set volume to 45.", "Set volume to 54.", None),
+            ("Set volume to 45.", "Sad volume today.", None)])
+
+    def test_play_must_sound_like_play(self):
+        play = ("media", {"action": "play"})
+        self.check(st(off(NF), **NF_FRONT), [
+            ("Play Netflix.", "Play Netflicks.", play),
+            ("Play Netflix.", "in our streets.", None), ("Play Netflix.", "No.", None),
+            ("Play Netflix.", "Cancel Netflix.", None), ("Play Netflix.", "I hate Netflix", None),
+            ("Play music.", "No music.", None), ("Play Spotify.", "Baby is sleeping.", None),
+            # A bare "play" is never taken from one hearing.
+            ("Play.", "Lee.", None), ("Play.", "Later.", None), ("Play.", "Hey.", None),
+            ("Play.", "Play it cool man", None),
+            ("Play Netflix.", "Don't play Netflix.", None)])
+
+    def test_the_review_of_25_december(self):
+        """Pairs that acted though the other hearing said no, asked, or meant another thing."""
+        yes = ("app_control", {"app": "netflix", "action": "next_episode"})
+        self.check(st(NF, **NF_FRONT), [
+            ("Set volume to 80.", "Set brightness to 80.", None),
+            ("Set volume to 80.", "My grandma is 80.", None),
+            ("Turn it up.", "Turn it off.", None),
+            ("Next.", "Nest", yes), ("Next.", "No, wait.", None), ("Next.", "No.", None),
+            ("Next.", "What's next?", None), ("Next.", "Baby is sleeping.", None),
+            ("Next song.", "What's the next song?", None),
+            ("Next song.", "I love the next song", None),
+            ("Pause Netflix.", "Should I pause Netflix?", None),
+            ("Pause.", "Was he there?", None),
+            ("Skip this.", "Unskip this", None), ("Mute.", "It's raining.", None)])
+
+    def test_a_request_followed_by_talk(self):
+        """Heard the same twice: only words said to Jarvis may follow the request."""
+        for text, want in (("Next. That is what she wanted.", False),
+                           ("Pause the video. She said it is late.", False),
+                           ("Wait. Pause the video.", False),
+                           ("Pause the video. Thanks, Jarvis.", True),
+                           ("What a goal! Pause the video.", True)):
+            with self.subTest(text=text):
+                self.assertEqual(d(text, st(NF, **NF_FRONT), text), self.PAUSE if want else None)
+
+    def test_play_spotify_when_it_is_closed(self):
+        self.assertEqual(d("Play Spotify.", st()), ("spotify_resume", {}))
 
 
 if __name__ == "__main__":

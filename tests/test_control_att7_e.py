@@ -523,6 +523,27 @@ class SideOrders(Orders):
                 self.idle()
                 self.assertEqual(self.app.control.session.waiting, [])
 
+    def test_what_is_next_stays_in_the_box_while_it_waits(self):
+        """25 Dec 2026: the next step of the order that ran wrote over "Next: ...", and the wait looked like deafness."""
+        self.runs()
+        self.claude.replies["close notepad"] = [[("close", {"ids": ["w5"]})]]
+        self.say("close notepad")
+        n = len(self.box.calls)
+        self.talk.working("Reading the page", "explain this page")       # a step says what it does
+        self.app.control._show_state()                                   # the note's time is over
+        shown = [c for c in self.box.calls[n:] if c[0] in ("working", "thinking", "control")]
+        self.assertGreaterEqual(len(shown), 2)
+        for c in shown:
+            self.assertIn("Next: close notepad", " ".join(map(str, c[1:])))
+        self.talk.answer_up = True                                       # one line, beside the answer
+        self.talk.working("Reading the page", "explain this page")
+        self.assertEqual(self.box.of("control")[-1], ("control", "working", "Reading the page. Next: close notepad"))
+        self.talk.answer_up = False
+        self.idle()
+        n = len(self.box.calls)
+        self.talk.working("Reading the page", "explain this page")       # nothing waits: nothing is added
+        self.assertEqual(self.box.calls[n:], [("working", "Reading the page", "explain this page")])
+
     def test_a_side_order_never_does_what_cant_be_taken_back(self):
         self.runs()
         for name in ("close", "delete_files", "screen_task", "type_text", "click", "email_draft", "open", "press_keys"):

@@ -349,6 +349,19 @@ _PASS_END = re.compile(rf"(?<!forgot )(?<!forgotten ){_PW}[^\w\n]*$", re.I)
 _PASS_ALONE = re.compile(r"^\W{0,3}(?P<x>(?=\S*\d)(?=\S*[^\W\d])\S{6,}|(?-i:[a-z]{4}(?: [a-z]{4}){3}))"
                          r"(?:\s+\d{1,2}:\d\d.{0,3})?$")
 _PASS_ANSWER = re.compile(r"^\W{0,3}(?P<x>[^\s|]{5,})(?:\s+\d{1,2}:\d\d.{0,3})?$")
+# Named by nothing, but beside a user name or an address: "HDFC login ravi / Rosewood@99" (2026-12-25). Only what is
+# built like one: 8 to 32 letters, small, capital, a digit and a sign, and nothing of a link, a path or a version.
+_PASS_PAIR = re.compile(
+    r"(?:\b(?:log ?in|sign ?in|user ?(?:name|id)?|creds?|credentials)\b\W{1,3}(?:(?!(?:to|for|with|on|at|in|and|the|page|issue|help|your|error|guide|manual|agent|interface|form|group|story)\b)"
+    r"[\w.+-]{1,40})|(?<![\w.+-])[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,4})\s{0,3}(?:[/|,:\u2013-]|\s)\s{0,3}"
+    r"(?P<x>(?-i:(?=\S*[a-z])(?=\S*[A-Z])(?=\S*\d)(?=\S*[@#$!%^&*?])[\w@#$!%^&*?+=.~-]{8,32}))(?=$|[\s,;|)])", re.I)
+_OFFICE = re.compile(r"v?\d+\.\d|(?:office|microsoft|m)@?365|.*@[\w-]+\.[a-z]{2,}$", re.I)
+# Ordinary words of that build: a document's number in groups ("Invoice#2026-12") and a named program with its version
+# ("Python3.13!"). Only these names, spelled so: "Order#2026" or "Rosewood3.13!" could be a password and stays hidden.
+_NO_PASSWORD = re.compile(
+    r"(?:Invoice|Order|Ticket|Receipt|Booking|Shipment|Request|Quote|Claim)#\d{2,}(?:-\d{1,6}){1,3}[.!?]?|"
+    r"(?:Python|PyTorch|OpenSSL|OAuth|OpenID|NodeJS|Node\.js|Java|JavaScript|TypeScript|Django|Laravel|Angular|React|Android|Ubuntu|Debian|"
+    r"Windows|MacOS|macOS|iOS|Chrome|Firefox|MySQL|PostgreSQL|MongoDB|Kubernetes)-?\d{1,3}(?:\.\d{1,3}){1,3}[.!?]{1,3}")
 _NOT_READ = ("(its value", "(empty", "(filled in", "[hidden", "[code", "[card", "[number", "[key")
 _PLAIN = set("""wrong incorrect not too weak strong required expired about changed changing reset being the your
     a an invalid correct safe case case-sensitive now still never going set stored saved protected due old same
@@ -774,6 +787,7 @@ class Hide:
             len(words) > 2 and words[0] in _MAY_START and not _PROSE & set(words)))
 
     def _passwords(self, t: str) -> str:
+        t = self._swap(_PASS_PAIR, t, "[hidden]", lambda m, raw: not (_OFFICE.match(raw) or _NO_PASSWORD.fullmatch(raw)))
         low = t.lower()
         if not any(w in low for w in ("pass", "pwd", "pw", "\u092a\u093e\u0938")):
             return t
@@ -1099,8 +1113,8 @@ class Hide:
 def mask(text: str, private: bool = False, inbox: bool = False) -> str:
     """One text without its secrets. inbox: words of a mail, a chat, an SMS or a notification.
 
-    Known limit: a password that nothing names ("HDFC login ravi / Rosewood@99" in Notepad) is not
-    seen. Only a word such as password, pass or pwd beside it says what it is."""
+    Known limit: a password that nothing names is seen only right after a login name or an address, and only with a
+    small letter, a capital, a digit and a sign in it (_PASS_PAIR). "ravi rosewood99" stays."""
     return Hide(private, inbox)(text)
 
 

@@ -386,6 +386,12 @@ class JudgeWordsTest(unittest.TestCase):
         with mock.patch("jarvis.extras.match", return_value=("screenshot", {})):
             self.assertIsNotNone(control_live.judge("take a screenshot"))
 
+    def test_a_misheard_close_is_not_surely_the_room(self):
+        for t in ("clothes calculator", "Clothes the calculator.", "please clothes notepad"):
+            self.assertFalse(control_live.sure_room(t), t)
+        for t in ("clothes are in the machine", "my clothes are wet", "put the clothes in the machine", "clothes on the bed please"):
+            self.assertTrue(control_live.sure_room(t), t)
+
     def test_talk_to_people_in_the_room_is_no_request(self):
         for t in ("Turn off the fan", "Can you open the door?", "Send me the file by evening",
                   "Put the plates on the table", "darwaza band karo", "khana laga do"):

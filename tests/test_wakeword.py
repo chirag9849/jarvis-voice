@@ -150,7 +150,8 @@ class RuleMathTest(unittest.TestCase):
         opened = []
         real = np.load
         fake = types.ModuleType("openwakeword.utils")
-        fake.AudioFeatures = lambda **k: None          # the streaming extractor isn't used here
+        # the streaming extractor isn't used here
+        fake.AudioFeatures = lambda **k: types.SimpleNamespace(raw_data_buffer=[])
         mods = {"openwakeword": types.ModuleType("openwakeword"), "openwakeword.utils": fake}
 
         def spy(*a, **k):

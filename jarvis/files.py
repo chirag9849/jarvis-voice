@@ -1,7 +1,10 @@
 """Jarvis's own index of folders and media/document files on the fixed drives.
 
 Built by walking the drives in the background (skipping Windows, program
-folders, AppData, caches and the like) and saved to data/file_index.tsv.
+folders, AppData, caches and the like) and saved to data/file_index.tsv. The saved copy
+answers at once after a start; an old one is refreshed by listing only the folders
+whose own time changed (all drives here are NTFS, where adding, removing or renaming
+in a folder changes it), and every folder again once a week.
 Nothing keeps running after Jarvis shuts down.
 
 Safety: only files with the extensions below are ever indexed, so Jarvis can
@@ -16,6 +19,7 @@ import re
 import string
 import threading
 import time
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -24,6 +28,7 @@ from .config import DATA_DIR
 log = logging.getLogger("jarvis")
 INDEX = DATA_DIR / "file_index.tsv"
 MAX_AGE_S = 6 * 3600
+GONE_AGE_S = 600          # 2026-12-25: a gone entry rescans at most this often
 
 VIDEO = {".mp4", ".mkv", ".avi", ".mov", ".wmv", ".webm", ".m4v", ".flv", ".mpg", ".mpeg", ".ts"}
 AUDIO = {".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wma"}
@@ -37,6 +42,18 @@ SKIP_NAMES = {
     "venv", ".cache", ".conda", "anaconda3", "miniconda3", ".nuget", ".gradle", ".m2",
     "steamapps", "windowsapps", "intel", "amd", "nvidia", "drivers", "$sysreset", "onedrivetemp",
 }
+# 2026-12-25: skipped only right inside this folder. Android's build\\intermediates made up 40%
+# of his index; a folder of his own with that name is kept.
+SKIP_UNDER = {"intermediates": "build"}
+# 2026-12-25: every folder is listed again this often (a program can set a folder's time
+# back), and at once when what is kept changes (RULES, in the saved copy's first line).
+FULL_S = 7 * 86400
+RULES = str(zlib.crc32(repr((sorted(SAFE_EXT), sorted(SKIP_NAMES), SKIP_UNDER)).encode()))
+END = "end"              # the last line, with how many came before it
+# 2026-12-25: the walk rests REST_S after every WORK_S. Not a low thread priority: such a
+# walk can hold Python's one lock while it waits its turn on a busy PC (measured: other
+# threads up to 48 ms late, against 5 ms with pauses).
+WORK_S, REST_S = 0.1, 0.025
 STOP = {"my", "the", "a", "an", "folder", "file", "files", "video", "videos", "movie", "film",
         "open", "play", "from", "in", "on", "of", "and", "please", "drive", "directory", "show"}
 VIDEO_WORDS = {"video", "videos", "movie", "film", "episode", "clip", "recording", "season"}
@@ -48,6 +65,7 @@ HOME = str(Path.home()).lower()
 NUMBERS = {w: i for i, w in enumerate(
     "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
     "fifteen sixteen seventeen eighteen nineteen twenty".split())}
+NUMBER_WORD = {str(i): w for w, i in NUMBERS.items()}
 
 
 def _episode_tokens(words: list[str]) -> list[str]:
@@ -97,6 +115,17 @@ def drive_letters() -> list[str]:
 
 def _tokens(text: str) -> list[str]:
     return [t for t in re.split(r"[^a-z0-9]+", text.lower()) if t]
+
+
+def _name_tokens(name: str) -> list[str]:
+    """A name's words with its numbers as digits, as _episode_tokens makes his (2026-12-25:
+    "Brooklyn Nine-Nine season 1 episode 3" never found Brooklyn.Nine-Nine.S01E03)."""
+    return [str(NUMBERS.get(t, t)) for t in _tokens(name)]
+
+
+def _heads(words: list[str]) -> list[str]:
+    """How a name with one of these words may begin it ("9": also "nine")."""
+    return [w[:4] for w in words] + [NUMBER_WORD[w][:4] for w in words if w in NUMBER_WORD]
 
 
 def _sing(word: str) -> str:
@@ -173,20 +202,27 @@ SHARED: "FileIndex | None" = None
 
 
 class FileIndex:
+    # Is a path still there? Asked before the saved copy's answer is used (2026-12-25).
+    there = staticmethod(os.path.exists)
+    _full_at = 0.0           # when every folder was last listed
+    _rested = 0.0
+    damaged = False          # the saved copy: built again at once
+
     def __init__(self) -> None:
         global SHARED
         self.entries: list[tuple[str, bool, str, float]] = []   # path, is_dir, name_lower, mtime
         self._lock = threading.Lock()
         self.building = False
-        if INDEX.exists():
-            self._load()
+        self._load()
         SHARED = self
 
     # ---- building ---------------------------------------------------------
 
     def refresh_in_background(self, force: bool = False) -> None:
-        stale = not INDEX.exists() or time.time() - INDEX.stat().st_mtime > MAX_AGE_S
+        # Nothing loaded (no saved copy, or a damaged one) is stale whatever its date.
+        stale = self.damaged or not self.entries or time.time() - INDEX.stat().st_mtime > MAX_AGE_S
         if (force or stale) and not self.building:
+            self.building = True     # here, so a second ask can't start a second walk
             threading.Thread(target=self.build, daemon=True, name="file-index").start()
 
     def build(self) -> int:
@@ -194,26 +230,54 @@ class FileIndex:
         t0 = time.time()
         out: list[tuple[str, bool, str, float]] = []
         try:
+            full = t0 - self._full_at >= FULL_S
+            known = {} if full else self._listings()
+            full_at = t0 if full else self._full_at
             for root in _fixed_drives():
-                self._walk(root, out, depth=0)
+                self._walk(root, out, 0, known)
             DATA_DIR.mkdir(exist_ok=True)
             tmp = INDEX.with_suffix(".tmp")
-            with tmp.open("w", encoding="utf-8") as f:
+            # surrogatepass: one oddly named file must not stop the whole save.
+            with tmp.open("w", encoding="utf-8", errors="surrogatepass") as f:
+                f.write(f"#\t{full_at:.0f}\t{RULES}\n")
                 for p, d, _, m in out:
-                    f.write(f"{'D' if d else 'F'}\t{m:.0f}\t{p}\n")
+                    # A folder's time to the last digit: the next refresh compares it.
+                    f.write(f"D\t{m!r}\t{p}\n" if d else f"F\t{m:.0f}\t{p}\n")
+                f.write(f"#\t{len(out)}\t{END}\n")
             tmp.replace(INDEX)
             with self._lock:
                 self.entries = out
-            log.info("file index: %d entries in %.1f s", len(out), time.time() - t0)
+            self._full_at, self.damaged = full_at, False
+            log.info("file index: %d entries in %.1f s (%s)", len(out), time.time() - t0,
+                     "every folder listed" if full else "changed folders listed")
         except Exception:
             log.exception("file index build failed")
         finally:
             self.building = False
         return len(out)
 
-    def _walk(self, path: str, out: list, depth: int) -> None:
+    def _listings(self) -> dict[str, tuple[float, list]]:
+        """folder -> (its time, what was in it), from the index held now."""
+        with self._lock:
+            entries = self.entries
+        known = {p: (m, []) for p, d, _, m in entries if d and m}
+        for e in entries:
+            up = known.get(os.path.dirname(e[0]))
+            if up:
+                up[1].append(e)
+        return known
+
+    def _rest(self) -> None:
+        if time.perf_counter() - self._rested >= WORK_S:
+            time.sleep(REST_S)
+            self._rested = time.perf_counter()
+
+    def _walk(self, path: str, out: list, depth: int, known: dict) -> bool:
+        """List a folder into out, sub-folders included. False: not all of it could be read."""
         if depth > 12 or os.path.normcase(path) == os.path.normcase(str(DATA_DIR.parent)):
-            return   # skip Jarvis's own folder
+            return True   # skip Jarvis's own folder
+        self._rest()
+        complete = True
         try:
             with os.scandir(path) as it:
                 for e in it:
@@ -221,24 +285,80 @@ class FileIndex:
                     low = name.lower()
                     try:
                         if e.is_dir(follow_symlinks=False):
-                            if low in SKIP_NAMES or name.startswith((".", "$")):
+                            if low in SKIP_NAMES or name.startswith((".", "$")) or (
+                                    low in SKIP_UNDER and
+                                    os.path.basename(path).lower() == SKIP_UNDER[low]):
                                 continue
-                            out.append((e.path, True, low, e.stat(follow_symlinks=False).st_mtime))
-                            self._walk(e.path, out, depth + 1)
+                            self._folder(e.path, low, out, depth + 1, known)
                         elif os.path.splitext(low)[1] in SAFE_EXT:
                             out.append((e.path, False, low, e.stat(follow_symlinks=False).st_mtime))
                     except OSError:
-                        continue
+                        complete = False
         except OSError:
-            return
+            return False
+        return complete
+
+    def _folder(self, path: str, low: str, out: list, depth: int, known: dict) -> None:
+        """A folder's row, then what is in it. Its time is asked of the folder itself (the
+        one its parent lists can be old) before it is listed, so a change during the walk is
+        seen next time. Unchanged: the same names are in it, so it isn't listed again, but
+        each sub-folder is still asked (a change deeper down doesn't show up here)."""
+        try:
+            mtime = os.stat(path).st_mtime
+        except OSError:
+            mtime = 0.0
+        at = len(out)
+        out.append((path, True, low, mtime))
+        old = known.get(path)
+        if old and old[0] == mtime:
+            self._rest()
+            for e in old[1]:
+                if e[1]:
+                    self._folder(e[0], e[2], out, depth + 1, known)
+                else:
+                    out.append(e)        # the same tuple: no second copy in memory
+        elif not self._walk(path, out, depth, known):
+            out[at] = (path, True, low, 0.0)      # read it again next time
 
     def _load(self) -> None:
-        out = []
-        with INDEX.open(encoding="utf-8") as f:
-            for line in f:
-                kind, m, p = line.rstrip("\n").split("\t", 2)
-                out.append((p, kind == "D", os.path.basename(p).lower(), float(m)))
+        """The saved copy. None or a damaged one is built again (it used to stop Jarvis
+        starting); the good lines of a damaged one answer until then."""
+        out, whole = [], True
+        try:
+            with INDEX.open("rb") as f:          # by line: one bad byte costs one line
+                for line in f:
+                    try:
+                        kind, m, p = line.decode("utf-8", "surrogatepass").rstrip("\r\n").split("\t", 2)
+                        if kind == "#" and p == END:
+                            whole = int(m) == len(out)
+                            continue
+                        if kind == "#":
+                            whole = False        # until its last line: a cut file misses files
+                            self._full_at = float(m) if p == RULES else 0.0
+                            continue
+                        out.append((p, kind == "D", os.path.basename(p).lower(), float(m)))
+                    except ValueError:       # a damaged line: the others still answer
+                        self.damaged = True
+            self.damaged = self.damaged or not whole
+        except FileNotFoundError:
+            out = []
+        except (OSError, ValueError):
+            log.warning("file index: the saved copy can't be read; building it again", exc_info=True)
+            out, self.damaged = [], True
+        if self.damaged:
+            self._full_at = 0.0              # every folder again
         self.entries = out
+
+    def _gone(self) -> None:
+        """Something in the index is no longer on disk: look again, quietly. Not for a copy
+        just made: a path Windows lists but can't check would rescan on every search."""
+        try:
+            if time.time() - INDEX.stat().st_mtime < GONE_AGE_S:
+                return
+        except OSError:
+            return                       # no saved copy: the start's own walk makes one
+        log.info("file index: a saved entry is gone; looking again")
+        self.refresh_in_background(force=True)
 
     # ---- searching ----------------------------------------------------------
 
@@ -259,6 +379,7 @@ class FileIndex:
         if episode:
             want_video = True
         sq = [_sing(w) for w in q]
+        heads = _heads(q)
         phrase = " ".join(_sing(w) for w in q if w != episode)
         root = f"{drive}:\\".lower() if drive else ""
         now = time.time()
@@ -275,11 +396,11 @@ class FileIndex:
                 continue
             # Cheap prefilter; for episodes the show name may only be in the folder.
             hay = low_path if episode else name
-            if not any(w[:4] in hay for w in q):
+            if not any(h in hay for h in heads):
                 continue
-            ntoks = _tokens(os.path.splitext(name)[0] if not is_dir else name)
+            ntoks = _name_tokens(os.path.splitext(name)[0] if not is_dir else name)
             if episode:
-                ntoks = ntoks + _tokens(os.path.dirname(low_path).rsplit("\\", 1)[-1])
+                ntoks = ntoks + _name_tokens(os.path.dirname(low_path).rsplit("\\", 1)[-1])
                 if not any(t == episode or t.startswith(episode) or episode in t for t in ntoks):
                     continue
             stoks = [_sing(t) for t in ntoks]
@@ -320,7 +441,18 @@ class FileIndex:
                 score -= 0.3
             hits.append(Hit(path, is_dir, score, full, exact))
         hits.sort(key=lambda h: h.score, reverse=True)
-        return hits[:limit]
+        found: list[Hit] = []
+        gone = False
+        for h in hits:
+            if len(found) >= limit:
+                break
+            if self.there(h.path):
+                found.append(h)
+            else:
+                gone = True
+        if gone:
+            self._gone()
+        return found
 
     def folder_for(self, text: str) -> str | None:
         """The one folder a spoken place means, or None when that isn't clear. Stricter
@@ -337,20 +469,21 @@ class FileIndex:
             return w in toks or (len(w) > 3 and any(t.startswith(w) for t in toks))
         root = f"{drive}:\\".lower() if drive else ""
         last = words[-1]
+        heads = _heads([last])
         with self._lock:
             entries = self.entries
         good, exact = [], []
         for path, is_dir, low, _ in entries:
-            if not is_dir or last[:4] not in low or (root and not path.lower().startswith(root)):
+            if not is_dir or not any(h in low for h in heads) or (root and not path.lower().startswith(root)):
                 continue
-            name = {_sing(t) for t in _tokens(low)}
+            name = {_sing(t) for t in _name_tokens(low)}
             if not has(name, last) or NOISY.search(path + "\\"):
                 continue
-            if all(has({_sing(t) for t in _tokens(path)}, w) for w in words):
+            if all(has({_sing(t) for t in _name_tokens(path)}, w) for w in words):
                 good.append(path)
                 if name <= set(words):
                     exact.append(path)
-        pick = exact or good
+        pick = [p for p in exact if self.there(p)] or [p for p in good if self.there(p)]
         return pick[0] if len(pick) == 1 else None
 
 
@@ -381,6 +514,9 @@ def next_episode(index: "FileIndex", last: str) -> str | None:
             if not all(t in toks for t in show):
                 continue
             same_folder = os.path.dirname(path).lower() == folder
+            if not index.there(path):
+                index._gone()
+                continue
             if best is None or same_folder:
                 best = path
                 if same_folder:
@@ -388,6 +524,31 @@ def next_episode(index: "FileIndex", last: str) -> str | None:
         if best:
             return best
     return None
+
+
+def next_in_folder(last: str) -> str | None:
+    """The video after `last` in its folder, numbers counted as numbers, for names without
+    S02E05. Only one named the same way (the same first word, or both start with a number):
+    never another film that just sorts next."""
+    folder, name = os.path.split(last)
+
+    def key(n: str) -> list:
+        return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", n.lower())]
+
+    def head(n: str) -> str:
+        m = re.match(r"\d+|[^\W\d_]*", n.lower())
+        return "#" if m[0].isdigit() else m[0]
+
+    def episode(n: str) -> object:
+        m = _EP.search(n)
+        return (int(m[1]), int(m[2])) if m else n      # another copy of it isn't "next"
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return None
+    later = [n for n in names if os.path.splitext(n)[1].lower() in VIDEO and head(n) == head(name)
+             and key(n) > key(name) and episode(n) != episode(name)]
+    return os.path.join(folder, min(later, key=key)) if later else None
 
 
 def safe_to_open(path: str) -> bool:

@@ -22,7 +22,8 @@ turn an id from THAT snapshot (at most MAX_AGE_S old) into the real tab (read ag
 the acting thread, matched by its UI Automation runtime id) or window handle (still
 open, same process). An id from another or an old snapshot never resolves.
 
-Time box: the window list is read on the snapshot's own thread; Brave's tabs on one
+Time box: the window list is read on the snapshot's own thread; the browser windows'
+accessibility names on a second one (_Names: a late name = no title); Brave's tabs on one
 long-lived reader thread (so browser's tab-strip cache keeps working), and the caller
 never waits more than the budget (BUDGET_S, 0.15 s): late tabs make a partial snapshot
 ("Brave tabs: not read in time"). A reader still stuck on an earlier read is skipped.
@@ -42,13 +43,15 @@ import re
 import threading
 import time
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from . import titlemask, whichbrowser
 
 log = logging.getLogger("jarvis.livestate")
 
 BUDGET_S = 0.15            # the longest a command waits for the snapshot
+NAMES_S = 0.3              # the longest a look waits for the browser windows' names (a command: NAMES_SHARE of its budget)
+NAMES_SHARE = 0.4
 MAX_AGE_S = 60.0           # an id older than this never resolves
 TEXT_MAX = 1500            # characters of the block in Claude's request
 TAB_TITLE_MAX = 56
@@ -73,6 +76,13 @@ PRIVATE = re.compile(r"\((?:incognito|private|inprivate)\)\s*$|\[inprivate\]|\bi
                      r"[-\u2013\u2014]\s*(?:private|incognito)(?: browsing| window)?\s*$|"
                      r"\bprivate browsing\s*$|^(?:new private tab|private window with tor|"
                      r"new incognito tab)\b", re.I)
+# How browsers mark a private window in other languages, and Tor: at the end of the title, or in brackets there.
+_PRIVATE_MARK = re.compile(
+    r"(?:[-\u2013\u2014(\[]\s*|^)(?:tor browser|(?:mozilla |firefox |brave |opera |google chrome |microsoft edge )*(?:\w+ )?"
+    r"(?:private|incognito|inprivate|inkognito\w*|inc[o\u00f3]gnit[oa]\w*|priv[e\u00e9]e?|privad[oa]|privat(?:e[rsn]?)?|anonym\w*|"
+    r"\u043f\u0440\u0438\u0432\u0430\u0442\u043d\w*|\u0438\u043d\u043a\u043e\u0433\u043d\u0438\u0442\u043e|\u9690\u79c1|\u65e0\u75d5|\u7121\u75d5|\u30b7\u30fc\u30af\u30ec\u30c3\u30c8|"
+    r"\u30d7\u30e9\u30a4\u30d9\u30fc\u30c8|\uc2dc\ud06c\ub9bf|\u0917\u0941\u092a\u094d\u0924|\u0928\u093f\u091c\u0940)"
+    r"(?: (?:browsing|window|tab|mode|with tor|fenster|modus|surfen|navigation|\w*\u0432\u043a\u043b\u0430\u0434\w*))*)\s*[)\]]?\s*$", re.I)
 # A Brave tab that only exists in a private window (its new-tab pages).
 PRIVATE_TAB = re.compile(r"^(?:new private tab|private window with tor|new incognito tab)\b",
                          re.I)
@@ -346,6 +356,68 @@ class _Reader:
 _READER = _Reader()
 
 
+class _Names:
+    """One long-lived thread for the browser windows' accessibility names (2026-12-25: on a busy PC the
+    first one took 247 ms on the snapshot's own thread, and Claude lost the whole window list). A window
+    stays what it is, so each is read once; one that can't be read is asked again."""
+
+    def __init__(self):
+        self._jobs: queue.Queue = queue.Queue()
+        self._thread: threading.Thread | None = None
+        self._news = threading.Condition()       # guards each world's _marks and _asked, too
+
+    def marks(self, world, here: list[tuple[int, int]], wait: float) -> dict[tuple[int, int], bool]:
+        """{(window, pid): does its name say private} of those known after at most `wait` seconds; a name
+        that comes later is there for the next look."""
+        with self._news:
+            known = world.__dict__.setdefault("_marks", {})
+            asked = world.__dict__.setdefault("_asked", {})       # being read: since when
+            for k in [k for k in known if k not in here]:
+                known.pop(k)
+            want = [k for k in here if k not in known]
+            for k in want:
+                if k not in asked:
+                    asked[k] = time.monotonic()
+                    self._put((world, k))
+            if want:                             # one that hangs isn't waited for at every look
+                left = min(wait, max(asked[k] for k in want) + NAMES_S - time.monotonic())
+                if not self._news.wait_for(lambda: not any(k in asked for k in want), max(0.0, left)):
+                    log.info("livestate: a browser window's name isn't read yet; it goes without its title")
+            return dict(known)
+
+    def ready(self, world) -> None:
+        """Load what the first read needs, before anybody waits for it."""
+        with self._news:
+            self._put((world, None))
+
+    def _put(self, job) -> None:
+        self._jobs.put(job)
+        if self._thread is None or not self._thread.is_alive():
+            self._thread = threading.Thread(target=self._loop, daemon=True, name="livestate-names")
+            self._thread.start()
+
+    def _loop(self) -> None:
+        keep = []                                # Windows' reader stays loaded as long as this thread lives
+        while True:
+            world, k = self._jobs.get()
+            name = ""
+            try:
+                if k is None:
+                    keep[:] = keep or [world.reader()]
+                    continue
+                name = world.name_of(k[0])
+            except Exception:
+                log.debug("livestate: couldn't read a window's name", exc_info=True)
+            with self._news:
+                world._asked.pop(k, None)
+                if name:
+                    world._marks[k] = private_mark(name)
+                self._news.notify_all()
+
+
+_NAMES = _Names()
+
+
 class _World:
     """The real calls (read-only, except the window actions at the end). Tests pass a
     fake with the same methods."""
@@ -382,6 +454,28 @@ class _World:
             self._exe.clear()
         self._exe[pid] = (t, exe)
         return exe
+
+    def name_of(self, hwnd: int) -> str:
+        """The window's accessibility name, "" when it can't be read (a window that hangs isn't asked)."""
+        try:
+            import ctypes
+
+            import uiautomation as auto
+            if ctypes.windll.user32.IsHungAppWindow(hwnd):
+                return ""
+            try:
+                keep = auto.UIAutomationInitializerInThread(debug=False)     # noqa: F841  (COM lives as long as it does)
+            except Exception:
+                pass                             # this thread has it already, in another way
+            return auto.ControlFromHandle(hwnd).Name or ""
+        except Exception:
+            log.debug("livestate: couldn't read a window's name", exc_info=True)
+            return ""
+
+    def reader(self):
+        """UI Automation, loaded for this thread as long as the result is kept."""
+        import uiautomation as auto
+        return auto.UIAutomationInitializerInThread(debug=False)
 
     def class_name(self, hwnd: int) -> str:
         import ctypes
@@ -465,9 +559,9 @@ class _World:
         return int(pid.value)
 
     # ---- window actions (window_op) ----
-    def show(self, hwnd: int, cmd: int) -> None:
-        import ctypes
-        ctypes.windll.user32.ShowWindow(hwnd, cmd)
+    def show(self, hwnd: int, cmd: int) -> bool:
+        from . import control
+        return control.show(hwnd, cmd)
 
     def bring_up(self, hwnd: int) -> bool:
         from . import winfocus
@@ -475,7 +569,7 @@ class _World:
 
     def move_to_screen(self, hwnd: int, number: int) -> str | None:
         from . import control
-        return control.move_to_monitor(hwnd, int(number))
+        return control.move_asked(hwnd, int(number))
 
 
 WORLD = _World()
@@ -491,8 +585,22 @@ def _app_name(exe: str, title: str) -> str:
         (exe.removesuffix(".exe").title() if exe else "App")
 
 
+def private_mark(*names: str) -> bool:
+    """Does a browser window's title or accessibility name say that it is private? Chromium says
+    "(Incognito)" only in the second. The one check, also for control_see and history."""
+    return any(PRIVATE.search(n or "") or _PRIVATE_MARK.search(n or "") for n in names)
+
+
 def _private(exe: str, title: str) -> bool:
-    return exe in BROWSER_EXES and bool(PRIVATE.search(title or ""))
+    return exe in BROWSER_EXES and private_mark(title)
+
+
+def _named_private(world, wins: list[tuple[int, int, str, str]], wait: float = NAMES_S) -> tuple[set[int], set[int]]:
+    """(the browser windows whose accessibility name says private, those whose name can't be read or isn't
+    read after `wait` seconds: nobody knows yet that these are ordinary)."""
+    here = [(h, pid) for h, pid, _, exe in wins if exe in BROWSER_EXES]
+    known = _NAMES.marks(world, here, wait)
+    return {h for h, pid in here if known.get((h, pid))}, {h for h, pid in here if (h, pid) not in known}
 
 
 def _listed(world, hwnd: int, pid: int, title: str, me: int) -> tuple[bool, str]:
@@ -520,9 +628,34 @@ def _listed(world, hwnd: int, pid: int, title: str, me: int) -> tuple[bool, str]
     return True, exe
 
 
-def build(world=None, deadline: float | None = None) -> Snapshot:
+def brave_windows(world) -> list[tuple[int, str]]:
+    """(window, title) of his browser's windows whose tabs may be read: none that is or may be private."""
+    wins = [(h, pid, t, whichbrowser.exe()) for h, pid, t in world.windows()
+            if _listed(world, h, pid, t, -1) == (True, whichbrowser.exe())]
+    private, unread = _named_private(world, wins)
+    return [(h, t) for h, _, t, _ in wins if h not in private | unread]
+
+
+def warm() -> None:
+    """At the start, in the background: load the reader and read the names of the browser windows that are
+    open, so that the first command finds them. Never raises."""
+    world = WORLD
+
+    def go() -> None:
+        try:
+            _NAMES.ready(world)
+            me = world.own_pid()
+            wins = [(h, pid, t, *_listed(world, h, pid, t, me)) for h, pid, t in world.windows()]
+            _named_private(world, [(h, pid, t, exe) for h, pid, t, ok, exe in wins if ok], 0.0)
+        except Exception:
+            log.debug("livestate: couldn't get the names ready", exc_info=True)
+    threading.Thread(target=go, daemon=True, name="livestate-warm").start()
+
+
+def build(world=None, deadline: float | None = None, names_by: float | None = None, early=None) -> Snapshot:
     """One snapshot (see the module's notes). deadline: time.monotonic() by which Brave's
-    tabs must be in."""
+    tabs must be in; names_by: the same for the browser windows' names (default NAMES_S from
+    then). early(snapshot): gets the window list as soon as it is there, before the tabs."""
     world = world or WORLD
     t0 = time.monotonic()
     deadline = t0 + BUDGET_S if deadline is None else deadline
@@ -545,6 +678,9 @@ def build(world=None, deadline: float | None = None) -> Snapshot:
         ok, exe = _listed(world, hwnd, pid, title, me)
         if ok:
             kept.append((hwnd, pid, title, exe))
+    wait = NAMES_S if names_by is None else max(0.0, names_by - time.monotonic())
+    private, unread = _named_private(world, kept, wait)     # an unread one stays, without its title and tabs
+    kept = [(h, pid, titlemask.GONE if h in unread else t, exe) for h, pid, t, exe in kept if h not in private]
     brave = [h for h, _, _, exe in kept if exe == whichbrowser.exe()]
     snap.brave_open = bool(brave)
     if fg and any(h == fg for h, _, _, _ in kept):
@@ -568,8 +704,10 @@ def build(world=None, deadline: float | None = None) -> Snapshot:
         snap.windows.append(Window(id=wid, app=_app_name(exe, title), exe=exe,
                                    title=title, screen=screens.get(hwnd), minimized=mini,
                                    front=hwnd == fg, hwnd=hwnd, pid=pid))
+    if early is not None:
+        early(replace(snap, tabs=[], windows=list(snap.windows), partial=bool(brave)))
     if brave:
-        order = [h for h, _, _, exe in kept if exe == whichbrowser.exe()]
+        order = [h for h, _, _, exe in kept if exe == whichbrowser.exe() and h not in unread]
         left = deadline - time.monotonic()
         titles = {h: t for h, _, t, exe in kept if exe == whichbrowser.exe()}
         rows = _READER.run(lambda: world.read_tabs(order), left, id(world), titles) if left > 0 else None
@@ -607,13 +745,16 @@ class Pending:
         self._world = world or WORLD
         self._t0 = time.monotonic()
         self._deadline = self._t0 + budget_s
+        self._names_by = self._t0 + budget_s * NAMES_SHARE
         self._done = threading.Event()
         self.snap: Snapshot | None = None
+        self._early: Snapshot | None = None      # the windows alone, until the whole is there
         threading.Thread(target=self._work, daemon=True, name="livestate").start()
 
     def _work(self) -> None:
         try:
-            self.snap = build(self._world, self._deadline)
+            self.snap = build(self._world, self._deadline, self._names_by,
+                              lambda s: setattr(self, "_early", s))
         except Exception:
             log.exception("livestate: the snapshot failed")
         finally:
@@ -622,7 +763,7 @@ class Pending:
     def get(self) -> Snapshot | None:
         """The snapshot, or None when even the window list wasn't read in time."""
         self._done.wait(max(0.0, self._deadline + 0.02 - time.monotonic()))
-        return self.snap
+        return self.snap or self._early
 
 
 def begin(world=None, budget_s: float = BUDGET_S) -> Pending:
@@ -925,8 +1066,9 @@ def window_op(op: str, window_id: str = "", monitor: int | None = None, snap: st
               *, world=None, wc=None):
     """One `window_ctl` action. Returns the line for the box, or a tools.Confirm (close).
     No id: the window in front."""
-    from . import wincontrol
+    from . import stage, wincontrol
     from .tools import Confirm
+    stage.forget()                           # keeps a move's place for "undo"
     wc = wc or wincontrol.WORLD
     world = world or WORLD
     op = (op or "").strip().lower()
@@ -961,20 +1103,25 @@ def window_op(op: str, window_id: str = "", monitor: int | None = None, snap: st
     if pid and pid == wc.own_pid():
         return "That's my own window."
     if op == "focus":
-        return f"Brought up {name}." if world.bring_up(hwnd) else \
+        from . import control
+        return f"Brought up {name}." if world.bring_up(hwnd) or control.is_in_front(hwnd) else \
             f"Windows kept {name} behind."
     if op == "move":
         if not monitor:
             return "Which screen? Say a number, like screen 2."
         try:
-            r = world.move_to_screen(hwnd, int(monitor))
+            r = stage.one("window_ctl", hwnd, int(monitor),
+                          lambda: world.move_to_screen(hwnd, int(monitor)))
         except Exception as e:
             log.info("livestate: moving %s failed: %s", name, e)
             return f"I couldn't move {name}."
         return r or f"Moved {name} to screen {int(monitor)}."
-    world.show(hwnd, _SHOW_CMD[op])
+    done = world.show(hwnd, _SHOW_CMD[op])
     if op != "minimize":
         world.bring_up(hwnd)
+    if done is False:
+        from . import control
+        return control.unmoved(op, name)
     return {"minimize": "Minimized", "maximize": "Maximized",
             "restore": "Restored"}[op] + f" {name}."
 

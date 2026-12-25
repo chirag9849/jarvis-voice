@@ -152,7 +152,7 @@ class WindowsFoldersTest(unittest.TestCase):
         self.addCleanup(self.home.cleanup)
         for name in ("Downloads", "Documents", "Desktop", "Pictures", "Music", "Videos"):
             os.mkdir(os.path.join(self.home.name, name))
-        p = mock.patch.object(tools.os.path, "expanduser", return_value=self.home.name)
+        p = mock.patch.object(tools, "known_folder", lambda name: os.path.join(self.home.name, name))
         p.start()
         self.addCleanup(p.stop)
         self.t = make_tools()

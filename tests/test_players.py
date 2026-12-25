@@ -7,6 +7,7 @@ World: a fake desktop for control.py (the window in front, window titles, Brave 
 full screen per window, every key press). "f" toggles full screen, Esc leaves it.
 """
 import unittest
+from dataclasses import replace
 from unittest import mock
 
 import uiautomation
@@ -334,6 +335,8 @@ class FakeSessions:
 
     def act(self, cmd, s):
         self.done.append((cmd, s.title))
+        now = {"pause": "Paused", "play": "Playing"}.get(cmd)      # Windows' list follows
+        self._s = [replace(x, status=now) if now and x == s else x for x in self._s]
         return True
 
     def pause(self, ss):

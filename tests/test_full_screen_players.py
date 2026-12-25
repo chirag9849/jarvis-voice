@@ -101,6 +101,7 @@ class YouTubeFullScreenTest(unittest.TestCase):
         say = mock.Mock()
         ac = mock.Mock(return_value=None)
         with mock.patch.object(browser, "front_page", side_effect=front_page), \
+                mock.patch.object(browser, "_youtube_session", return_value=None), \
                 mock.patch.object(control, "user32", FakeUser32(front)), \
                 mock.patch.object(control, "_is_full", side_effect=screen.is_full), \
                 mock.patch.object(control, "_focus_page") as focus, \

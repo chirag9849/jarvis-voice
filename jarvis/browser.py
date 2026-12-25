@@ -16,6 +16,7 @@ from pathlib import Path
 
 from . import timing
 from . import sites, titlemask, whichbrowser
+from .names import name_words
 from .winfocus import app_windows, bring_to_front
 
 log = logging.getLogger("jarvis")
@@ -53,13 +54,16 @@ def find_tab(title: str, site: str | None = None):
     if site is None and len(want) < 4:
         return None
     best, best_score = None, (-1,)
+    part = None                              # a tab that only has the title in its name
     for win in app_windows(whichbrowser.exe()):
         try:
             for ctrl in _tab_items(win):
                 name = ctrl.Name or ""
                 if site is None:
                     if want in _norm(name):
-                        return win, ctrl
+                        if _norm(_video_title(sites.clean(name)))[:60] == want:
+                            return win, ctrl
+                        part = part or (win, ctrl)
                     continue
                 if sites.of_title(name) != site:
                     continue
@@ -71,7 +75,15 @@ def find_tab(title: str, site: str | None = None):
                     return best
         except Exception:
             log.debug("tab scan failed", exc_info=True)
-    return best
+    return best or part
+
+
+def _same_video(title: str, tab_name: str) -> bool:
+    """Is that tab the YouTube video called `title`? A short name must be the whole title:
+    "Stay" is not "Stay With Me", nor a mail that has the word."""
+    want, have = _norm(title)[:60], _norm(_video_title(sites.clean(tab_name)))
+    return sites.of_title(tab_name) == "youtube" and \
+        (have[:60] == want or len(want) >= 20 and want in have)
 
 
 # ---- Brave's tabs, read cheaply (2026-11-21) --------------------------------------------
@@ -162,7 +174,7 @@ whichbrowser.track(FILLER)
 
 
 def _words(text: str) -> list[str]:
-    return re.findall(r"[a-z0-9]+", text.lower())
+    return name_words(sites.plain(text))
 
 
 def _video_title(tab_name: str) -> str:
@@ -282,9 +294,12 @@ def switch_and_play(hit: dict) -> None:
 
 
 def _brave_sound(seconds: float) -> float:
-    """Loudest sound Brave makes over the next `seconds` (0.0 if silent)."""
+    """Loudest sound Brave makes over the next `seconds` (0.0 if silent); back at once when
+    it is over pcaudio.LOUD_ENOUGH."""
     import comtypes
     from pycaw.pycaw import AudioUtilities, IAudioMeterInformation
+
+    from .pcaudio import LOUD_ENOUGH
     try:
         comtypes.CoInitialize()
     except OSError:
@@ -299,6 +314,8 @@ def _brave_sound(seconds: float) -> float:
     peak, end = 0.0, time.monotonic() + seconds
     while time.monotonic() < end:
         peak = max([peak] + [m.GetPeakValue() for m in meters])
+        if peak > LOUD_ENOUGH:
+            break
         time.sleep(0.05)
     return peak
 
@@ -343,12 +360,16 @@ def pause_site_tab(site: str, tabs: list | None = None, sleep=None, clock=None) 
     hit = next((t for t in mine if t.get("showing")), mine[0])
     alone = not any(t.get("audible") for t in tabs if t is not hit)
     win = hit["win"]
+    from .control import _title, site_of_title
     if not hit.get("showing"):
         hit["tab"].GetSelectionItemPattern().Select()
-        sleep(0.3)                                     # let the tab paint
-    if not _bring_up(win):
+        # Until its window shows the site, 0.3 s at most (2026-12-25: was always 0.3 s).
+        for _ in range(6):
+            sleep(0.05)
+            if site_of_title(_title(win.NativeWindowHandle)) == site:
+                break
+    if not _bring_up(win, quick=True):
         return f"I couldn't bring {name} up to pause it."
-    from .control import _title, site_of_title
     if site_of_title(_title(win.NativeWindowHandle)) != site:
         log.info("browser: Brave doesn't show %s any more; no key pressed", name)
         return "The tab changed, so I didn't press anything."
@@ -438,17 +459,19 @@ def _session_playing(ms, s, wait_s: float) -> bool:
     can bounce straight back to paused)?"""
     end = time.monotonic() + wait_s
     while time.monotonic() < end:
-        time.sleep(0.3)
-        if _now_playing(ms, s):
+        if _now_playing(ms, s):              # a look is ~2 ms (2026-12-25: was every 0.3 s)
             time.sleep(0.5)
             return _now_playing(ms, s)
+        time.sleep(0.1)
     return False
 
 
-def _bring_up(win, tries: int = 3, force: bool = False) -> bool:
+def _bring_up(win, tries: int = 3, force: bool = False, quick: bool = False) -> bool:
     """Is that Brave window in front? A few tries to put it there. When it can't, the
     log says which app is in front (2026-11-17 20:43 "couldn't bring it up" left no
-    clue: the Netflix tab was in the window already in front)."""
+    clue: the Netflix tab was in the window already in front). quick: back once it is in
+    front at two looks in a row, not after a fixed 0.25 s. Only where no picture of the
+    window is taken next: one brought up a moment ago may not be drawn yet."""
     import ctypes
     user32 = ctypes.windll.user32
     if win is None:
@@ -458,7 +481,15 @@ def _bring_up(win, tries: int = 3, force: bool = False) -> bool:
         if user32.GetForegroundWindow() == hwnd:
             return True
         bring_to_front(hwnd, force=force and i == tries - 1)
-        time.sleep(0.25)
+        if not quick:
+            time.sleep(0.25)
+            continue
+        looks = 0
+        for _ in range(10):
+            time.sleep(0.025)
+            looks = looks + 1 if user32.GetForegroundWindow() == hwnd else 0
+            if looks == 2:
+                return True
     if user32.GetForegroundWindow() == hwnd:
         return True
     try:
@@ -568,7 +599,7 @@ def _tab_title(name: str) -> str:
 
 
 def _squash(text: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", (text or "").lower())
+    return "".join(_words(text or ""))
 
 
 def tab_named(name: str) -> dict | None:
@@ -648,16 +679,16 @@ def _opened_video(win, before: str, wait_s: float) -> bool:
             return True
         if time.monotonic() >= end:
             return False
-        time.sleep(0.3)
+        time.sleep(0.1)
 
 
 def _play_opened(win) -> None:
     """YouTube starts a video it opens; if Windows lists it paused, play it."""
     import ctypes
-    time.sleep(1.0)
+    time.sleep(1.0)                          # sooner, the title is still the old video's
     buf = ctypes.create_unicode_buffer(300)
     ctypes.windll.user32.GetWindowTextW(win.NativeWindowHandle, buf, 300)
-    s = _youtube_session(_video_title(re.sub(r"\s+-\s+Brave$", "", whichbrowser.bare(buf.value))))
+    s = _youtube_session(_window_video(buf.value))
     if s is not None and not s.playing:
         from .media import shared
         if shared().act("play", s):
@@ -717,9 +748,13 @@ def play_session(ms, s) -> str | None:
     button (design note: Netflix's "weird pause" needs a click, space doesn't
     do it). Windows' play never started Netflix (20:07, 20:43): only used when Brave
     can't be brought up. YouTube and the rest: Windows' play (it works there), their own
-    key ("k"), then the eyes."""
+    key ("k"), then the eyes.
+    2026-12-25: a video that is no site's of its own (YouTube) is told to play first and shown
+    while it starts: Windows' play goes to that session, needs no window, and left 0.95 s
+    after the decision. Netflix, Prime Video and JioHotstar are shown first, as before."""
+    told = s.site is None and ms.act("play", s)
     win = show_session(s)
-    front = _bring_up(win)
+    front = _bring_up(win, quick=s.site != "netflix")
     if s.site == "netflix":
         if not front:
             ms.act("play", s)                         # needs no window in front
@@ -744,16 +779,17 @@ def play_session(ms, s) -> str | None:
         if isinstance(clicked, str):                  # "Which profile?" / picked (profiles)
             return clicked
         return netflix_eyes_play(win)                 # look at the page and click play
-    time.sleep(0.4)
-    ms.act("play", s)
-    if _session_playing(ms, s, 1.5):
+    if not told:
+        time.sleep(0.4)
+        ms.act("play", s)
+    if _session_playing(ms, s, 2.0 if told else 1.5):
         return None
     if not front:
         return "It didn't start, and I couldn't bring it up. Press play there."
     site = SESSION_SITES.get(s.site or "")
     # The site's own play key: YouTube's "k"; Prime Video's / JioHotstar's space (a
     # toggle: pressed only while Windows still lists it as not playing).
-    if site is not None and _now_playing(ms, s):
+    if _now_playing(ms, s):
         return None
     if _press_page_key(win, 0x20 if site else 0x4B):
         log.info("browser: Windows' play didn't start %s; pressed its own key", s.label())
@@ -784,17 +820,21 @@ def _play_if_paused(win, tab) -> None:
     import ctypes
     user32 = ctypes.windll.user32
     try:
-        time.sleep(0.3)
         # Windows' media session says exactly whether it plays (silence doesn't: a
         # muted or quiet video looked paused, and "k" then paused it; review 2026-11-17).
         s = _youtube_session(_video_title(tab.Name or ""))
+        if s is None:                              # not listed (yet): a moment, once more
+            time.sleep(0.3)
+            s = _youtube_session(_video_title(tab.Name or ""))
         if s is not None:
             from .media import shared
             if s.playing:
                 log.info("browser: video in that tab is already playing")
-            elif shared().act("play", s):
+                return
+            if shared().act("play", s):
                 log.info("browser: played the paused video")
-            return
+                return
+            # Windows' play was refused: YouTube's own key, as for a video it doesn't list.
         name = (tab.Name or "").lower()
         if "audio playing" in name or "playing audio" in name or _brave_sound(0.6) > 0.003:
             log.info("browser: video in that tab is already playing")
@@ -815,8 +855,14 @@ def _play_if_paused(win, tab) -> None:
 
 def active_url(win, wait: float = 0.5) -> str:
     """The address of the tab showing in this Brave window ("" if it can't be read).
-    Brave shows it without "https://", e.g. "netflix.com/watch/81234567?trackId=..."."""
+    Brave shows it without "https://", e.g. "netflix.com/watch/81234567?trackId=...".
+    A full-screen window hides the bar and it doesn't come by itself: one look there, no
+    waiting for it (2026-12-25: a look that finds none takes ~0.7 s, one search ~0.33 s)."""
     try:
+        from .control import _is_full
+        hwnd = getattr(win, "NativeWindowHandle", None)
+        if wait and isinstance(hwnd, int) and _is_full(hwnd):
+            wait = 0
         for i, bar_name in enumerate(whichbrowser.bars()):
             bar = win.EditControl(searchDepth=12, Name=bar_name)
             if bar.Exists(wait if i == 0 else 0, 0.1):
@@ -894,7 +940,7 @@ def netflix_window(wait_s: float = 6.0) -> int | None:
         from .control import _exe
         if _exe(hwnd) == whichbrowser.exe() and sites.of_title(buf.value) == "netflix":
             return hwnd
-        time.sleep(0.2)
+        time.sleep(0.05)
     return None
 
 
@@ -943,7 +989,7 @@ def netflix_playing(wait_s: float = 4.0) -> bool:
         ss = _netflix_sessions()
         if ss and any(s.playing for s in ss):
             return True
-        time.sleep(0.4)
+        time.sleep(0.1)
     return _brave_sound(0.5) > 0.003
 
 
@@ -987,7 +1033,7 @@ def _wait_full(hwnd: int, wait_s: float, sleep=None, clock=None) -> bool:
             return True
         if clock() >= end:
             return False
-        sleep(0.25)
+        sleep(0.05)
 
 
 def netflix_full_screen() -> str | None:
@@ -1045,13 +1091,41 @@ def _youtube_video_in_front(wait_s: float, sleep, clock):
                 if _YOUTUBE_SHORTS.match(url):
                     return "shorts", win
                 if _YOUTUBE_OK.match(url) and not _YOUTUBE_NEVER.search(path) and \
-                        " - YouTube" in title:
+                        " - YouTube" in title and not _page_left(hwnd, title, clock()):
                     return "video", win
                 if not url and sites.of_title(title) == "youtube" and control._is_full(hwnd):
                     return "full", win
         if clock() >= end:
             return None, None
-        sleep(0.3)
+        sleep(0.1)
+
+
+# The page a tab was sent away from: window -> (its title, when). Its address bar shows the new
+# address at once while the old page still stands there. In 3 of 3 full-screen tries of 23 and
+# 24 Dec 2026 the first key, ~1.5 s after the address was sent, did nothing and the second did.
+_LEFT: dict = {}
+LEFT_S = 3.0             # still that title after this long: the same video was asked for again
+PLAYER_UP_S = 1.0        # a player Windows doesn't list by then is keyed anyway
+NEW_PLAYER_UP_S = 2.0    # the same after a tab was sent to a new address
+
+
+def _window_video(title: str) -> str:
+    """The video's name in the title of the window that shows it."""
+    return _video_title(re.sub(r"\s+-\s+Brave$", "", whichbrowser.bare(title)))
+
+
+def _page_left(hwnd: int, title: str, now: float) -> bool:
+    old, at = _LEFT.get(hwnd, ("", 0.0))
+    return bool(old) and 0 <= now - at < LEFT_S and _window_video(title) == old
+
+
+def _wait_player(win, sleep, clock) -> None:
+    """Until Windows lists the video of that page (its player is up then and takes keys),
+    PLAYER_UP_S at most, NEW_PLAYER_UP_S when the tab was just sent there."""
+    sent = 0 <= clock() - _LEFT.get(win.NativeWindowHandle, ("", -99.0))[1] < 10.0
+    end = clock() + (NEW_PLAYER_UP_S if sent else PLAYER_UP_S)
+    while _youtube_session(_window_video(win.Name or "")) is None and clock() < end:
+        sleep(0.1)
 
 
 def _youtube_full_key(win) -> bool:
@@ -1078,8 +1152,8 @@ def _youtube_full_key(win) -> bool:
 def youtube_full_screen(wait_s: float = 8.0, sleep=None, clock=None) -> str | None:
     """A YouTube video Jarvis opened goes full screen, like Netflix (design note
     11:15: "after it opens the video, it also should automatically full screen like it
-    does in Netflix"). Waits up to wait_s for Brave in front on the video's page, gives
-    the player a second, then YouTube's own key (only if it isn't full screen already:
+    does in Netflix"). Waits up to wait_s for Brave in front on the video's page, then for
+    its player (_wait_player), then YouTube's own key (only if it isn't full screen already:
     "f" toggles), checked; once more if the first key came before the player took keys;
     then the eyes click the full-screen button. Shorts have no full screen: nothing
     pressed. None once it's full screen (or a Short), else a note for the box. Never
@@ -1101,7 +1175,7 @@ def youtube_full_screen(wait_s: float = 8.0, sleep=None, clock=None) -> str | No
                      "screen", wait_s)
             return YOUTUBE_FULL_NOTE
         hwnd = win.NativeWindowHandle
-        sleep(1.0)                                 # the player comes up and takes keys
+        _wait_player(win, sleep, clock)            # it comes up and takes keys
         for attempt in (1, 2):
             if attempt == 2:
                 sleep(0.8)                         # the first key came too early?
@@ -1234,7 +1308,7 @@ def _site_in_front(site: str, wait_s: float, sleep, clock):
                     return "full", win
         if clock() >= end:
             return None, None
-        sleep(0.3)
+        sleep(0.1)
 
 
 def player_full_screen(site: str, wait_s: float = 6.0, sleep=None, clock=None) -> str | None:
@@ -1648,8 +1722,7 @@ def navigate_tab(win, tab, url: str, site: str | None, keys=None) -> bool:
         if k.front() != hwnd:
             return False
         k.press(["ctrl"], "l")
-        k.sleep(0.15)
-        if _in_address_bar(k.focused(), hwnd):
+        if any(k.sleep(0.03) or _in_address_bar(k.focused(), hwnd) for _ in range(5)):
             break
         if attempt == 0:
             # A video in full screen hides the address bar: Esc ends full screen first.
@@ -1672,6 +1745,8 @@ def navigate_tab(win, tab, url: str, site: str | None, keys=None) -> bool:
         k.vk(VK_ESCAPE)
         k.vk(VK_ESCAPE)
         return False
+    if site == "youtube":
+        _LEFT[hwnd] = (_window_video(getattr(win, "Name", "") or ""), k.clock())
     k.press([], "enter")
     log.info("browser: sent the %s tab from %s to %s", site, _bare(before)[:60] or "?",
              _bare(url)[:80])
@@ -1773,6 +1848,9 @@ def open_page(browser: str, url: str, title: str | None = None,
         site = sites.whole_name(title)
     if title or site:
         hit = find_tab(title or "", site=site)
+        if hit and site is None and "youtube.com/watch" in url and \
+                not _same_video(title or "", hit[1].Name or ""):
+            hit = None
         if hit:
             win, tab = hit
             try:

@@ -67,7 +67,7 @@ class Words(unittest.TestCase):
         self.check("scroll down twice", args(pages=2))
         self.check("scroll up 2 pages", args("up", pages=2))
         self.check("scroll do baar", args(pages=2))
-        self.check("scroll down 20 times", args(pages=10))          # at most 10
+        self.check("scroll down 20 times", args(pages=20))          # plan() does 10 and says so
 
     def test_hinglish(self):
         for s in ["scroll karo", "scroll kar do", "neeche scroll karo", "scroll neeche karo",

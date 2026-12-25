@@ -848,5 +848,34 @@ class ReviewTourPresenterPlanTest(Base):
                           "Switching presenter mode.", [("presenter", "")]))
 
 
+class QuickLaneTest(unittest.TestCase):
+    """25 Dec 2026: "Start Second Brain" waited 3-4 s for Claude."""
+
+    def test_the_whole_sentence_only(self):
+        from jarvis import quicklane as q
+        control = "second_brain_control"
+        for text, alt, want in [
+                ("Start Second Brain.", "Start second brain.", ("start_second_brain", {})),
+                ("Boot up second brain", None, ("start_second_brain", {})),
+                ("Close my second brain.", "Close my second dream.", ("stop_second_brain", {})),
+                ("Turn second brain off", None, ("stop_second_brain", {})),
+                ("Pause Second Brain.", None, (control, {"action": "pause", "text": ""})),
+                ("Review my week.", None, (control, {"action": "review", "text": "week"})),
+                ("Search my notes for red kettles", None,
+                 (control, {"action": "search", "text": "red kettles"})),
+                ("Close my second brain.", "Close my second tab.", None),
+                ("Close my second brain.", "Open my second brain.", None),
+                ("Close my second screen", None, None),
+                ("Close second brain notes", None, None),
+                ("Delete my notes", None, None), ("Clear my notes", None, None),
+                ("Don't close second brain", None, None),
+                ("I should start second brain later", None, None),
+                ("Pause second brain and open Brave", None, None),
+                ("Review this email", None, None),
+                ("Second brain, note that the rent is due", None, None)]:
+            with self.subTest(text=text, alt=alt):
+                self.assertEqual(q.decide(text, alt), want)
+
+
 if __name__ == "__main__":
     unittest.main()

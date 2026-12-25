@@ -306,7 +306,7 @@ class History(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         self.world = HistoryWorld()
-        history.enable({}, front=self.world.front, url=self.world.url, media=self.world.media,
+        history.enable({}, name=lambda hwnd: "x", front=self.world.front, url=self.world.url, media=self.world.media,
                        path=self.world.path)
         self.addCleanup(history.disable)
 
@@ -472,6 +472,7 @@ class EveryFileWithHisWords(unittest.TestCase):
             handler = log.addHandler.call_args[0][0]
             handler.close()
         self.assertIsInstance(handler.formatter, titlemask.Lines)
+        self.assertEqual(handler.backupCount, 9)
 
     def test_the_voice_log_keeps_the_sound_and_no_row(self):
         import numpy as np

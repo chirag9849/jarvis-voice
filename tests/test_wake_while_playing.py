@@ -178,6 +178,71 @@ class LooseRuleTest(unittest.TestCase):
         self.assertTrue(listener.wake_heard_ok("whisper", "Hey Jarvis."))
 
 
+class HisModelAndHeyTest(unittest.TestCase):
+    """25 Dec 2026: his own model at its trigger and Whisper writing "Hey, <name>." is his
+    "Hey Jarvis" (Whisper's usual miss of it); the check dropped it and he said it again."""
+
+    def heard(self, text, mine=0.99, stock=0.04, scribe=None, **kw):
+        lis = make(mine, stock, **kw)
+        self.assertTrue(step(lis), (mine, stock))
+        self.assertTrue(lis._unsure)
+        return "ok" in run_check(lis, text, scribe)[1]
+
+    def test_counts_with_and_without_media(self):
+        for text in ("Hey, John.", "- Hey, John.", "Hey guys, it's"):
+            self.assertTrue(self.heard(text, playing=False, media=False), text)
+            self.assertTrue(self.heard(text), text)
+        self.assertTrue(self.heard("Hey, John.", scribe="In general, which-"))
+
+    def test_not_under_his_models_trigger(self):
+        self.assertFalse(self.heard("Hey, John.", mine=0.8, stock=0.0))      # over music
+        self.assertFalse(self.heard("Hey, guys!", mine=0.01, stock=0.32))    # a video's line
+
+    def test_only_a_short_hey(self):
+        for text in ("He's a", "Hi, Sam.", "Thank you.", "",
+                     "Hey, can you bring me the other one"):
+            self.assertFalse(self.heard(text), text)
+
+    def test_never_for_the_pcs_own_sound(self):
+        self.assertFalse(self.heard("Hey, John.", stock=0.0, room="pc"))
+        lis = make(0.99, 0.0, room=None)
+        lis.echo.judge = lambda: ("echo", 0.5)
+        step(lis)
+        self.assertNotIn("ok", run_check(lis, "Hey, John.")[1])
+
+
+class NearMissLogTest(unittest.TestCase):
+    """25 Dec 2026: a "Hey Jarvis" that just missed left no trace. The next wake now logs it."""
+
+    def lines(self, scores, at):
+        """The near-miss lines after these (his model, stock) blocks at these times."""
+        lis = make(0.0, 0.0, playing=False, media=False)
+        lis.personal.score = mock.Mock(side_effect=[m for m, _ in scores])
+        lis.wake.predict.side_effect = [{"hey_jarvis": s} for _, s in scores]
+        with mock.patch.object(listener.time, "monotonic", side_effect=lambda: now[0]), \
+                mock.patch.object(listener.log, "info") as info:
+            for t in at:
+                now = [t]
+                step(lis)
+        return [c.args[0] % c.args[1:] for c in info.call_args_list
+                if c.args[0].startswith("near misses")]
+
+    def test_the_wake_after_it_logs_it(self):
+        got = self.lines([(0.7, 0.01), (0.85, 0.02), (0.0, 0.0), (0.99, 0.4)],
+                         [100.0, 100.08, 103.0, 106.08])
+        self.assertEqual(got, ["near misses before this wake: 6.0 s (his 0.85, stock 0.02)"])
+
+    def test_not_the_wakes_own_first_blocks_nor_old_ones(self):
+        self.assertEqual(self.lines([(0.7, 0.0), (0.6, 0.1), (0.99, 0.4)],
+                                    [100.0, 120.0, 120.08]), [])
+
+    def test_at_most_three(self):
+        got = self.lines([(0.6, 0.0)] * 6 + [(0.99, 0.4)],
+                         [100.0, 102.0, 104.0, 106.0, 108.0, 110.0, 112.0])
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0].count("(his"), 3)
+
+
 class StrongOverSoundTest(unittest.TestCase):
     def test_rule(self):
         f = listener.strong_over_sound

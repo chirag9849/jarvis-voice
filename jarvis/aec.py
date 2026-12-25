@@ -26,7 +26,10 @@ leftover echo outweighs the rest: median 0.97 there, words heard as without musi
 from __future__ import annotations
 
 import logging
+import math
+import os
 import threading
+from pathlib import Path
 
 import numpy as np
 
@@ -34,18 +37,75 @@ log = logging.getLogger("jarvis")
 RATE = 16000
 
 
+def _load_filter():
+    """scipy.signal.sosfilt for one stream: (sos, x, zi) -> (y, zi). The same compiled code,
+    loaded from its own file: importing scipy.signal takes 58 MB for this one function (25 Dec
+    2026). Same bits out. All of scipy.signal when that file is not as expected."""
+    try:
+        from importlib import machinery, util
+        folder = Path(util.find_spec("scipy").origin).parent / "signal"
+        spec = util.spec_from_file_location("_sosfilt", next(
+            f for end in machinery.EXTENSION_SUFFIXES for f in folder.glob("_sosfilt" + end)))
+        module = util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        in_place = module._sosfilt
+    except Exception as e:
+        log.info("sound filter: using all of scipy.signal (%s: %s)", type(e).__name__, e)
+        # One maths thread, or it sets aside 490 MB (see __main__); children start clean.
+        mine = "OPENBLAS_NUM_THREADS" not in os.environ
+        if mine:
+            os.environ["OPENBLAS_NUM_THREADS"] = "1"
+        try:
+            from scipy.signal import sosfilt
+        finally:
+            if mine:
+                del os.environ["OPENBLAS_NUM_THREADS"]
+        return lambda sos, x, zi: sosfilt(sos, x, zi=zi)
+
+    def run(sos: np.ndarray, x: np.ndarray, zi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        y, zi = np.array(x, np.float64)[None], np.array(zi, np.float64)[None]
+        in_place(sos, y, zi)
+        return y[0], zi[0]
+    return run
+
+
+_filter = None              # _load_filter's function, once something plays
+
+
+def _sosfilt(sos: np.ndarray, x: np.ndarray, zi: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    global _filter
+    if _filter is None:
+        _filter = _load_filter()
+    return _filter(sos, x, zi)
+
+
+def _lowpass(cut: float, rate: float, order: int = 8) -> np.ndarray:
+    """scipy.signal.butter(order, cut, fs=rate, output="sos"), equal to the last bit or two."""
+    if not 0 < cut < rate / 2:
+        raise ValueError(f"can't filter at {cut:.0f} Hz in sound of {rate:.0f} Hz")
+    k, rows, gain = math.tan(math.pi * cut / rate), [], 1.0
+    for i in range(order // 2):                          # the sharpest section last
+        c = 2 * math.cos(math.pi * (2 * i + 1) / (2 * order))
+        a = 1 + c * k + k * k
+        gain *= k * k / a
+        rows.append([1.0, 2.0, 1.0, 1.0, 2 * (k * k - 1) / a, (1 - c * k + k * k) / a])
+    sos = np.array(rows)
+    sos[0, :3] *= gain
+    return sos
+
+
 class StreamResampler:
     """Any rate -> 16 kHz for a stream that comes in pieces: a low-pass (state kept
     between pieces) then interpolation at a running position."""
 
     def __init__(self, rate_in: int, rate_out: int = RATE):
-        from scipy.signal import butter, sosfilt_zi
         self.rate_in, self.rate_out = int(rate_in), int(rate_out)
         self.step = self.rate_in / self.rate_out
         self.same = self.rate_in == self.rate_out
         if not self.same:
-            self.sos = butter(8, 0.45 * self.rate_out, fs=self.rate_in, output="sos")
-            self.zi = sosfilt_zi(self.sos) * 0.0
+            self.sos = _lowpass(0.45 * self.rate_out, self.rate_in)
+            self.zi = np.zeros((len(self.sos), 2))
+            self.rung_out = True           # nothing left in the filter from earlier sound
         self.pos = 0.0                     # next output position, in input samples
         self.prev = np.zeros(1, np.float32)   # the last input sample (for interpolation)
 
@@ -53,13 +113,21 @@ class StreamResampler:
         x = np.asarray(x, np.float32)
         if self.same or not len(x):
             return x if self.same else np.zeros(0, np.float32)
-        from scipy.signal import sosfilt
-        y, self.zi = sosfilt(self.sos, x, zi=self.zi)
-        y = np.concatenate([self.prev, y.astype(np.float32)])   # y[0] = last time's last
-        # Output positions are counted from this piece's first sample (index 1 in y).
+        # Silence through a filter that has rung out is silence: not run (25 Dec 2026, most of
+        # the day six silent outputs were being filtered).
+        silent = self.rung_out and not x.any()
+        if silent:
+            y = x
+        else:
+            y, self.zi = _sosfilt(self.sos, x, self.zi)
+            self.rung_out = bool(np.abs(self.zi).max() < 1e-12)
+        # Output positions are counted from this piece's first sample (index 1 in y below).
         idx = np.arange(self.pos, len(x) - 1e-9, self.step)
-        out = np.interp(idx + 1.0, np.arange(len(y)), y).astype(np.float32)
         self.pos = (idx[-1] + self.step - len(x)) if len(idx) else self.pos - len(x)
+        if silent and not self.prev.any():
+            return np.zeros(len(idx), np.float32)
+        y = np.concatenate([self.prev, y.astype(np.float32)])   # y[0] = last time's last
+        out = np.interp(idx + 1.0, np.arange(len(y)), y).astype(np.float32)
         self.prev = y[-1:]
         return out
 

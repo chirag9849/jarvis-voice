@@ -90,7 +90,19 @@ NEVER = frozenset({
     "type_text", "email_draft", "add_task", "remember", "forget_rule", "set_default",
     "credit", "ai_ask", "answer", "ask", "ignore", "jarvis_shutdown", "wifi_connect",
     "second_brain_ask", "second_brain_do", "confirmed", "routine", "away", "labels",
-    "like", "clipboard_back", "close_thing", "telegram", "stream_profile"})
+    "like", "clipboard_back", "close_thing", "telegram", "stream_profile",
+    "press_keys",                       # control mode's own (25 Dec 2026): no tool outside it
+    "move_windows",                     # 2026-12-25: fixed phrases (jarvis.stage)
+    "move_file",                        # 2026-12-25: fixed phrases (jarvis.filing)
+    "half_windows",                     # 2026-12-25: the same
+    "save_pdf",                         # 2026-12-25: fixed phrases (jarvis.office)
+    "check_file",                       # 2026-12-25: fixed phrases (jarvis.filecheck)
+    "snippet", "download_watch",        # 2026-12-25: fixed phrases
+    "page_watch",                       # 2026-12-25: fixed phrases (jarvis.pagewatch)
+    "price_alert",                      # 2026-12-25: fixed phrases (jarvis.pricealert)
+    "ask_page",                         # 2026-12-25: fixed phrases (jarvis.askpage), costs money
+    "what_is_this", "rewrite_selected",         # 2026-12-25: they cost money and change his text
+    "call_mute"})                               # jarvis.callmute: a misheard one would open his mic
 # The arguments that name what was asked for (they must be in the failed words).
 TARGET_KEYS = ("app", "name", "query", "title", "contact", "device", "site", "tab")
 # Words that don't carry the request's subject.
@@ -105,8 +117,8 @@ _STOP = {"the", "and", "for", "you", "your", "this", "that", "with", "please", "
 _GENERIC = {"video", "videos", "song", "songs", "music", "tab", "tabs", "screen", "screens",
             "monitor", "app", "apps", "thing", "things", "window", "page", "something",
             "stuff", "button", "first", "second", "third", "last", "next", "new"}
-_CORR_LEAD = re.compile(r"^(?:no|nope|nahi|not that(?: one)?|wrong(?: one)?|i meant|i said)"
-                        r"(?:\s+(?:no|i said|i meant|it is|its|it was|i want|please))*\s*")
+_CORR_LEAD = re.compile(r"^(?:no|nope|nahi|not that(?: one)?|wrong(?: one)?|i meant|i said)\b"
+                        r"(?:\s+(?:no|i said|i meant|it is|its|it was|i want|please)\b)*\s*")
 
 _lock = threading.RLock()
 _ON = False
@@ -315,12 +327,60 @@ def grounded(tool: str, args: dict, hearings, slot: str | None = None,
             if v not in nums:
                 return False
             continue
+        if not names and nums and \
+                any(int(d) not in nums for d in re.findall(r"\d+", str(v))):
+            return False                   # "episode 2" is no mishearing of "S01E03"
         if not names or _named_in(str(v), said, k):
             continue
         best = max((soundalike.best_window(h, str(v))[1] for h in hearings if h), default=0.0)
         if best < 0.8:
             return False
     return True
+
+
+_NUMS = {w: i for i, w in enumerate(
+    "one two three four five six seven eight nine ten eleven twelve".split(), 1)}
+_ORDS = {w: i for i, w in enumerate("first second third fourth fifth sixth".split(), 1)}
+_ROLE = r"(season|episode|ep|monitor|screen)"
+_ROLES = (re.compile(rf"\b{_ROLE}\W+(?:number |no )?(\d+|{'|'.join(_NUMS)})\b"),
+          re.compile(rf"\b(\d+(?=st|nd|rd|th)|{'|'.join(_ORDS)})(?:st|nd|rd|th)?\W+{_ROLE}\b"),
+          re.compile(r"\bs(\d{1,2})\s?e(\d{1,2})\b"))
+
+
+def _roles(text: str) -> dict[str, set[int]]:
+    """What each number in the words counts: "episode 1 season 3" -> {"episode": {1},
+    "season": {3}}, "the third monitor" -> {"monitor": {3}}."""
+    t, out = (text or "").lower(), {}
+    after, before, code = (rx.findall(t) for rx in _ROLES)
+    for role, n in after + [(r, n) for n, r in before] + \
+            [x for s, e in code for x in (("season", s), ("episode", e))]:
+        role = {"ep": "episode", "screen": "monitor"}.get(role, role)
+        out.setdefault(role, set()).add(_NUMS.get(n) or _ORDS.get(n) or int(n))
+    return out
+
+
+def misfit(words: str, tool: str, args: dict, frm: str = "", slot: str | None = None) \
+        -> str | None:
+    """Why this action isn't what these words ask for, else None (2026-12-25: "open paint"
+    had learnt to open Calculator and Paint, "episode 1 season 3" to play season 1 episode
+    3). For a new fix and for each stored one when loaded. frm: the words that worked."""
+    if tool == "steps" and len(args.get("steps") or []) > 1 and \
+            not confirm.asks_twice(words) and \
+            (confirm.asks_twice(frm) or not grounded(tool, args, [words], slot)):
+        return "one request, several actions"
+    if frm and soundalike.differs(words, _strip_correction(frm), count=not slot):
+        return "the words that worked ask for something else"      # "don't open X" / "open X"
+    said = _roles(words)
+    for k, v in _targets(tool, args):
+        does = {k: {v}} if isinstance(v, int) else _roles(v)
+        if any(role in said and not ns <= said[role] for role, ns in does.items()):
+            return "another season, episode or screen"
+    if frm and not grounded(tool, args, [words], slot):
+        # Words misheard: then at least the words that worked name what it opens.
+        from .brain import unglue
+        if not grounded(tool, args, [unglue(frm)], slot):
+            return "neither command names what it opens"
+    return None
 
 
 def _unexplained(a: str, b: str) -> set[str]:
@@ -369,6 +429,8 @@ def same_intent(failed: dict, worked: dict) -> str | None:
         return None
     slot = _slot(phrase(fh[0]), said, args)
     if not grounded(tool, args, fh, slot, names=not again):
+        return None
+    if all(misfit(h, tool, args, said[0], slot) for h in fh):
         return None
     if not again and not _evidence(tool, args, fh[0], fh[1] if len(fh) > 1 else None):
         return None                    # his failed words don't ask for this kind of action
@@ -443,8 +505,8 @@ def _contradicts(ok: dict, n: dict, gap: float) -> str | None:
                 return why
     if not _command(n) or n.get("answering"):
         return None
-    if n.get("tool") == "ignore" and not confirm.similar_words(ok.get("heard", ""),
-                                                               n.get("heard", "")):
+    if n.get("tool") == "ignore" and not confirm.corrects(n.get("heard", "")) and \
+            not confirm.similar_words(ok.get("heard", ""), n.get("heard", "")):
         return None
     for rp in confirm._parts(ok):
         for np_ in confirm._parts(n):
@@ -466,22 +528,32 @@ def _contradicts(ok: dict, n: dict, gap: float) -> str | None:
 
 class Store:
     """data/learned_fixes.json in memory. Entries are checked again when loaded: a
-    hand-edited file can't add an action the lane may never give."""
+    hand-edited file can't add an action the lane may never give, and one learnt wrongly
+    before a check existed (misfit) is never used. Those stay in the file (skipped)."""
 
     def __init__(self, data: dict | None = None, cfg: dict | None = None):
         self.cfg = {**DEFAULTS, **(cfg or {})}
         data = data if isinstance(data, dict) else {}
         self.fixes: dict[str, dict] = {}
+        self.skipped: dict[str, dict] = {}
         for k, f in (data.get("fixes") or {}).items():
-            if isinstance(f, dict) and isinstance(f.get("args"), dict) and \
-                    allowed_action(str(f.get("tool") or ""), f["args"]) is None:
-                self.fixes[str(k)] = f
+            if not isinstance(f, dict) or not isinstance(f.get("args"), dict):
+                continue
+            tool = str(f.get("tool") or "")
+            why = allowed_action(tool, f["args"]) or misfit(
+                str(f.get("say") or ""), tool, f["args"], str(f.get("from") or ""),
+                f.get("slot"))
+            (self.skipped if why else self.fixes)[str(k)] = f
+            if why:
+                log.info("selflearn: a stored fix is not used, %r -> %s (%s)", f.get("say"),
+                         tool, why)
         self.dropped: dict[str, dict] = {str(k): v for k, v in
                                          (data.get("dropped") or {}).items()
                                          if isinstance(v, dict)}
 
     def as_data(self) -> dict:
-        return {"version": VERSION, "updated": _stamp(clock()), "fixes": self.fixes,
+        return {"version": VERSION, "updated": _stamp(clock()),
+                "fixes": {**self.skipped, **self.fixes},
                 "dropped": self.dropped}
 
     def blocked(self, key: str, tool: str, args: dict) -> bool:
@@ -560,6 +632,8 @@ class Store:
             if len(diff) != 1:
                 continue
             a, b = diff[0]
+            if soundalike.differs(a, b):
+                continue
             if len(a) >= 3 and len(b) >= 3 and soundalike.score(a, b) >= SOUND_NEAR:
                 found[_aid(f["tool"], f["args"])] = (k, f)
         if len(found) != 1:
@@ -616,6 +690,7 @@ def save_store(store: Store, path: Path | None = None) -> bool:
             for k, f in other.fixes.items():
                 if k not in store.fixes and k not in store.dropped:
                     store.fixes[k] = f
+            store.skipped = {**other.skipped, **store.skipped}
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_name(p.name + ".tmp")
         tmp.write_text(json.dumps(store.as_data(), indent=1, ensure_ascii=False),
@@ -647,6 +722,9 @@ def add_fix(store: Store, words: str, tool: str, args: dict, how: str, frm: str 
         said = [frm] if frm else []
         slot = _slot(p, said, args) if said else (cand[0] if len(cand) == 1 and
                                                    args[cand[0]] == int(ds[0]) else None)
+    why = misfit(words, tool, args, frm, slot)
+    if why:
+        return why
     args = dict(args)
     if slot:
         args[slot] = "#"
@@ -685,6 +763,8 @@ class _TelegramRows(logging.Handler):
                         record.created - float(hit.get("t", 0)) < 10:
                     row["learned"] = {"hit": [name, args], "key": hit.get("key")}
                 observe(row)
+                from . import habits
+                habits.saw(row)          # a correction here stops a habit used here at once
             elif isinstance(msg, str) and msg.startswith("telegram: the command failed"):
                 with _lock:
                     for r in reversed(_RECENT):
@@ -958,7 +1038,7 @@ def flush(now: float | None = None) -> None:
 # ---- the lane ----------------------------------------------------------------------------
 
 def _hears_same(a: str, b: str) -> bool:
-    if len(b.split()) > len(a.split()) + 2:
+    if len(b.split()) > len(a.split()) + 2 or soundalike.differs(a, b):
         return False
     va, vb = _verb(a), _verb(b)
     if va and vb and va != vb:

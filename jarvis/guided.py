@@ -55,7 +55,8 @@ def safe(name: str, args: dict | None) -> bool:
         return True
     if name == "volume":
         level = a.get("level")
-        return not (isinstance(level, (int, float)) and level > 60)     # never loud
+        return a.get("direction") != "double" and \
+            not (isinstance(level, (int, float)) and level > 60)        # never loud
     if name == "media":
         return action in _MEDIA
     if name == "fast_media":

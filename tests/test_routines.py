@@ -9,6 +9,7 @@ import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 from jarvis import routines, timers
 from jarvis.tools import Confirm, Question
@@ -136,13 +137,98 @@ class Making(Base):
         got = routines.match("whenever I say work mode do open outlook then open google tasks")
         self.assertEqual(got[1]["name"], "work mode")
 
-    def test_anything_else_drops_it(self):
+    def test_no_drops_it(self):
         self.do("When I say movie time, pause Spotify, open Netflix.")
-        self.assertEqual(routines.answer("what's the weather"),
-                         ("routine", {"op": "answer", "yes": False}))
+        self.assertEqual(routines.answer("no"), ("routine", {"op": "answer", "yes": False}))
         self.assertEqual(routines.plan("routine", {"op": "answer", "yes": False}).run(),
                          "Didn't save movie time.")
         self.assertEqual(routines.names(), [])
+
+    def test_another_command_drops_it_and_runs(self):
+        # 2026-12-25: "close popcorn" was taken for a "no" and never done.
+        for text in ("close popcorn", "what's the weather"):
+            self.do("When I say movie time, pause Spotify, open Netflix.")
+            self.assertIsNone(routines.answer(text), text)
+            self.assertFalse(routines.waiting())
+            self.assertIsNone(routines.answer("save it"))
+            self.assertEqual(routines.names(), [])
+
+    def test_terminate_drops_it(self):
+        from test_screen_tiers import make_app
+        self.do("When I say movie time, pause Spotify, open Netflix.")
+        a, _ = make_app()
+        a.memory, a._flash = mock.Mock(data={}), mock.Mock()
+        a._stopped("terminate", {})
+        self.assertFalse(routines.waiting())
+
+    def app_says(self, text, pending=None):
+        """The app's own way to a decision, up to where it would run something."""
+        from jarvis import extras, whenends
+        from test_screen_tiers import make_app
+        a, _ = make_app()
+        a.memory, a._flash, a._extras_on = mock.Mock(data={}), mock.Mock(), lambda: True
+        a._followup_on = lambda: False
+        a._plan_for = mock.Mock(side_effect=lambda n, args: self.fail_plan(n, args))
+        entry = {}
+        self.planned = []
+        with mock.patch.object(extras, "_on", True), \
+                mock.patch.object(extras, "modules", return_value=[routines, timers, whenends]), \
+                mock.patch("jarvis.fastlane.enabled", lambda: False), mock.patch("jarvis.split.voice", lambda *a, **k: None):
+            a._decide_and_act(text, 0, pending, entry, {"strong": True})
+        return entry
+
+    def fail_plan(self, name, args):
+        from jarvis.tools import ToolError
+        self.planned.append((name, args))
+        raise ToolError("not in a test")
+
+    def ask_delete(self):
+        self.do("When I say movie time, pause Spotify, open Netflix.")
+        self.do("save it")
+        routines.plan("routine", {"op": "delete", "name": "movie time"}).run()
+        self.assertTrue(routines.waiting())
+        return {"question": "Delete the movie time routine?", "request": "delete movie time",
+                "at": time.monotonic()}
+
+    def test_no_to_the_question_closes_it(self):
+        # "Okay, I'll leave it", and a "yes" to another question deleted it (review, 2026-12-25).
+        for text in ("no", "never mind"):
+            entry = self.app_says(text, self.ask_delete())
+            self.assertEqual(entry["tool"], "answer_cancel")
+            self.assertFalse(routines.waiting(), text)
+
+    def test_any_other_command_closes_it(self):
+        self.ask_delete()                          # an answer to a later question of another lane
+        with mock.patch("jarvis.answers.fill", return_value=("netflix_open", {"title": "Dune"})):
+            self.app_says("Dune", {"question": "Which show?", "request": "open netflix", "fill": {"x": 1},
+                                   "at": time.monotonic()})
+        self.assertFalse(routines.waiting())
+
+    def warning(self):
+        from jarvis import whenends
+        w = whenends.Watch(mock.Mock(app="Brave", title="E1", status="Playing", pos=0, length=0),
+                           "popcorn", "", whenends.WORLD.now())
+        w.phase, w.seen = "due", whenends.WORLD.now()     # the listening box covers it
+        for p in (mock.patch.object(whenends, "_on", True), mock.patch.object(whenends, "_watch", w)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_cancel_that_to_the_warning_with_an_older_question_open(self):
+        for text in ("cancel that", "no", "never mind"):
+            question = self.ask_delete()
+            self.warning()
+            for pending in (question, dict(question, question="Which show?"), None):
+                self.app_says(text, pending)
+                self.assertEqual(self.planned, [("ends_off", {"op": "cancel"})], (text, pending))
+                self.assertFalse(routines.waiting())
+
+    def test_never_mind_to_a_question_while_a_switch_off_only_waits(self):
+        from jarvis import whenends
+        question = self.ask_delete()
+        self.warning()
+        whenends._watch.phase, whenends._watch.seen = "watching", None
+        with mock.patch.object(whenends.WORLD, "last_was_ours", lambda: True):
+            self.assertEqual(self.app_says("cancel that", question)["tool"], "answer_cancel")
 
     def test_late_answer_doesnt_count(self):
         self.do("When I say movie time, pause Spotify, open Netflix.")
@@ -175,6 +261,13 @@ class Making(Base):
 
     def test_name_only_asks_for_steps(self):
         self.assertIn("Tell me the steps", self.do("make a routine called movie time"))
+
+
+class Hunt(Base):
+    def test_a_step_is_no_part_of_the_name(self):
+        """No comma after the name: "open Notion" went into it and only the rest ran (2026-12-25)."""
+        self.assertIsNone(routines.match("When I say work mode open Notion, Spotify and Chrome."))
+        self.assertEqual(routines.match("When I say work mode, open Notion, Spotify and Chrome.")[1]["name"], "work mode")
 
 
 class Running(Base):

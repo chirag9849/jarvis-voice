@@ -55,9 +55,24 @@ NAME_ARG = {"spotify_play": "query", "youtube_play": "query", "video": "query",
             "web_search": "query", "netflix_open": "title", "open_place": "query",
             "open_app": "name", "whatsapp_open": "contact", "playlist_song": "song"}
 
-_CORRECTION = re.compile(r"^(?:no|nope|nahi|not that|not this|wrong|i meant|i said|undo|"
+_CORRECTION = re.compile(r"^(?:no|nope|nahi|not that|not this|the other one|wrong|i meant|i said|undo|"
                          r"cancel|go back|stop that)\b|\b(?:i meant|not that one|wrong one|"
-                         r"instead|change the search to|that's not what|that is not what)\b")
+                         r"instead|change the search to|that's not what|that is not what|"
+                         r"galat|mat karo|yeh? (?:wal[aei] )?nahi|(?:that|this) is (?:the )?wrong|"
+                         r"do not do (?:that|this|it)|did not (?:ask|say|mean))\b")
+# ... said to Jarvis for sure, so it counts also when Claude did nothing with it (25 Dec 2026:
+# "not that one" was ignored, and what it was about stayed learnt). Not "no, I am not coming".
+_CORR_WORDS = frozenset("no nope nahi not that this it is wrong one the other galat mat karo ye yeh "
+                        "wala wali wale hai do did i ask for say mean what cancel undo go back stop jarvis".split())
+# "I meant ..." / "No, I said ..." about what Jarvis did, not talk with someone in the room
+# ("I meant your brother"). Unsure is no: a false correction un-learns a good command.
+_MEANT = re.compile(r"(?:no )?i meant (?!(?:to|that|it|what|you|your|yours|he|him|his|she|her|they|"
+                    r"them|their|we|us|our|me|i)\b|every|my (?:brother|sister|mother|father|mom|mum|"
+                    r"dad|wife|husband|friend|boss|cousin|uncle|aunt|son|daughter)"
+                    r"(?:\b|s$|s (?:are|were|have)\b))\w")
+_SAID_PLACE = re.compile(r"no i said (?:on |in )?(?P<place>.+)")
+_WRONG_THING = re.compile(r"(?:no )?(?:(?:that|this) is )?(?:the )?wrong (?:song|track|video|movie|show|"
+                          r"episode|album|artist|playlist|channel|app|tab|window|screen|monitor)")
 _PROBLEM = re.compile(r"couldn't|could not|didn't|did not|isn't|is not playing|not found|"
                       r"press play|can't|cannot|nothing (?:is )?(?:playing|paused|to pause)|"
                       r"no result|failed|already playing|wasn't|not open", re.I)
@@ -414,6 +429,8 @@ def _undoes(r: dict, n: dict, gap: float) -> str | None:
     if rt == "volume" and nt == "volume" and gap <= UNDO_PLAY_S and \
             {ra.get("direction"), na.get("direction")} == {"up", "down"}:
         return "he turned the volume straight back"
+    if nt == "move_windows" and na.get("which") == "back" and gap <= RETRY_S:
+        return "he said undo"           # jarvis.stage (2026-12-25): only about the action before it
     return None
 
 
@@ -422,7 +439,9 @@ def _retry(r: dict, n: dict) -> str | None:
     if n.get("answering"):
         return None                     # an answer to Jarvis's question, not a retry
     said = str(n.get("heard", ""))
-    if _CORRECTION.search(request_key_spaced(said)):
+    # A correction on Telegram is about the last Telegram command, not one spoken at the PC.
+    if (r.get("source") == "telegram") == (n.get("source") == "telegram") and \
+            _CORRECTION.search(request_key_spaced(said)):
         return f"he corrected it: {said!r}"
     from .commands import says_stop
     if says_stop(said):
@@ -442,6 +461,21 @@ def _retry(r: dict, n: dict) -> str | None:
             not same_action(rt, r.get("args"), nt, n.get("args")):
         return f"the same control again for another app: {said!r}"
     return None
+
+
+def corrects(text: str) -> bool:
+    """His words are only a correction ("no, the other one", "mat karo"). A lone "No." or "Go back."
+    and "I said I love you" are talk in the room (review 2026-12-25)."""
+    said = request_key_spaced(text or "")
+    words = set(said.split())
+    if _MEANT.match(said) and len(said.split()) <= 6 or _WRONG_THING.fullmatch(said):
+        return True
+    place = _SAID_PLACE.fullmatch(said)
+    if place:
+        from .second_try import _PLACES
+        return any(re.fullmatch(rf"(?:{rx})(?: app)?", place["place"]) for rx in _PLACES.values())
+    return bool(_CORRECTION.search(said)) and len(said.split()) <= 8 and words <= _CORR_WORDS and \
+        len(words) > 1 and words != {"go", "back"}
 
 
 def request_key_spaced(text: str) -> str:
@@ -531,8 +565,8 @@ def label(row: dict, nxt: list[dict], facts: LogFacts | None = None,
                     return Label("wrong", [f"{why} ({gap:.0f} s later)"])
         if not _is_command(n):
             continue                    # a bare "Hey Jarvis" pause: only an undo counts
-        if n.get("tool") == "ignore" and not similar_words(row.get("heard", ""),
-                                                            n.get("heard", "")):
+        if n.get("tool") == "ignore" and not corrects(n.get("heard", "")) and \
+                not similar_words(row.get("heard", ""), n.get("heard", "")):
             continue                    # talk in between (a false wake)
         for rp in _parts(row):
             for np_ in _parts(n):

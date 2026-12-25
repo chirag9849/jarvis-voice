@@ -17,6 +17,9 @@ import logging
 import re
 from pathlib import Path
 
+from .names import name_words
+from .sites import plain
+
 log = logging.getLogger(__name__)
 
 LIKED = "Liked Songs"
@@ -103,7 +106,7 @@ def spell(text: str) -> str:
 
 def key(name: str) -> str:
     """How a name sounds, for comparing spellings: "Meetha Paani" = "mita pani"."""
-    k = re.sub(r"[^a-z0-9]+", " ", (name or "").lower().replace("'", "").replace("’", ""))
+    k = " ".join(name_words(plain(name).replace("'", "").replace("’", "")))
     k = k.replace("ee", "i").replace("aa", "a").replace("oo", "u")
     k = re.sub(r"(?<=[bcdfgjklmnpqrstvwxz])h", "", k)
     k = re.sub(r"([a-z])\1+", r"\1", k)
@@ -268,8 +271,22 @@ def _plain_title(title: str) -> str:
     return re.sub(r"\s*[(\[].*?[)\]]|\s+-\s+.*$", "", title or "").strip()
 
 
+# Another recording of a song, when it stands in what is added on to its title.
+_VERSION = re.compile(r"\b(?:karaoke|instrumental|cover|tribute|live|remix|sped[ -]?up|slowed|"
+                      r"reverb|nightcore|lo-?fi|8d|acoustic|mashup|made famous|"
+                      r"originally performed|in the style of)\b")
+
+
+def other_version(asked: str, title: str) -> bool:
+    """Is the title a live / karaoke / sped up ... version he didn't ask for? Only by what
+    is added on ("Echo - Live", "Echo (Karaoke Version)"), never by the name ("Live Forever")."""
+    added = " ".join(re.findall(r"[(\[].*?[)\]]|\s-\s.*$", plain(title)))
+    said = plain(asked)
+    return any(v not in said for v in _VERSION.findall(added))
+
+
 def _words(text: str) -> list[str]:
-    return [key(w) for w in re.findall(r"[\w']+", (text or "").lower()) if key(w)]
+    return [key(w) for w in re.findall(r"(?:[\w']|[\u0900-\u0dff])+", text or "") if key(w)]
 
 
 def score(song: str, title: str, artists: str = "") -> int:
@@ -280,7 +297,8 @@ def score(song: str, title: str, artists: str = "") -> int:
     if s == t:
         return 100
     if s == key(_plain_title(title)):
-        return 95
+        # Under the plain song, also with the +10 for its artist (100 is played at once).
+        return 85 if other_version(song, title) else 95
     best = 0
     want, have = _words(song), _words(title)
     if want and have[:len(want)] == want or t.startswith(s) and len(s) >= 5:

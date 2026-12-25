@@ -670,6 +670,27 @@ def place_name(exe: str, host: str, title: str = "") -> str:
     return SITE_NAMES.get(stem, stem.title() if stem else (title[:30] or "this window"))
 
 
+# ---- the page's parts ----------------------------------------------------------------------------------
+
+ARIA_ROLE = 30101                                     # UIA property id
+ASIDE = ("navigation", "complementary")               # never the main content
+CHROME = (*ASIDE, "banner", "contentinfo")            # header and footer too, outside main
+
+
+def counted(targets: list[Target], zones: list[tuple[str, tuple]]) -> list[Target] | None:
+    """Of a web page's targets, those of its main content, by the page's landmarks
+    (role, rect). None: the page has none, so nothing tells which part is which."""
+    if not zones:
+        return None
+    mains = any(role == "main" for role, _ in zones)
+
+    def within(t, roles):
+        return any(role in roles and _inside(t.center, r) for role, r in zones)
+    if mains:
+        return [t for t in targets if within(t, ("main",)) and not within(t, ASIDE)]
+    return [t for t in targets if not within(t, CHROME)]
+
+
 # ---- the Windows side ----------------------------------------------------------------------------------
 
 UIA_IDS = {"ControlType": 30003, "Name": 30005, "BoundingRectangle": 30001,
@@ -776,6 +797,31 @@ class Desktop(_desktop_base()):
         except Exception:
             log.debug("labels: no page area", exc_info=True)
         return out, content
+
+    def zones(self, hwnd: int) -> list[tuple[str, tuple]]:
+        """The landmarks of the page on screen: [(ARIA role, rectangle)]."""
+        import uiautomation as auto
+        from uiautomation import uiautomation as uia_core
+        with auto.UIAutomationInitializerInThread():
+            ua = uia_core._AutomationClient.instance().IUIAutomation
+            cache = ua.CreateCacheRequest()
+            for pid in (UIA_IDS["BoundingRectangle"], UIA_IDS["IsOffscreen"], ARIA_ROLE):
+                cache.AddProperty(pid)
+            cond = ua.CreatePropertyCondition(ARIA_ROLE, "main")
+            for role in CHROME:
+                cond = ua.CreateOrCondition(cond, ua.CreatePropertyCondition(ARIA_ROLE, role))
+            arr = ua.ElementFromHandle(hwnd).FindAllBuildCache(4, cond, cache)
+            out = []
+            for i in range(min(arr.Length if arr else 0, 200)):
+                try:
+                    e = arr.GetElement(i)
+                    r = e.CachedBoundingRectangle
+                    if not e.CachedIsOffscreen and r.right > r.left and r.bottom > r.top:
+                        out.append((str(e.GetCachedPropertyValue(ARIA_ROLE)).lower(),
+                                    (int(r.left), int(r.top), int(r.right), int(r.bottom))))
+                except Exception:
+                    continue
+            return out
 
     def gray(self, rect) -> np.ndarray:
         from . import eyes
@@ -916,6 +962,8 @@ class Scan:
     why: str = ""
     scale: float = 1.0
     ms: dict = field(default_factory=dict)
+    every: list = field(default_factory=list)     # all targets, also those past max_labels
+    region: tuple | None = None                   # a browser's page area
 
 
 class Labels:
@@ -988,10 +1036,12 @@ class Labels:
             except Exception as e:
                 log.info("labels: OCR failed (%s)", e)
         t2 = time.perf_counter()
-        targets = reading_order(merge(uia, ocr))[: int(self.cfg["max_labels"])]
+        every = reading_order(merge(uia, ocr))
+        targets = every[: int(self.cfg["max_labels"])]
         return Scan(hwnd, rect, targets, exe, title, url, page, why, d.dpi_scale(hwnd),
                     {"uia_ms": round((t1 - t0) * 1000), "ocr_ms": round((t2 - t1) * 1000),
-                     "uia": len(uia), "ocr": len(ocr)})
+                     "uia": len(uia), "ocr": len(ocr)},
+                    every, region if browser and content else None)
 
     def front(self) -> int:
         d = self.desk
@@ -1142,17 +1192,53 @@ class Labels:
             if len(pool) > 1:
                 return self._which(sc, pool, "text boxes")
             return self.click(sc, pool[0])
+        word = {"link": "link", "button": "button", "box": "box", "check": "check box",
+                "item": "item"}.get(kind, kind)
         if kind == "box" and name:
-            t = by_ordinal(boxes(sc.targets, name), n, "box")
+            pool = boxes(sc.targets, name)
         else:
-            t = by_ordinal(sc.targets, n, kind)
+            pool = self._ordinal_pool(sc, kind)
+            if pool is None:
+                return self._cannot_tell(sc, f"the {_ordinal_word(n)} {word}")
+        t = by_ordinal(pool, n, kind)
         if t is None:
-            word = {"link": "link", "button": "button", "box": "box", "check": "check box",
-                    "item": "item"}.get(kind, kind)
-            count = len([x for x in sc.targets if x.kind == kind])
+            count = len([x for x in pool if x.kind == kind])
             return (f"I couldn't find the {_ordinal_word(n)} {word} here"
                     + (f" (I see {count})." if count else "."))
         return self.click(sc, t)
+
+    def _ordinal_pool(self, sc: Scan, kind: str) -> list[Target] | None:
+        """What "the first ..." counts. On a web page: the page itself, not the browser's
+        bars, and its main content. None: more than one link, and nothing tells where the
+        main content starts. Where click() refuses anyway, it just refuses."""
+        from . import agent
+        pool = sc.every or sc.targets
+        if sc.exe not in agent.BROWSERS or sc.page in ("chat", "look", "blocked"):
+            return pool
+        if sc.region:
+            pool = [t for t in pool if _inside(t.center, sc.region)]
+        try:
+            zones = self.desk.zones(sc.hwnd)
+        except Exception:
+            log.debug("labels: no landmarks", exc_info=True)
+            zones = []
+        main = counted(pool, zones)
+        if any(t.kind == kind for t in main or ()):
+            return main
+        if kind == "link" and len([t for t in pool if t.kind in ("link", "text")]) > 1:
+            return None
+        return pool
+
+    def _cannot_tell(self, sc: Scan, what: str) -> str:
+        """Numbers up, and he picks."""
+        with self._lock:
+            self.shown, self.shown_at = sc, self.clock()
+        if not self._redraw():
+            with self._lock:
+                self.shown = None
+            return f"I can't tell which is {what} on this page, so I didn't click."
+        self._start_watch()
+        return f"I can't tell which is {what} here, so I put numbers on the page. {CLICK_SAY}"
 
     def click_named(self, name: str, hwnd: int | None = None):
         sc = self._scan_for(hwnd)

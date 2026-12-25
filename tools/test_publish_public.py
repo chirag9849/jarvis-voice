@@ -896,6 +896,17 @@ class HistoryTests(Base):
         self.assertEqual(rc, 2, text)
         self.assertFalse([c for c in r.calls if c[1:3] == ["release", "create"]])
 
+    def test_publish_leaves_nothing_in_the_temp_folder(self):
+        bare = self.public_repo([({"old.txt": "old\n"}, "Public release from abc", BOTW)])
+        temp = tempfile.mkdtemp(prefix="pptmp_")
+        self.addCleanup(shutil.rmtree, temp, True)
+        with mock.patch.object(tempfile, "tempdir", temp):
+            rc, text, _ = self.go(["--publish", "--public-url", bare], runner=CleanLeaks())
+            self.assertEqual(rc, 0, text)
+            self.assertEqual(os.listdir(temp), [])   # git's objects are read-only on Windows
+            rc, text, _ = self.check(bare)
+            self.assertEqual(os.listdir(temp), [])
+
     def test_publish_on_a_clean_public_repo_adds_one_bot_commit(self):
         bare = self.public_repo([({"old.txt": "old\n"}, "Public release from abc", BOTW)])
         with mock.patch.dict(os.environ, {"GIT_AUTHOR_NAME": "SOMEUSER", "GIT_AUTHOR_EMAIL": "x" + AT + "y.test",

@@ -147,11 +147,12 @@ def _to_people(words: str) -> bool:
 def sure_room(words: str) -> bool:
     """Is this surely said between people, or nothing at all? Only what needs no Claude to tell: a person addressed,
     "she said", a thing of the house and no more. Whatever is not certain is left to Claude (not_for_me)."""
-    from . import brain, control_talk
+    from . import brain, control_doubt, control_talk
     w = cm.plain(cm.after_name(words)).split()
     return len(w) < 2 or all(x in control_talk._FILL for x in w) or brain.talks_to_others(words) or \
         control_talk._PEOPLE.match(" ".join(w)) is not None or \
-        _to_people(words) and not re.search(r"\w[,;.]\s+\w", words)      # "silence it, someone's at the door"
+        _to_people(words) and not re.search(r"\w[,;.]\s+\w", words) and not control_doubt.like_close(words)
+    #                               "silence it, someone's at the door"; "clothes calculator" is "close calculator"
 
 
 # Whole requests that end in a word which mostly means more is coming: "turn wifi on".
@@ -389,14 +390,15 @@ class _Ahead(early.Early):
 
     def final(self, live, partial: str) -> None:
         """The cloud's final text comes while he is still given time to go on: is it other than what Claude was asked
-        in the short pause, Claude is asked again now and not after that time."""
+        in the short pause, Claude is asked again now and not after that time. The same when nothing had been heard in
+        that pause (no live text yet, no Whisper: 2 of 6 orders lost 0.6 s, his PC, 25 Dec 2026)."""
         job = {"round": self._round}
 
         def go():
             if not live.wait(FINAL_S) or live.error is not None or self._stale(job) or self._closed:
                 return
             text = after_wake(live.text or "")[0]
-            if text and self.flight is not None and not self.talk.conv.fits(self.flight, cm.after_name(text)):
+            if text and not self.talk.conv.fits(self.flight, cm.after_name(text)):
                 alt = after_wake(partial)[0] or None
                 self._decide(job, cm.after_name(text), cm.after_name(alt) if alt else None, None)
         if self.talk is not None:
@@ -605,6 +607,7 @@ class _Run:
     def __init__(self, task: cm.Task):
         self.task, self.gen, self.dropped, self.paused = task, task.gen, False, False
         self.line = ""                           # a step that can't be taken back, while it is done
+        self.added_s = 0.0                       # so long its steps have waited for what he may add (_adding)
         self.stop = threading.Event()            # set with `dropped`, for one beside the task
         self.stop_at = 0.0                       # when his "terminate" or "stop" was recognised
 
@@ -674,6 +677,7 @@ class ControlLive:
             self.talk.conv.door = self.door
             self.talk.conv.first = self.first_step
             self.talk.conv.queued = self.more_waits
+            self._working, self.talk.working = self.talk.working, self._working_on
 
     def gate(self, text: str) -> bool:
         """May these words be for Jarvis (jarvis.control_talk.for_jarvis)? A line that nobody here can place
@@ -1631,6 +1635,7 @@ class ControlLive:
             if self.session.beside_now(t):
                 self._beside(t, side)
             return
+        from .control_brain import QUIET
         flight = ahead.ask(t.words, t.alt or None)
         what = self.talk.beside(t.words, flight)
         if what != "stop":
@@ -1652,6 +1657,13 @@ class ControlLive:
                 self._note(f"Added: {passwords.mask_live(t.words)}")
         elif what == "beside" and self.session.beside_now(t):
             self._beside_talk(t, flight)
+        elif not what and flight is not None and flight.finished.is_set() and flight.error is None and \
+                not {c.name for c in flight.got} <= QUIET:
+            # Claude would do something for them, and they are the rest of the order that runs: it gets them at its next step.
+            with self.session._lock:
+                run = self.session.current
+                if run is not None and self.session.added(run.gen) is t and self.join(t, self.talk.said(t.words, self._meta(t))):
+                    self._note(f"Added: {passwords.mask_live(t.words)}")
 
     @staticmethod
     def _meta(t: cm.Task) -> dict:
@@ -1670,10 +1682,13 @@ class ControlLive:
             self._runs[t.gen] = run
         entry = {"t": time.strftime("%Y-%m-%d %H:%M:%S"), "heard": t.words, "mode": "control"}
         meta = dict(self._meta(t), gen=run)
+        times = t.info.times if t.info is not None else None
         try:
             if not t.wake:
                 self.used_early()
-            self.talk.run_beside(t, run, entry, meta, flight)
+            with timing.beside(times):           # never in the record of the order that runs
+                timing.mark("started")
+                self.talk.run_beside(t, run, entry, meta, flight)
             question, app.follow_up = app.follow_up, None
             if question:
                 self.session.asked(question, time.monotonic(), self._asks_for())
@@ -1687,6 +1702,7 @@ class ControlLive:
             self._do(self.session.finish(t.gen, time.monotonic()))
             if not str(entry.get("outcome", "ignored")).startswith("ignored"):
                 app._log_command(entry)
+                timing.finish(times, entry)
 
     def _asks_for(self) -> float:
         """A step that waits for "allowed" waits a minute; any other question as ever."""
@@ -1803,6 +1819,9 @@ class ControlLive:
     def stop_word(self) -> None:
         """"Terminate", from any of today's ears: everything ends, the mode goes on. What acts
         is cancelled first; the box and the tidying come after."""
+        from . import routines, whenends
+        whenends.terminated()                    # its warning says "Say terminate"
+        routines.terminated()                    # a scheduled routine's 15 seconds
         at = time.monotonic()
         again = at - self._stopped_at < STOP_AGAIN_S and not self._something()
         self._stopped_at = at
@@ -1978,7 +1997,7 @@ class ControlLive:
         elif t is not None and self.running is not None and self.talk is not None:
             self.talk.working(self.talk.far or "Working on it", t.words)
         elif t is not None and self.running is not None:
-            box.working("Working on it", t.words)
+            box.working("Working on it", "\n".join(x for x in (t.words, self._next_up()) if x))
         elif s.held() and not self._starting():
             # What waited behind the order he stopped: nothing of it is lost, and nothing of it goes by itself.
             if self.talk is not None and self.talk.answer_up and hasattr(box, "control"):
@@ -1989,6 +2008,21 @@ class ControlLive:
             if self.talk is not None and self.talk.answer_up and hasattr(box, "control"):
                 box.control(None, "")
             box.hide()
+
+    def _next_up(self) -> str:
+        """The orders that wait for the one that runs, in his words, or ""."""
+        words = [passwords.mask_live(t.words) for t in list(self.session.waiting) if t.state == "queued"]
+        return f"Next: {', then '.join(words)}" if words else ""
+
+    def _working_on(self, status: str, words: str) -> None:
+        """Talk.working, and what is next stays in the box until it starts: the steps of the order that runs wrote
+        over "Next: ...", so an order that waited looked unheard (25 Dec 2026)."""
+        up = self._next_up()
+        if up and self.talk.answer_up:           # one line, beside the answer
+            status = f"{status or 'Working on it'}. {up}"
+        elif up:
+            words = f"{words}\n{up}"
+        self._working(status, words)
 
     def _question(self, q: str) -> str:
         if self.lis.pc_sound.playing() or self.elsewhere:
@@ -2385,15 +2419,36 @@ class ControlLive:
                 return                           # ("Hey Jarvis" and then nothing keeps it only for a moment)
             self._over.wait(0.02)
 
+    def _adding(self, run: _Run) -> bool:
+        """Between two steps (25 Dec 2026): he adds to the order or puts it right, so the step waits. All the steps of
+        an order together wait at most more_s for that: talk in the room goes on for longer. Did it wait?"""
+        s, t0, last = self.session, time.monotonic(), float(self.cfg["more_s"]) - run.added_s
+        while time.monotonic() - t0 < last and not (run.stop.is_set() or run.dropped or self.ended or run.task.job is None or run.task.job.adds):
+            now, t = time.monotonic(), s.added(run.gen)
+            if not (t is not None and not t.sorted and now - t.born < cm.SORT_S or any(
+                    u.speech_at is not None and not u.stop_only and (said := after_wake(u.partial))[0] and s.adds_to(
+                        run.gen, cm.Heard(said[0], u.at, now, wake=bool(said[1]))) for u in self.floor.open(run.task.uid))):
+                break
+            self._over.wait(0.02)
+        took = time.monotonic() - t0
+        run.added_s += took if took > 0.02 else 0.0
+        return took > 0.02
+
     def hold_step(self, run: _Run, name: str) -> bool | str:
         """The conversation is about to do `name`: waits while he uses the PC. True: stopped,
-        so don't; "later": another order first. (What it acts on is checked again by the part that does it.)"""
+        so don't; "later": another order first; "added": he said more to this one, which Claude reads first.
+        (What it acts on is checked again by the part that does it.)"""
         here = run is self.running
-        if here and self._hold(True) == "later" and not run.dropped:
-            return "later"
+        for _ in range(2):
+            if here and self._hold(True) == "later" and not run.dropped:
+                return "later"
+            if not (here and run.task.done and self._adding(run)):
+                break
         if run.dropped or here and self.app._cancel.is_set() or self.ended:
             return True
         run.paused = False
+        if run.task.done and run.task.job is not None and run.task.job.adds:
+            return "added"
         self.session.did(run.gen, name)
         return False
 

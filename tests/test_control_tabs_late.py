@@ -32,6 +32,9 @@ class Slow300:
     def exe_of(self, pid):
         return "brave.exe"
 
+    def name_of(self, hwnd):
+        return "Inbox - Brave"
+
     def class_name(self, hwnd):
         return ""
 

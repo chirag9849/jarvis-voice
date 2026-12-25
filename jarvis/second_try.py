@@ -22,9 +22,10 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 
-from . import credit, spend, titlemask
+from . import credit, soundalike, spend, titlemask
 
 log = logging.getLogger("jarvis")
 
@@ -65,7 +66,98 @@ def build_prompt(text: str, tool: str, args: dict, failed) -> str:
 
 
 def _same(a: tuple[str, dict], b: tuple[str, dict]) -> bool:
-    return a[0] == b[0] and json.dumps(a[1], sort_keys=True) == json.dumps(b[1], sort_keys=True)
+    """The same action again, whatever its capitals and spaces."""
+    def norm(args: dict) -> str:
+        return " ".join(json.dumps(args, sort_keys=True).lower().replace('" ', '"').replace(' "', '"').split())
+    return a[0] == b[0] and norm(a[1]) == norm(b[1])
+
+
+_PLACES = {"spotify": r"spotify", "netflix": r"netflix", "youtube": r"you ?tube", "prime": r"prime(?: video)?",
+           "hotstar": r"hotstar", "whatsapp": r"whats ?app", "apple tv": r"apple ?tv",
+           "apple music": r"apple ?music", "soundcloud": r"sound ?cloud", "vlc": r"vlc|video player"}
+_TOOL_PLACE = {"spotify": "spotify", "netflix": "netflix", "youtube": "youtube", "video": "youtube",
+               "appletv": "apple tv", "whatsapp": "whatsapp"}
+# "I can't hear anything, play lofi" forbids nothing (review 25 Dec 2026).
+_CANT_HEAR = re.compile(r"\b(?:(?:cant|cannot|can not|didnt|did not) (?:even |really )?"
+                        r"(?:hear|see|find|remember|understand)|i (?:dont|do not) hear)\b")
+_COMMON = {"app", "the", "sound", "audio", "speaker", "speakers", "headphones", "google", "microsoft", "window"}
+
+
+def _places(text: str) -> set[str]:
+    return {p for p, rx in _PLACES.items() if re.search(rf"\b(?:{rx})\b", text.lower())}
+
+
+def _text(args: dict, keys=None) -> str:
+    return " ".join(str(v) for k, v in (args or {}).items()
+                    if (keys is None or k in keys) and isinstance(v, (str, int)) and not isinstance(v, bool))
+
+
+def _where(tool: str, args: dict) -> set[str]:
+    """The places an action is in."""
+    return _places(_text(args, ("app", "site", "name", "goal"))) | \
+        {p for t, p in _TOOL_PLACE.items() if tool.split("_")[0] == t}
+
+
+def _way(tool: str, args: dict) -> set[str]:
+    """The words of what an action does ("pause", "up"; "open" of open_app)."""
+    return set(soundalike.words(_text(args, ("direction", "action", "state")))) | set(tool.split("_"))
+
+
+def says_not_to(text: str, alt: str | None, args: dict) -> bool:
+    """ "Don't ..." / "... mat karo" in either hearing, unless the word is in the name itself."""
+    return any(soundalike.says_not(_CANT_HEAR.sub(" ", " ".join(soundalike.words(h))))
+               for h in (text, alt or "")) and not soundalike.says_not(_text(args))
+
+
+def strays(text: str, alt: str | None, first: tuple[str, dict], second: tuple[str, dict],
+           others=()) -> str | None:
+    """Why the second way isn't what he asked for, else None (25 Dec 2026: another app, person,
+    number or direction than his words'). A name for a search may be spelled anew. others: the
+    request's other steps; a place, number or direction of theirs that the first way didn't
+    have is not asked of this one ("pause Netflix and play Fred again")."""
+    from .selflearn import _roles, grounded
+    said, (tool, args) = f"{text} {alt or ''}", second
+    def theirs(of) -> set[str]:
+        return {x for o in others for x in of(*o)} - of(*first)
+    # A first way with no place of its own ("open Netflix and play" as a media key) is
+    # about the other steps' place, also when `text` is only its own part (jarvis.split).
+    named = _places(said) - theirs(_where) if _where(*first) else _places(said) | theirs(_where)
+    used = _where(tool, args)
+    if named and used and not named & used:
+        return "another place than he named"
+    # Only where he said both ways: one "up" is never the other step's alone.
+    both = [p for p in soundalike._OPPOSITE if len(p & set(soundalike.words(said))) > 1]
+    not_mine = {w for w in theirs(_way) if any(w in p for p in both)}
+    if soundalike.differs(" ".join(w for w in soundalike.words(said)
+                                   if w not in not_mine and not soundalike.says_not(w)),
+                          _text(args, ("direction", "action", "state")), count=False):
+        return "the opposite"
+    not_mine = theirs(lambda _t, a: soundalike.numbers(_text(a)))
+    nums, his = soundalike.numbers(_text(args)), soundalike.numbers(said) - not_mine
+    roles = {role: {str(n) for n in ns} - not_mine for role, ns in _roles(said).items()}
+
+    def times(n: str, t: str) -> int:
+        return sum(n in soundalike.numbers(w) for w in soundalike.words(t))
+    others_said = _text({k: v for k, v in args.items() if k != "count"})
+    if all(times(n, h) <= times(n, others_said) + sum(n in ns for ns in roles.values())
+           for n in his for h in (text, alt or "")):
+        # "Blink 182": he said no count, so the usual 10 is fine (not "5 songs by Maroon 5").
+        nums = soundalike.numbers(others_said)
+    if his and nums - his - soundalike.numbers(_text(first[1])):
+        return "another number"
+    # Not the season: a show's own folder is a fair way to "Hannibal season one" (his log).
+    if any(role != "season" and ns and not ns & nums for role, ns in roles.items()):
+        return "it leaves out the episode or screen he named"
+    if first[1].get("contact") and tool.startswith("whatsapp") and not args.get("contact"):
+        return "it leaves out the person"
+    for k in ("app", "name", "contact", "to", "device"):
+        v = args.get(k)
+        if not isinstance(v, str) or not v.strip() or v == first[1].get(k) or \
+                grounded(tool, {"name": v}, [h for h in (text, alt) if h]):
+            continue
+        if k in ("contact", "to") or not (set(soundalike.words(v)) - _COMMON) & set(soundalike.words(said)):
+            return "a name he didn't say"
+    return None
 
 
 def ask_claude(brain, prompt: str, model: str = MODEL) -> list[dict]:
@@ -86,14 +178,17 @@ def ask_claude(brain, prompt: str, model: str = MODEL) -> list[dict]:
 
 
 def decide(brain, text: str, tool: str, args: dict, failed, context: str | None = None,
-           alt: str | None = None) -> tuple[str, dict] | None:
-    """The one different action (name, args), or None when there is nothing to try: no
+           alt: str | None = None, others=()) -> tuple[str, dict] | None:
+    """others: the request's other steps, [(name, args)]: done by themselves, never twice.
+    The one different action (name, args), or None when there is nothing to try: no
     Claude, no credit, nothing different suggested, a refusal or a shutdown. The answer
     goes through the same after-checks as any command."""
     if getattr(brain, "client", None) is None or not getattr(brain, "claude_ok", False):
         return None
     if spend.paused("anthropic"):
         return None
+    if says_not_to(text, alt, args):
+        return None                  # he said not to: no other way to do it either
     prompt = build_prompt(text, tool, args, failed)
     try:
         try:
@@ -125,7 +220,11 @@ def decide(brain, text: str, tool: str, args: dict, failed, context: str | None 
         return None
     if out[0] == "ask" and calls[0]["tool"] != "ask":
         return None                  # the checks' own question isn't Claude's idea
-    if _same(out, (tool, args)):
+    if any(_same(out, x) for x in [(tool, args), *others]):
         log.info("second try: the same action again; not repeating it")
+        return None
+    why = strays(text, alt, (tool, args), out, others) if out[0] != "ask" else None
+    if why:
+        log.info("second try: %s, not done", why)
         return None
     return out

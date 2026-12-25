@@ -19,13 +19,21 @@ from __future__ import annotations
 # faster ... without losing any quality"): also what only shows text in the box (an
 # answer, a question, the spend report). The sound output switch and dictation (the
 # mic) keep the full wait, as decided on 18 Nov.
-INSTANT = {"app_control", "window", "volume", "theme", "answer", "ask", "spend"}
+INSTANT = {"app_control", "window", "volume", "theme", "answer", "ask", "spend",
+           "primary_monitor",      # 2026-12-25: 40 uses since 25 Nov, none stopped
+           "chats",                 # 2026-12-25: only shows text in the box
+           "move_windows"}          # 2026-12-25: like "window"; "undo" puts them back
+WINDOW_OPS = {"focus", "minimize", "maximize", "restore", "move"}
 INSTANT_MEDIA = {"pause", "mute", "unmute", "play", "play_pause", "next", "previous"}
+# The same for a tab by its id (2026-12-25). Not close / navigate / reload / new_tab, nor
+# back / forward: a half-filled page loses what he typed.
+TAB_OPS = {"switch", "full_screen"}
 # Starts or opens something: a short wait. 2026-11-24: also the projector / speaker
 # through his phone (17 times since 19 Nov, each waited 0.9 s), "type X" (asks first
 # when the hearings disagree; Enter in a chat asks anyway), adding a task (it asks
 # "allowed, allowed" itself), Prime Video / JioHotstar / Apple TV.
 STARTS = {"spotify_resume", "spotify_play", "playlist_song", "youtube_play", "video", "pick_video",
+          "pick_song",             # 2026-12-25: like pick_video; 4 uses, none stopped
           "youtube_open", "youtube_search", "web_search", "open_app", "open_place",
           "netflix_open", "next_episode", "whatsapp_open", "start_second_brain",
           "second_brain_ask", "second_brain_control", "phone_scene", "type_text", "password",
@@ -34,6 +42,10 @@ STARTS = {"spotify_resume", "spotify_play", "playlist_song", "youtube_play", "vi
 # at once. "stop" and "terminate" still end them half way; the rest keep their wait.
 CONTROL = (STARTS - {"type_text", "password", "add_task"}) | {"clock", "timer", "confirmed",
                                                               "close_thing", "media"}
+# Decided by a fixed phrase or his own habits, not by Claude: no wait for these either
+# (2026-12-25: 27 uses, none stopped in time; Claude's own choices keep the 0.3 s, he
+# stopped 25 of 229 of those).
+LOCAL_NOW = STARTS - {"phone_scene", "type_text", "password", "add_task"}
 LINGER_S = 0.7          # the box shows the action at least this long
 START_S = 0.3
 
@@ -49,13 +61,23 @@ def timing(tool: str, args: dict | None, meta: dict | None = None,
         return base, 0.0                 # maybe talk: the full chance to say "terminate"
     if tool == "app_control" and args.get("action") == "other" and args.get("keys") != "ctrl+t":
         return base, 0.0                 # a raw shortcut: keep the wait
-    if tool in INSTANT or (tool == "media" and args.get("action") in INSTANT_MEDIA):
+    # window_ctl (2026-12-25): "window" by another name, it waited 0.9 s. Closing keeps the wait.
+    if tool in INSTANT or (tool == "media" and args.get("action") in INSTANT_MEDIA) or \
+            (tool == "window_ctl" and args.get("op") in WINDOW_OPS) or \
+            (tool == "browser" and args.get("op") in TAB_OPS):
         return 0.0, LINGER_S
     if "control" in meta and tool in CONTROL:
         return 0.0, LINGER_S if tool in STARTS else 0.0
     if tool in STARTS:
         return min(base, START_S), LINGER_S
     return base, 0.0
+
+
+def local_now(tool: str, before: float, source: str | None) -> float:
+    """The wait for something decided on this PC: none for the openers in LOCAL_NOW."""
+    if source and source != "model" and before <= START_S and tool in LOCAL_NOW:
+        return 0.0
+    return before
 
 
 def for_steps(steps: list[dict], meta: dict | None = None,

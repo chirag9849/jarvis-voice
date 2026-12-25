@@ -887,6 +887,7 @@ class AskFirst(Base):
 
     def test_no_and_other_words(self):
         w = self.on(FakeWorld(focus=edit("Search")))
+        w.apps["brave"] = 100
         q = self.run_plan({"text": "hello", "check": True, "app": "brave", "enter": True,
                            "auto_enter": True})
         self.assertEqual(q.text, 'Type "hello" in Brave and press Enter?')
@@ -895,6 +896,37 @@ class AskFirst(Base):
         self.assertEqual(w.typed(), [])
         self.assertEqual(typer.plan("type_text", {"text": "hi", "check": True}).label,
                          "Type  ·  hi")
+
+
+class LookFirst(Base):
+    """2026-12-07 / 11-28: asked "Type X?", he said yes, and there was no box."""
+
+    def ask(self, w, **args):
+        self.on(w)
+        out = self.run_plan(dict({"text": "Don Toliver", "check": True}, **args))
+        self.assertEqual((w.events, w.clicks), ([], []))          # looking touches nothing
+        return out
+
+    def test_no_box_is_said_instead_of_asked(self):
+        self.assertEqual(self.ask(FakeWorld()), typer.NO_BOX)
+        self.assertEqual(self.ask(FakeWorld(exe="vlc.exe", title="VLC", url="")), typer.PLAYER)
+        self.assertEqual(self.ask(FakeWorld(), where="search"), typer.NO_SEARCH)
+        self.assertIn("isn't open", self.ask(FakeWorld(), app="notepad"))
+
+    def test_a_box_on_the_page_is_asked_about_then_clicked(self):
+        w = FakeWorld()
+        w.targets = [ocr("Search", (700, 40, 900, 70))]
+        w.after_click = edit("Search", rect=(700, 40, 1200, 80))
+        q = self.ask(w)
+        self.assertIsInstance(q, tools.Question)
+        self.assertEqual(q.on_answer("yes"), 'Typed "Don Toliver".')
+        self.assertEqual(len(w.clicks), 1)
+
+    def test_typed_without_a_box_seen_or_in_the_address_bar_still_asks(self):
+        for w, args in ((FakeWorld(exe="notepad.exe", title="Notepad", url=""), {}),
+                        (FakeWorld(), {"app": "brave"})):
+            w.apps["brave"] = 100
+            self.assertIsInstance(self.ask(w, **args), tools.Question, args)
 
 
 class Kinds(unittest.TestCase):
@@ -988,7 +1020,7 @@ class ReviewFixes(Base):
             self.assertNotIn("enter", w.events, exe)
 
     def test_the_question_says_enter(self):
-        self.on(FakeWorld(focus=edit("Search")))
+        self.on(FakeWorld(focus=edit("Search"))).apps["brave"] = 100
         q = self.run_plan({"text": "hi", "check": True, "app": "brave", "enter": True,
                            "auto_enter": True})
         self.assertIn("and press Enter", q.text)

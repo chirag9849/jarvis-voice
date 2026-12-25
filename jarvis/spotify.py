@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 import psutil
 
 from . import timing
+from .names import name_words
+from .sites import plain
 
 log = logging.getLogger("jarvis")
 
@@ -35,7 +37,7 @@ def _spotify_window():
 
 
 def _words(text: str) -> set[str]:
-    return {w for w in re.split(r"[^a-z0-9]+", text.lower()) if len(w) > 1}
+    return {w for w in re.split(r"[^a-z0-9]+", plain(text)) if len(w) > 1}
 
 
 def _top_result(win, query: str):
@@ -53,6 +55,35 @@ def _top_result(win, query: str):
         row = row.GetFirstChildControl()
     if row is None:
         return None, ""
+    button, desc, title, artist = _result_row(row)
+    q = _words(query) - {"by", "song", "the", "on", "spotify", "play"}
+    fit = q & _words(desc + " " + (row.Name or ""))
+    if q and not fit:
+        return None, desc          # still showing the previous search
+    from .playlists import _VERSION, _plain_title, key, other_version
+    if not _VERSION.search(plain(query)) and other_version(query, title):
+        # A live / karaoke / sped up one on top: the plain song just under it, if it is there
+        # and fits his words as well. By the same artist: "Roses" by somebody else is another
+        # song. Only a karaoke, cover or tribute is always by somebody else.
+        anyone = re.search(r"\b(?:karaoke|cover|tribute)\b", plain(title))
+        for _ in range(4):
+            row = row.GetNextSiblingControl()
+            if row is None:
+                break
+            b, d, t, a = _result_row(row)
+            if b is not None and not other_version(query, t) and \
+                    key(_plain_title(t)) == key(_plain_title(title)) and \
+                    (anyone or a and key(a) == key(artist)) and \
+                    len(q & _words(d + " " + (row.Name or ""))) >= len(fit):
+                log.info("spotify: %r is another version; taking %r", desc, d)
+                return b, d
+    return button, desc
+
+
+def _result_row(row):
+    """(play button, its texts in one line, the title, the first artist) of a search
+    result's row."""
+    import uiautomation as auto
     texts, button = [], None
     for ctrl, _ in auto.WalkControl(row, maxDepth=8):
         if ctrl.ControlTypeName in ("TextControl", "HyperlinkControl") and ctrl.Name:
@@ -60,11 +91,9 @@ def _top_result(win, query: str):
         if button is None and ctrl.ControlTypeName == "ButtonControl" and \
                 (ctrl.Name or "").startswith("Play"):
             button = ctrl
-    desc = " ".join(dict.fromkeys(t.strip() for t in texts if t.strip(" •,")))
-    q = _words(query) - {"by", "song", "the", "on", "spotify", "play"}
-    if q and not (q & _words(desc + " " + (row.Name or ""))):
-        return None, desc          # still showing the previous search
-    return button, desc
+    texts = list(dict.fromkeys(t.strip() for t in texts if t.strip(" •,")))
+    artist = next((t for t in texts[1:] if t.lower() not in ("e", "explicit", "music video")), "")
+    return button, " ".join(texts), texts[0] if texts else "", artist
 
 
 # Parts of the window that are never the search's results.
@@ -99,7 +128,7 @@ def _search_play(win, query: str):
     for ctrl, _, names in _walk(win):
         kind, name = ctrl.ControlTypeName, (ctrl.Name or "").strip()
         if kind == "DocumentControl" and name.lower().startswith("search for"):
-            on_search = not q or bool(q & _words(name))
+            on_search = bool(q & _words(name)) if q else plain(query) in plain(name)
             if not on_search:
                 return None, ""                  # still the previous search
         if not on_search or kind != "ButtonControl" or not name.startswith("Play"):
@@ -117,6 +146,16 @@ def _bring_to_front(win) -> None:
     or delays spotify: links, so it has to be the active window."""
     from .winfocus import bring_to_front
     bring_to_front(win.NativeWindowHandle)
+
+
+def _front_for_link(win, sleep) -> None:
+    """In front, and a moment for it to notice; no wait when it was in front already."""
+    import ctypes
+    hwnd = getattr(win, "NativeWindowHandle", None)
+    there = bool(hwnd) and ctypes.windll.user32.GetForegroundWindow() == hwnd
+    _bring_to_front(win)
+    if not there:
+        sleep(0.3)
 
 
 def state() -> str:
@@ -700,7 +739,7 @@ def _on_search(win, query: str) -> bool:
     if not page.lower().startswith("search for"):
         return False
     q = _words(query) - _QUERY_FILLER
-    return not q or bool(q & _words(page))
+    return bool(q & _words(page)) if q else plain(query) in plain(page)
 
 
 # Optional, off by default ([spotify] prewarm, the owner's choice): start Spotify minimized
@@ -934,7 +973,7 @@ def _nth_row(rows: list, n: int, at_top: bool | None):
 
 
 def _find_row(grid, n: int, sleep, regrid, settle: float = 0.15, wait: float = 1.5,
-              max_steps: int = 60):
+              max_steps: int = 200):
     """(the Nth song's row or None, the rows drawn last). When it isn't drawn, the
     list's view is scrolled to the top and then down a screen at a time (as read_tracks
     does) until that number shows or the list ends. The view is left where the song is."""
@@ -1126,8 +1165,7 @@ def play_liked(timeout: float = 12.0) -> str:
     win = _open_window()
     if win is None:
         raise RuntimeError("Spotify didn't open")
-    _bring_to_front(win)                       # Spotify ignores links in the background
-    time.sleep(0.3)
+    _front_for_link(win, time.sleep)           # Spotify ignores links in the background
     timing.effect()
     os.startfile(LIKED_URI)
     sent_at, resent = time.monotonic(), False
@@ -1177,8 +1215,15 @@ def play(query: str, kind: str = "track", timeout: float | None = None, *, stop=
         log.warning("spotify: no window came up for %r", query)
         raise TimeoutError("Spotify didn't open")
     link = f"spotify:search:{urllib.parse.quote(q)}"
-    _bring_to_front(win)                      # Spotify ignores links in the background
-    sleep(0.3)
+    # A Hindi name has no letters to know its results by (they are often written in Latin
+    # ones): the search still showing is known by what it shows now.
+    blind, old = not _words(query) - _QUERY_FILLER, ""
+    if blind:
+        try:
+            old = _top_result(win, query)[1]
+        except Exception:
+            log.debug("spotify: couldn't read the page before the search", exc_info=True)
+    _front_for_link(win, sleep)               # Spotify ignores links in the background
     if r.cold:
         _say("Searching Spotify", query)
     timing.effect()
@@ -1188,12 +1233,17 @@ def play(query: str, kind: str = "track", timeout: float | None = None, *, stop=
             SEARCH_WAIT_COLD if r.ready else SEARCH_WAIT_UNREADY)
     deadline = clock() + timeout
     sent_at, resends, desc = clock(), 0, ""
+    old_until = sent_at + RESEND_AFTER
     while clock() < deadline:
         sleep(SEARCH_POLL)
         _check_stop(stop)
         win = _find_window() or win
         try:
             button, desc = _top_result(win, query)
+            if old and desc == old and not _on_search(win, query) and (
+                    clock() < old_until or
+                    current_page(win).lower().startswith("search for")):
+                button = None                  # still the previous search
             if button is not None:
                 timing.effect()
                 button.GetInvokePattern().Invoke()
@@ -1236,7 +1286,7 @@ _SEE_MORE = re.compile(r"(?i)^(?:see|show) more\b")
 
 def _key(text: str) -> str:
     """Letters and digits only, lower case: "Fred again.." == "fred again"."""
-    return re.sub(r"[^a-z0-9]+", "", (text or "").lower())
+    return "".join(name_words(plain(text)))
 
 
 def _alike(a: str, b: str) -> float:
@@ -1342,8 +1392,7 @@ def play_top(artist: str, count: int = TOP_DEFAULT, timeout: float = 25.0,
     win = _open_window()
     if win is None:
         raise LookupError("Spotify didn't open")
-    _bring_to_front(win)
-    sleep(0.3)
+    _front_for_link(win, sleep)
     timing.effect()
     opener(f"spotify:search:{urllib.parse.quote(artist)}")
     end = clock() + timeout

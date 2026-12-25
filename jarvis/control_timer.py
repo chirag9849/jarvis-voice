@@ -28,9 +28,9 @@ _ANY = re.compile("|".join([*(rf"(?P<n{n}>\b(?:{p})\b)" for n, p in _NEAR),
                             rf"(?P<md>\b(?P<mdd>\d{{1,2}})(?:th)?(?: of)? (?P<mdm>{_MON})\b)",
                             rf"(?P<mm>\b(?P<mmm>{_MON}) (?:the )?(?P<mmd>\d{{1,2}})(?:th)?\b(?! ?(?:baje|o ?clock|[ap]m)))",
                             r"(?P<th>\b(?:on |for )?the (?P<thd>\d{1,2})th\b|\b(?P<tkd>\d{1,2})(?:th)? tari\w+)",
-                            r"(?P<in>\b(?:in |after )?(?P<ind>\d{1,3}) (?:days?|din)(?: baad| mein| me| from now)?\b)",
+                            r"(?P<in>\b(?:in |after )?(?P<ind>\d{1,3}) (?:days?|din|(?P<inw>weeks?|haft\w+))(?: baad| mein| me| from now)?\b)",
                             r"(?P<wk>\bnext week\b|\bagl[ei] haft\w+|\bin a week\b|\b1 haft\w+ (?:baad|mein|me)\b|\ba week from now\b)",
-                            r"(?P<vague>\bnext month\b|\bagl[ei] mahin\w+|\bnext year\b)"]))
+                            r"(?P<vague>\bnext month\b|\bweekend\b|\bend of (?:the |this )?(?:week|month|year)\b|\b(?:in|after) a (?:couple of|few) (?:days|weeks)\b|\bagl[ei] mahin\w+|\bnext year\b)"]))
 REPEATS = re.compile(r"\b(?:every ?(?:day|night|morning|evening|week|month|hour|\d+|" + "|".join(cs._DAYS) + r")|daily|weekly|monthly|roz\w*|har (?:din|roz|raat|subah|sham|shaam|hafte|\w+var))\b")
 _NIGHT = re.compile(r"\b(?:tonight|night|raa?t)\b")
 
@@ -54,6 +54,9 @@ def _line(words: str) -> str:
 def days(words: str, today: date, text: str = "") -> tuple[list[date], bool]:
     """(each day on which he may want it, is one of them too vague to tell). text: what the reminder says: a day in
     there ("pack for Monday", "tomorrow's meeting") is no day to ring."""
+    # "On 31/12" lost its slash and rang today (2026-12-25).
+    words = re.sub(r"\b([0-3]?\d)/(1[0-2]|0?[1-9])\b(?! ?(?:an?|of|hours?|min\w*)\b)",
+                   lambda m: f"{m[1]} {cs._MONTHS[int(m[2]) - 1]}", str(words))
     line, inside, out, vague = _line(words), _line(text), [], False
     for m in _ANY.finditer(line):
         after, before = line[m.end():], line[:m.start()]
@@ -64,19 +67,21 @@ def days(words: str, today: date, text: str = "") -> tuple[list[date], bool]:
             continue
         kind = next(k for k in m.groupdict() if m[k] == m[0])
         if kind == "vague":
-            vague = True
+            vague = vague or m[0] not in inside
             continue
         if kind[0] == "n":
             d = today + timedelta(int(kind[1]))
         elif kind[0] == "w" and kind != "wk":
             ahead = (int(kind[1]) - today.weekday()) % 7
             d = today + timedelta(ahead or (0 if before.endswith("this ") else 7))
+            if re.search(r"\bweek from (?:this |next )?$", before):
+                d += timedelta(7)
         elif kind == "wk":
             if re.match(r" (?:on )?(?:%s)\b" % "|".join(_WEEK), after) or re.search(r"\b(?:%s) $" % "|".join(_WEEK), before):
                 continue                         # "Monday next week"
             d = today + timedelta(7)
         elif kind == "in":
-            d = today + timedelta(int(m["ind"]))
+            d = today + timedelta(int(m["ind"]) * (7 if m["inw"] else 1))
         elif kind == "th":
             d = _next(today, int(m["thd"] or m["tkd"]))
         else:
@@ -195,6 +200,22 @@ def takes_off(said) -> bool:
                for h in (said, getattr(said, "alt", "")) if h)
 
 
+def repeat_stays(recs: list[dict], name: str, words) -> tuple[list[dict], bool]:
+    """(the ones that repeat and stay whatever goes, did he say all). A daily one goes only when his own words name it,
+    or say reminder and not all: "stop everything" and "stop the timer" ended it for good (review 2026-12-25)."""
+    now = " . ".join(_line(w) for w in words if w)
+    own, every = _words(now), bool(_EACH.search(now))
+    if not REPEATS.search(now):              # "cancel everything for the day" names no daily one
+        own -= {"day", "days"}
+    return [r for r in recs if r.get("repeat") and not _names(r, own) and (every or not (
+        _REMIND.search(now) or name and not _TIMER.search(now) and _names(r, _words(name))))], every
+
+
+def only_reminders(words) -> bool:
+    now = " . ".join(_line(w) for w in words if w)
+    return bool(_REMIND.search(now)) and not _TIMER.search(now)
+
+
 def listed(recs) -> str:
     names = [r["label"] for r in recs]
     names = [*names[:6], f"{len(names) - 6} more"] if len(names) > 7 else names
@@ -218,11 +239,22 @@ def to_change(recs: list[dict], name: str, words, latest: str = "") -> tuple[dic
     return (hits[0] if len(hits) == 1 else new[0], "") if len(hits) == 1 or new else (None, f"Which one: {listed(hits)}?")
 
 
+_BUT = re.compile(r"\b(?:except(?: for)?|but(?: not)?(?! (?:cancel|stop|delete|remove|clear|turn|end|kill)\b)|besides|apart from|other than|excluding|(?<!to )keep(?! (?:all|every|the rest)\b)) (?P<a>[^.]+?)"
+                  r"(?= and (?:cancel|stop|delete|remove|clear|turn|end|kill)\b| \.|$)|"
+                  r"(?P<b>[^.]+?) (?:ko )?(?:chh?od ?(?:ke|kar)|ke (?:alawa|ilawa|siva))\b")
+
+
 def meant(recs: list[dict], name: str, every: bool, words, request: str = "", latest: str = "") -> tuple[list[dict], str, bool]:
     """(the ones that go, a question or "", is it a yes / no question). words: what he said now, in each hearing;
     request: the order that goes on; latest: the id of the one set last in this talk."""
     now = " . ".join(_line(w) for w in words if w)
-    own, kinds = _words(now), [r for r in recs if (_TIMER.search(now) and r["kind"] != "reminder") or (_REMIND.search(now) and r["kind"] == "reminder")]
+    # "All but the pasta timer" ended that one too, and "keep the pasta timer, cancel the rest" only that one (2026-12-25).
+    stay = [r for m in _BUT.finditer(now) for r in _best(recs, _words(m["a"] or m["b"]))]
+    if stay:
+        recs = [r for r in recs if r not in stay]
+        if not recs:
+            return [], f"Nothing else is set than {listed(stay)}.", False
+    own, kinds = _words(_BUT.sub(" ", now) if stay else now), [r for r in recs if (_TIMER.search(now) and r["kind"] != "reminder") or (_REMIND.search(now) and r["kind"] == "reminder")]
     spoken = _best(recs, own)
     if name and not every:
         asked = _words(name)

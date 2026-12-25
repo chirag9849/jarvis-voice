@@ -190,6 +190,19 @@ def _body(r):
         return r.text or ""
 
 
+def _where(e: BaseException, url: str) -> str:
+    """", WinError 10013, api.elevenlabs.io": the Windows code behind a refused connection
+    and the host, for the log (25 Dec 2026). Never the exception's own text."""
+    code, seen = "", 0
+    while e is not None and seen < 10:
+        n = getattr(e, "winerror", None)
+        if isinstance(n, int):
+            code = f", WinError {n}"
+            break
+        e, seen = e.__cause__ or e.__context__, seen + 1
+    return f"{code}, {urlsplit(url).hostname}"
+
+
 def _detail(r) -> str:
     try:
         j = r.json()
@@ -276,6 +289,7 @@ class LiveCall:
         self._commit_sent = False
         self._t0 = time.monotonic()
         self._t_end: float | None = None       # the end of speech
+        self.lead_ms = 0                       # asked so long before the listener's end of speech
         self._texts: list[str] = []
         self._sent = 0                         # bytes of audio sent
         self._thread = threading.Thread(target=self._run, args=(memory,), daemon=True,
@@ -327,6 +341,11 @@ class LiveCall:
     @property
     def done(self) -> bool:
         return self._done.is_set()
+
+    @property
+    def asked_at(self) -> float | None:
+        """time.monotonic() of finish(): `ms` counts from here."""
+        return self._t_end
 
     @property
     def seconds(self) -> float:
@@ -673,7 +692,7 @@ class Scribe:
         resp = getattr(e, "response", None)
         status = getattr(resp, "status_code", None)
         if status is None:
-            return ScribeError(f"couldn't connect ({type(e).__name__})")
+            return ScribeError(f"couldn't connect ({type(e).__name__}){_where(e, self.live_url)}")
         raw = getattr(resp, "body", b"") or b""
         try:
             body = json.loads(raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw)
@@ -735,7 +754,8 @@ class Scribe:
                 # A kept-alive connection the server had just closed: once more, new one.
                 if attempt == 0 and self._clock() - t0 < 1.0:
                     continue
-                raise ScribeError(f"network error ({type(e).__name__})") from None
+                raise ScribeError(f"network error ({type(e).__name__})"
+                                  f"{_where(e, self.url)}") from None
             except requests.RequestException as e:
                 raise ScribeError(f"request failed ({type(e).__name__})") from None
         if r.status_code != 200:
@@ -788,7 +808,8 @@ class Scribe:
         except requests.Timeout:
             raise ScribeError("no answer in time") from None
         except requests.ConnectionError as e:
-            raise ScribeError(f"network error ({type(e).__name__})") from None
+            raise ScribeError(f"network error ({type(e).__name__})"
+                              f"{_where(e, self.url)}") from None
         except requests.RequestException as e:
             raise ScribeError(f"request failed ({type(e).__name__})") from None
         if r.status_code != 200:
@@ -1012,7 +1033,8 @@ def choose(cloud: str, local: tuple[str, str], hearings: dict,
 def describe(call, on_time: bool, choice: Choice, whisper_ms: float | None,
              local_ms: float, scribe: Scribe, hedge: bool = False) -> str:
     """The log line's details: who won, why, both times, seconds sent today. A live
-    call's time is from the end of speech; a batch call's from its start."""
+    call's time is from the end of speech, or from its earlier commit (lead_ms); a batch
+    call's from its start."""
     if hedge:
         why = "local hearing enough: Whisper and Parakeet agree on fixed command words"
     elif call.error is not None:
@@ -1025,7 +1047,9 @@ def describe(call, on_time: bool, choice: Choice, whisper_ms: float | None,
     def ms(v):
         return "-" if v is None else f"{v:.0f} ms"
     live = getattr(call, "live", False)
-    took = (f"{ms(call.ms)}{' after he stopped' if live and call.ms is not None else ''}"
+    lead = getattr(call, "lead_ms", 0)
+    since = f" after it was asked, {lead} ms before the end" if lead else " after he stopped"
+    took = (f"{ms(call.ms)}{since if live and call.ms is not None else ''}"
             if call.done else "still running")
     return (f"{choice.won}{f' ({why})' if why else ''}; scribe{' live' if live else ''} "
             f"{took}, whisper {ms(whisper_ms)}, local ready {local_ms:.0f} ms; sent "
@@ -1056,7 +1080,10 @@ HEDGE_WORDS = {
     "right", "left", "middle", "projector", "transfer", "shift", "send", "put", "bring",
     "front", "focus", "switch", "current", "that", "this", "it", "playing", "was", "i'm",
     "am", "do", "don't", "no", "yes", "not", "liked", "songs", "shuffle", "repeat", "loop",
-    "random", "mix"}
+    "random", "mix",
+    # 2026-12-25: 63 more of his logged commands skip the wait, none heard worse
+    "make", "primary", "control", "brain", "activate", "popcorn", "jukebox", "cinema",
+    "settings"}
 _closed_words: frozenset | None = None
 
 

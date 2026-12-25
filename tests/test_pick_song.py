@@ -18,6 +18,10 @@ def setUpModule():
     p = mock.patch.object(playlists, "LISTS", dict(TEST_LISTS))
     p.start()
     unittest.addModuleCleanup(p.stop)
+    # The real window was found when Spotify was open (2026-12-25); also for `discover -s tests`.
+    w = mock.patch.object(spotify, "_spotify_window", return_value=None)
+    w.start()
+    unittest.addModuleCleanup(w.stop)
 
 
 class Ctrl:

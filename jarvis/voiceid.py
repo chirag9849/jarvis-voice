@@ -55,6 +55,21 @@ class VoiceID:
     def load(self) -> None:
         """Thresholds measured at enrollment win over config.toml, unless the
         config sets voice.threshold_override."""
+        try:
+            self._read_print()
+        except Exception:
+            # A damaged file ended every start ("Couldn't load the speech models"). With the
+            # voice check on it still does: never open to everyone instead (2026-12-25).
+            if self.cfg.get("enabled", True):
+                raise
+            self.wake_ref = self.cmd_ref = None
+            log.warning("voice id: %s is damaged; not used", VOICEPRINT, exc_info=True)
+        if "threshold_override" in self.cfg:
+            self.threshold = float(self.cfg["threshold_override"])
+        log.info("voice id: enrolled=%s threshold=%.3f wake_floor=%.3f",
+                 self.enrolled, self.threshold, self.wake_floor)
+
+    def _read_print(self) -> None:
         if VOICEPRINT.exists():
             with np.load(VOICEPRINT) as d:      # closed after reading (no file lock)
                 self.wake_ref = _unit(d["wake"].mean(axis=0))
@@ -64,10 +79,6 @@ class VoiceID:
                     self.wake_floor = float(d["wake_floor"])
                 if "wake_threshold" in d:
                     self.wake_threshold = float(d["wake_threshold"])
-        if "threshold_override" in self.cfg:
-            self.threshold = float(self.cfg["threshold_override"])
-        log.info("voice id: enrolled=%s threshold=%.3f wake_floor=%.3f",
-                 self.enrolled, self.threshold, self.wake_floor)
 
     @staticmethod
     def save(wake: list[np.ndarray], cmd: list[np.ndarray], threshold: float,

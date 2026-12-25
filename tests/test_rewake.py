@@ -16,7 +16,7 @@ import numpy as np
 
 from jarvis import app as app_mod
 from jarvis import listener
-from jarvis.listener import Listener, after_wake
+from jarvis.listener import Listener, after_wake, only_name
 
 WAIT = 5.0          # a generous upper bound; every wait below normally ends in ms
 
@@ -221,6 +221,34 @@ class TextRuleTest(unittest.TestCase):
         self.assertEqual(meta["gen"], 0)
         self.assertEqual(lis.state, "idle")
         self.assertTrue(lis._reset_due)            # done on the listener thread (_step)
+
+    def test_only_his_name_listens_again(self):
+        # 24 Dec 2026 23:56: "Jarvis," went to Claude and waited 9 s.
+        for alt in ("", "Travis."):
+            app = fake_app()
+            lis = make_listener(app, FakeFinal("Jarvis,"))
+            lis.state, lis._follow, lis._pause_only = "busy", False, False
+            lis._finish(np.concatenate([block()] * 10), "", app, alt)
+            app.handle.assert_not_called()
+            self.assertEqual(lis._relisten_gen, 0)
+
+    def test_only_his_name_after_a_false_wake_is_dropped(self):
+        app = fake_app()
+        lis = make_listener(app, FakeFinal("Jarvis,"))
+        lis.state, lis._follow, lis._pause_only = "busy", False, False
+        done = threading.Event()
+        done.set()
+        lis._wake_meta = {"unsure": True}
+        lis._wake_check = (done, {"whisper": "Yeah.", "scribe": "Yeah. Yeah."})
+        lis._finish(np.concatenate([block()] * 10), "", app, "")
+        app.handle.assert_not_called()
+        self.assertIsNone(lis._relisten_gen)
+        self.assertEqual(lis.state, "idle")
+
+    def test_more_than_his_name_does_not(self):
+        for text, alt in (("Jarvis, pause.", ""), ("Jarvis,", "Jarvis, pause"), ("Jarvis,", "Pause."),
+                          ("Travis.", ""), ("", "")):
+            self.assertFalse(only_name(text, alt), (text, alt))
 
     def test_ending_with_hey_jarvis_listens_again(self):
         app = fake_app(ducked=True)

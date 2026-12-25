@@ -103,6 +103,7 @@ SAY = {"anthropic": "resume Claude", "elevenlabs": "resume ElevenLabs",
 _lock = threading.Lock()
 _enabled = False
 _rate = USD_TO_INR
+credit_ends = ""             # the last day of the Claude credit (config [spend]; said by jarvis.credit)
 _notify = None               # (api, title, text) -> None; an optional hook (tests). No
                              # Windows notification: he has those off (design note)
 REMIND_S = 3 * 3600          # still paused: the box says it again after this long
@@ -117,9 +118,10 @@ _warned_models: set = set()
 def enable(cfg: dict | None = None, ledger: Path | None = None, state: Path | None = None,
            command_log: Path | None = None, notify=None) -> None:
     """The app, at a real start (and tests, with temp files): record, pause, notify.
-    cfg: config.toml's [spend] section (usd_to_inr)."""
-    global _enabled, _rate, _notify, LEDGER, STATE, COMMAND_LOG, _state_mtime
+    cfg: config.toml's [spend] section (usd_to_inr, credit_ends)."""
+    global _enabled, _rate, _notify, LEDGER, STATE, COMMAND_LOG, _state_mtime, credit_ends
     cfg = cfg or {}
+    credit_ends = str(cfg.get("credit_ends") or "")
     with _lock:
         if ledger is not None:
             LEDGER = Path(ledger)

@@ -714,6 +714,7 @@ class _Line:
         self._conn.response_class = lambda sock, **kw: http.client.HTTPResponse(
             types.SimpleNamespace(makefile=lambda *_: io.BufferedReader(_Read(sock, lambda: self._shut, timeout))), **kw)
         self._data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        self._auth = local_brain.auth(url)
 
     def late(self) -> None:
         self.was_late = True
@@ -735,7 +736,7 @@ class _Line:
         if self._shut:
             raise ConnectionAbortedError("closed")
         self._conn.request("POST", "/v1/chat/completions", self._data,
-                           {"Content-Type": "application/json"})
+                           {"Content-Type": "application/json", **self._auth})
         r = self._conn.getresponse()
         if r.status >= 400:
             raise LocalBad("down", f"{r.status} {r.read(300).decode('utf-8', 'replace')}")
@@ -779,7 +780,8 @@ class ControlServer(local_brain.Brain):
         text = self.fixed()
         if not text:
             return 0
-        r = local_brain.requests.post(self.url + "/v1/chat/completions", timeout=timeout, json={
+        r = local_brain.requests.post(self.url + "/v1/chat/completions", timeout=timeout,
+                                      headers=local_brain.auth(self.url), json={
             "messages": [{"role": "system", "content": text}, {"role": "user", "content": "."}],
             "max_tokens": 1, "temperature": 0.0, "cache_prompt": True,
             "chat_template_kwargs": {"enable_thinking": False}})

@@ -15,10 +15,13 @@ pywebrtc-audio==0.2.0
 requests==2.34.2
 scikit-learn==1.9.1
 scipy==1.18.1
-sherpa-onnx==2.0.1
+# 2.0.4 since 2026-12-25 (hotwords for Parakeet v3; Jarvis also runs on 2.0.1, without them).
+# Windows wheels on PyPI, SHA-256: sherpa_onnx (cp314) 750c9ebaddfb3de27e27dd78385d8a0dea9f8c333f4678e8aa05f959150983f5,
+# sherpa_onnx_core c4ae7a06bedc35b52f1278c2dbddd5d33758ae0573a11357bcf87577c8502574
+sherpa-onnx==2.0.4
 sounddevice==0.5.6
 uiautomation
 websockets==17.1
 youtube-transcript-api==1.2.5
 soundfile==0.14.0
-pypdf==7.1.1
+pypdf==7.4.2

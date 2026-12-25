@@ -72,6 +72,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import whichbrowser
+from .netflix_flow import another_title
 
 log = logging.getLogger("jarvis")
 user32 = ctypes.windll.user32
@@ -1428,7 +1429,7 @@ class Links:
             return None
         best, score = None, 0.0
         for k, v in table.items():
-            if not k or names_episode(k):
+            if not k or names_episode(k) or another_title(k, want):
                 continue
             short, long_ = sorted((k, want), key=len)
             r = difflib.SequenceMatcher(None, k, want).ratio()

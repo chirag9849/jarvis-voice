@@ -1,5 +1,6 @@
 """Whisper (GPU server) vs the current recognisers on the owner's recordings with known
-text. Start the server first (see jarvis/whisper.py for the command).
+text. Start the server first (see jarvis/whisper.py for the command, without --request-path);
+Jarvis's own server answers only Jarvis.
 
     .venv\\Scripts\\python scripts\\eval_whisper.py [--port 8766]
 """
@@ -19,7 +20,7 @@ import requests
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-from jarvis.config import DATA_DIR, load_config  # noqa: E402
+from jarvis.config import DATA_DIR, final_dirs, load_config  # noqa: E402
 from jarvis.enroll import COMMANDS  # noqa: E402
 from jarvis.testaudio import read_wav  # noqa: E402
 from jarvis.wake_train import SENTENCES  # noqa: E402
@@ -60,6 +61,9 @@ def whisper(url: str, a: np.ndarray, prompt: str | None) -> tuple[str, float]:
     t = time.monotonic()
     r = requests.post(url, files={"file": ("a.wav", wav_bytes(a), "audio/wav")}, data=data,
                       timeout=30)
+    if r.status_code == 404:
+        raise SystemExit(f"{url} is Jarvis's own whisper-server, which answers only Jarvis. "
+                         "Start one by hand on another port and pass --port.")
     r.raise_for_status()
     return r.json().get("text", "").strip(), time.monotonic() - t
 
@@ -71,9 +75,8 @@ def main() -> None:
     url = f"http://127.0.0.1:{args.port}/inference"
     import sherpa_onnx
 
-    from jarvis.listener import _path
     cfg = load_config()
-    fd = _path(cfg["stt"]["final_dir"])
+    fd = final_dirs(cfg["stt"])[0]
     final = sherpa_onnx.OfflineRecognizer.from_transducer(
         encoder=f"{fd}/encoder.int8.onnx", decoder=f"{fd}/decoder.int8.onnx",
         joiner=f"{fd}/joiner.int8.onnx", tokens=f"{fd}/tokens.txt",

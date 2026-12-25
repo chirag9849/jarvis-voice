@@ -97,7 +97,7 @@ _CLASSES = [
     {"show", "hide"}, {"connect", "disconnect"}, {"lock", "unlock"},
     {"in", "out"},
 ]
-_NEGATION = {"not", "dont", "never", "no", "without", "stop", "cancel", "except"}
+_NEGATION = {"not", "dont", "never", "no", "mat", "nahi", "nahin", "without", "stop", "cancel", "except"}
 _FILLER = {"my", "the", "a", "an", "please", "just", "can", "you", "could", "now", "uh",
            "um", "okay", "ok", "hey", "jarvis", "this", "that", "up", "me", "for", "and"}
 _CLASS_OF: dict[str, int] = {}
@@ -311,10 +311,10 @@ _NEVER_TOOLS = frozenset({"ignore", "ask", "answer", "confirmed", "steps", "type
                           "screen_task", "jarvis_shutdown", "remember", "forget_rule",
                           "email_draft", "add_task", "dictate", "handy", "telegram",
                           "answer_to_module", "answer_cancel", "web_search", "ai_ask",
-                          "summarize", "labels", "close_thing", "press_key", "browser",
+                          "summarize", "ask_page", "check_file", "labels", "close_thing", "press_key", "press_keys", "browser",
                           "keys", "window_ctl", "whatsapp_open", "like", "lock_pc",
                           "primary_monitor", "wifi_connect", "set_default", "credit",
-                          "second_brain_ask", "second_brain_do", "relay_control"})
+                          "second_brain_ask", "second_brain_do", "relay_control", "page_watch", "price_alert"})
 
 
 def build(rows: list[dict], cfg: dict | None = None, now: float | None = None) -> Store:
@@ -397,6 +397,16 @@ def _meaning_ok(known: tuple, fits: list[_Fit]) -> bool:
     return True
 
 
+def _names_more(known: tuple, fits: list[_Fit], cfg: dict) -> bool:
+    """A word of his stands where the known phrase only has a small one, in every hearing
+    ("play netflix gmail is on ..." / "play netflix that is on ...", 25 Dec 2026)."""
+    for j, w in enumerate(known):
+        if w in _FILLER and all(any(p[0] == j and p[1] and p[1] not in _FILLER and
+                                    p[2] < float(cfg["word_best"]) for p in f.pairs) for f in fits):
+            return True
+    return False
+
+
 def _words_ok(known: tuple, fits: list[_Fit], cfg: dict) -> bool:
     """Every other word of the known phrase: the better hearing sounds like it, the worse
     one isn't something else entirely."""
@@ -475,13 +485,13 @@ def repair_with(st: Store | None, text: str | None, alt: str | None = None) \
     from . import habits
     if not habits.safe_words(text) or (alt and not habits.safe_words(alt)):
         return None, "safety-tier words"
-    joined = [" ".join(h) for h in hears]
+    joined = list(dict.fromkeys(" ".join(h) for h in hears))
     scored = []
     for k in st.known.values():
         if abs(len(k.words) - len(h1)) > 3:
             continue
         ks = " ".join(k.words)
-        if max(soundalike.score(j, ks) for j in joined) < 0.55:
+        if max(soundalike.score(j, ks, 0.55) for j in joined) < 0.55:
             continue                      # cheap look before the word-by-word match
         s, why = _score_one(k, hears, cfg)
         scored.append((s, why, k))
@@ -500,6 +510,10 @@ def repair_with(st: Store | None, text: str | None, alt: str | None = None) \
             return None, "two things he says fit"
     if not habits.safe_words(best.say):
         return None, "safety-tier words"
+    if _names_more(best.words, [_align(h, list(best.words)) for h in hears], cfg):
+        return None, "a word doesn't sound like it"
+    if any(soundalike.differs(h, best.say) for h in (text, alt) if h):
+        return None, "a word that decides the meaning differs"
     return Repair(best.say, round(best_s, 3), best.action, best.uses), ""
 
 
@@ -544,6 +558,8 @@ def pick_option(text: str | None, alt: str | None, options: list[str],
     hears = [h for h in (text, alt) if h and str(h).strip()]
     if not hears:
         return None, "no words"
+    if any(soundalike.says_not(h) for h in hears):
+        return None, "he says not that one"
     picks = []
     for h in hears:
         ws = " ".join(tokens(h))

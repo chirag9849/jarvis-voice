@@ -121,6 +121,12 @@ class TestWords(unittest.TestCase):
             with self.subTest(said=said):
                 self.assertEqual(B.match(said), ("brief", {}))
 
+    def test_a_city_has_a_capital(self):
+        for said in ["My city is flooded.", "My town is boring.", "I live in fear."]:
+            with self.subTest(said=said):
+                self.assertIsNone(B.match(said))
+        self.assertEqual(B.match("Hey Jarvis, I live in New Delhi."), ("brief", {"set_city": "New Delhi"}))
+
     def test_not_ours(self):
         for said in ["brief me on India", "give me the brief on the US", "market brief",
                      "the brief was long", "I was brief", "what's next", "what can I say",
@@ -204,6 +210,8 @@ class TestBrief(Base):
                 for g in gone:
                     self.assertNotIn(g, out)
                 self.assertGreater(len(out.split("\n")), 4)
+                if down == "weather":           # it failed: said (2026-12-25)
+                    self.assertIn("I couldn't check: the weather.", out)
                 for line in full.split("\n")[1:]:
                     if not line.startswith(gone):
                         self.assertIn(line, out)
@@ -257,7 +265,9 @@ class TestBrief(Base):
 
     def test_city_offline_saves_name_and_geocodes_later(self):
         self.down = {"geo"}
-        self.assertIn("Saved: your city is Pune", B.set_city("pune"))
+        said = B.set_city("pune")
+        self.assertIn("Saved: your city is Pune", said)
+        self.assertNotIn("will have its weather", said)       # not known yet (2026-12-25)
         self.down = set()
         self.assertIn("Weather in Pune", B.weather_line())
         saved = json.loads((self.tmp / "brief.json").read_text(encoding="utf-8"))

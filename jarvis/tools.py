@@ -9,6 +9,7 @@ written to.
 from __future__ import annotations
 
 import ctypes
+import glob
 import json
 import logging
 import os
@@ -23,13 +24,15 @@ from typing import Callable
 
 import requests
 
-from . import timing, whichbrowser
+from . import games, soundalike, timing, vlc, whichbrowser
 from .appletv import OPS as _ATV_OPS
 from .config import DATA_DIR
 from .control import ACTION_NAMES
 from .files import (AUDIO, VIDEO, FileIndex, NoDrive, direct_place, next_episode,
-                    place_words, safe_to_open, split_drive)
+                    next_in_folder, place_words, safe_to_open, split_drive)
 from .memory import NOT_KEPT, Memory, keeps_out
+from .names import name_words
+from .sites import plain
 
 log = logging.getLogger("jarvis")
 user32 = ctypes.windll.user32
@@ -151,7 +154,7 @@ def top_songs_of(query: str) -> tuple[str, int] | None:
     q = " ".join(str(query or "").split()).strip(" .,!?")
     for rx in (_TOP_BEFORE, _TOP_AFTER):
         m = rx.match(q)
-        words = re.findall(r"[a-z0-9]+", m.group("a").lower()) if m else []
+        words = name_words(m.group("a")) if m else []
         if m and 1 <= len(words) <= 5 and not (
                 set(words) & _NOT_ARTISTS or re.search(r"\d0s$|^(?:19|20)\d\d$", words[-1])):
             return m.group("a").strip(), int(m.group("n") or 0)
@@ -162,6 +165,7 @@ _PICK_FAILED = re.compile(r"^I don't see a |^I couldn't open the ")
 
 
 SWITCHED_NOTE = "That video was already open, so I switched to its tab."
+SWITCHED_PAGE = "That page was already open, so I switched to its tab."
 
 
 def _failed_pick(out, where: str, nth: str):
@@ -328,7 +332,7 @@ def _youtube_channel(query: str) -> str | None:
     m = re.search(r"var ytInitialData = (\{.*?\});</script>", r.text, re.S)
     if not m:
         return None
-    want = re.sub(r"[^a-z0-9]", "", query.lower())
+    want = "".join(name_words(plain(query)))
     if len(want) < 3:
         return None
     stack, seen = [json.loads(m.group(1))], 0
@@ -343,8 +347,8 @@ def _youtube_channel(query: str) -> str | None:
                 path = ((nav.get("browseEndpoint") or {}).get("canonicalBaseUrl") or
                         ((nav.get("commandMetadata") or {}).get("webCommandMetadata") or {})
                         .get("url") or "")
-                have = {re.sub(r"[^a-z0-9]", "", name.lower()),
-                        re.sub(r"[^a-z0-9]", "", path.lower())}
+                have = {"".join(name_words(plain(name))),
+                        "".join(name_words(plain(path)))}
                 if path.startswith("/") and (want in have or any(
                         len(h) >= 5 and difflib.SequenceMatcher(None, want, h).ratio() >= 0.85
                         for h in have)):
@@ -371,7 +375,7 @@ def _note_list(query: str, url: str) -> None:
 
 def _plain(text: str) -> str:
     text = text.lower().replace("’", "'").replace("'s ", " ").replace("'s", "")
-    return " ".join(re.findall(r"[a-z0-9]+", text))
+    return " ".join(name_words(text))
 
 
 # A goal that sends a chat message to a named person ("text Rohan", "send a message to
@@ -466,6 +470,34 @@ _WINDOWS_FOLDERS = {"downloads": "Downloads", "download": "Downloads",
                     "documents": "Documents", "document": "Documents",
                     "desktop": "Desktop", "pictures": "Pictures",
                     "music": "Music", "videos": "Videos"}
+# 2026-12-25: their places are asked of Windows (OneDrive may hold them), never put together.
+_KNOWN_IDS = {"Downloads": "374DE290-123F-4565-9164-39C4925E467B",
+              "Documents": "FDD39AD0-238F-46AF-ADB4-6C85480369C7",
+              "Desktop": "B4BFCC3A-DB2C-424C-B029-7FE99A87C641",
+              "Pictures": "33E28130-4E1E-4676-835A-98395C3BC3BB",
+              "Music": "4BD8D571-6D19-48D3-BE97-422220080E43",
+              "Videos": "18989B1D-99B5-455B-841C-AB7C74E4DDFC"}
+
+
+def known_folder(name: str) -> str:
+    """Where Windows says that folder of his is; "" when it can't say."""
+    try:
+        import uuid
+        from ctypes import wintypes
+        guid = (ctypes.c_ubyte * 16).from_buffer_copy(uuid.UUID(_KNOWN_IDS[name]).bytes_le)
+        shell, ole = ctypes.WinDLL("shell32"), ctypes.WinDLL("ole32")
+        shell.SHGetKnownFolderPath.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.HANDLE,
+                                               ctypes.POINTER(ctypes.c_void_p)]
+        ole.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+        out = ctypes.c_void_p()
+        try:
+            hr = shell.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(out))
+            return ctypes.wstring_at(out.value) if hr == 0 and out.value else ""
+        finally:
+            ole.CoTaskMemFree(out)
+    except Exception:
+        log.debug("couldn't ask Windows for a folder", exc_info=True)
+        return ""
 
 
 def windows_folder(query: str) -> str | None:
@@ -478,7 +510,7 @@ def windows_folder(query: str) -> str | None:
     name = _WINDOWS_FOLDERS.get(key)
     if not name:
         return None
-    path = os.path.join(os.path.expanduser("~"), name)
+    path = known_folder(name)
     return path if os.path.isdir(path) else None
 
 
@@ -619,6 +651,37 @@ def system_volume(level: float | None = None) -> float:
     return before
 
 
+def _near(level: float | None, want: float) -> bool:
+    return level is not None and abs(level - want) < 0.015
+
+
+def default_outputs(roles=(1, 2)) -> dict[int, str]:
+    """Windows' default sound output by role (1 sound, 2 calls; role 0 goes with 1 in Windows'
+    own settings, and each read costs ms): device ids, {} when unread. Tests patch this."""
+    try:
+        import comtypes
+        try:
+            comtypes.CoInitialize()
+        except OSError:
+            pass
+        from pycaw.pycaw import AudioUtilities
+        enum = AudioUtilities.GetDeviceEnumerator()
+        return {role: enum.GetDefaultAudioEndpoint(0, role).GetId() for role in roles}
+    except Exception:
+        log.debug("couldn't read the default sound output", exc_info=True)
+        return {}
+
+
+def set_outputs(by_role: dict[int, str]) -> None:
+    """Make these the default sound outputs (role 0 with role 1). Tests patch this."""
+    from pycaw.pycaw import AudioUtilities
+    from pycaw.constants import ERole
+    for dev_id in dict.fromkeys(by_role.values()):
+        AudioUtilities.SetDefaultDevice(dev_id, roles=[
+            role for role, r in ((ERole.eConsole, 1), (ERole.eMultimedia, 1),
+                                 (ERole.eCommunications, 2)) if by_role.get(r) == dev_id])
+
+
 def system_unmute() -> bool:
     """The PC's sound back on; True when it was muted. Tests patch this."""
     import comtypes
@@ -702,10 +765,15 @@ def site_search(site: str, query: str) -> tuple[str, str] | None:
     return hit[0], SITE_SEARCH[hit[0]].format(quote(words))
 
 
-_SITE_AT_END = re.compile(r"^(?:search(?: for)?\s+)?(.+)\s+(?:on|in|at|from|over)\s+"
+_SITE_AT_END = re.compile(r"^(?:search(?: for)?\s+)?(.+)\s+(on|in|at|from|over)\s+"
                           r"(?:the\s+)?([a-z][a-z .]{1,20}?)(?:\s+(?:website|site|app))?$")
 _QUESTION = re.compile(r"(?:what|what's|whats|who|who's|whose|how|why|when|where|which|"
                        r"is|are|was|were|do|does|did|can|could|should|will|would)\b")
+# Working there is about the company, not its shop or films (2026-12-25: "internships at Amazon"
+# opened Amazon's shop, "internships at Google" lost the word Google). "on Netflix" stays the site.
+_WORK_THERE = re.compile(r"\b(?:jobs?|internships?|interns?|careers?|vacanc(?:y|ies)|openings?|hiring|"
+                         r"salar(?:y|ies)|interviews?|placements?|layoffs?|employees?|recruiters?|"
+                         r"(?:product|program|project|account) managers?|ceo)\b")
 _SITE_FIRST = re.compile(r"^(?:search\s+)?([a-z][a-z .]{1,20}?)\s+(?:for|search(?: for)?)\s+"
                          r"(.+)$")
 
@@ -716,9 +784,13 @@ def site_in_query(query: str) -> tuple[str, str] | None:
     q = " ".join(re.findall(r"[a-z0-9'.&+-]+", (query or "").lower()))
     m = _SITE_AT_END.match(q)
     # "What's new on Netflix", "how to return an order on Amazon" ask ABOUT the site.
-    if m and not _QUESTION.match(m.group(1)) and web_app(m.group(2)) and \
-            web_app(m.group(2))[0] in SITE_SEARCH:
-        return m.group(2), m.group(1)
+    # His own things kept there ("job offer letter in Google Drive") stay on that site.
+    if m and _WORK_THERE.search(m.group(1)) and (m.group(2) == "at" or m.group(2) == "in" and (
+            web_app(m.group(3)) or ("",))[0] not in ("Gmail", "Google Drive", "YouTube", "Reddit", "LinkedIn", "X")):
+        return None
+    if m and not _QUESTION.match(m.group(1)) and web_app(m.group(3)) and \
+            web_app(m.group(3))[0] in SITE_SEARCH:
+        return m.group(3), m.group(1)
     m = _SITE_FIRST.match(q)
     if m and web_app(m.group(1)) and web_app(m.group(1))[0] in SITE_SEARCH:
         return m.group(1), m.group(2)
@@ -882,7 +954,9 @@ SPECS: list[dict] = [
                                         "mute"],
                                # Jarvis's own words for it, not offered to the model.
                                "own": ["unmute"]},
-                    "app": {"type": "string"}},
+                    "app": {"type": "string"},
+                    # "skip two songs" (brain._song_count); never offered to the model.
+                    "times": {"type": "integer", "max": 10, "hidden": True}},
      "required": ["action"]},
     {"name": "volume",
      "description": "Change a volume. level is 0-100, only for set. app: the app whose own "
@@ -890,8 +964,12 @@ SPECS: list[dict] = [
                     "\"turn YouTube down\"): spotify, youtube / brave (the browser), vlc; "
                     "empty for the PC's volume. \"Change it back\" after a volume change: "
                     "set it to the level it was (Recent commands say \"was N%\").",
-     "parameters": {"direction": {"type": "string", "enum": ["up", "down", "set"]},
-                    "level": {"type": "integer"}, "app": {"type": "string"}},
+     "parameters": {"direction": {"type": "string", "enum": ["up", "down", "set"],
+                                  # Jarvis's own words for it (brain._volume_amount).
+                                  "own": ["half", "double"]},
+                    "level": {"type": "integer"}, "app": {"type": "string"},
+                    # Set to level, but only this way from now (brain._volume_amount).
+                    "way": {"type": "string", "enum": ["up", "down"], "hidden": True}},
      "required": ["direction"]},
     {"name": "remember",
      "description": "Save something the user wants remembered. For a contact give name and "
@@ -1262,6 +1340,21 @@ def _move_target(name: str, args: dict) -> str | None:
     return _MOVE_TARGET.get(name)
 
 
+def moves_what_opened(steps: list[dict]) -> list[dict]:
+    """ "Open Spotify and move it to screen 2": the move belongs to the program just opened
+    (open_app's monitor waits for its window); alone it moved whatever was in front while the
+    program started (2026-12-25)."""
+    out: list[dict] = []
+    for st in steps:
+        a, prev = st.get("args") or {}, out[-1] if out else {}
+        if st.get("tool") == "window" and a.get("action") == "move" and a.get("monitor") and not a.get("app") \
+                and prev.get("tool") == "open_app" and not (prev.get("args") or {}).get("monitor"):
+            out[-1] = {**prev, "args": {**prev["args"], "monitor": a["monitor"]}}
+        else:
+            out.append(st)
+    return out
+
+
 def validate(name: str, args: dict | None) -> dict:
     spec = SPEC_BY_NAME.get(name)
     if spec is None:
@@ -1311,6 +1404,148 @@ def _read_apps(path: Path) -> list[dict]:
     return [a for a in data if isinstance(a, dict) and isinstance(a.get("Name"), str)]
 
 
+# Apps the Start menu doesn't list (games, mostly): 6 "open <app>" failed in his log, "GTA 6"
+# among them, a shortcut on the public desktop. Read from files only, and only when the
+# Start menu has no match (2026-12-25).
+_ROMAN = {r: str(i) for i, r in enumerate(
+    "ii iii iv v vi vii viii ix x xi xii xiii xiv xv xvi".split(), 2)}
+MORE_APPS_S = 300                     # read again after this long (new installs)
+SOUNDS_MIN, SOUNDS_MARGIN, NEAR_MIN = 0.85, 0.15, 0.55
+
+
+def _desktop_dirs() -> list[str]:
+    home, public = os.path.expanduser("~"), os.environ.get("PUBLIC", r"C:\Users\Public")
+    drive = os.environ.get("OneDrive")
+    return [os.path.join(d, "Desktop") for d in (home, drive, public) if d]
+
+
+_SETUP = re.compile(r"setup|install|uninst", re.I)
+_GAME_LINK = re.compile(r"^URL=(?:steam|com\.epicgames\.launcher):", re.I | re.M)
+
+
+def _shortcut_target(path: str) -> str:
+    """What a .lnk points at, read through Windows (nothing is run or saved)."""
+    try:
+        import comtypes
+        import comtypes.client
+        try:
+            comtypes.CoInitialize()
+        except OSError:
+            pass                        # this thread has COM already, in the other mode
+        shell = comtypes.client.CreateObject("WScript.Shell", dynamic=True)
+        return str(shell.CreateShortcut(path).TargetPath)
+    except Exception:
+        log.debug("couldn't read the shortcut %s", path, exc_info=True)
+        return ""
+
+
+def _opens_a_program(path: str) -> bool:
+    """A .lnk to a program, or a .url that is a game launcher's link. Never a document
+    ("salary" must not open "Salary Slip March.lnk"), a web page or an installer."""
+    if path.lower().endswith(".url"):
+        try:
+            return bool(_GAME_LINK.search(Path(path).read_text("utf-8", errors="ignore")))
+        except OSError:
+            return False
+    target = _shortcut_target(path)
+    return target.lower().endswith(".exe") and not _SETUP.search(target.rsplit("\\", 1)[-1])
+
+
+def installed_apps() -> list[dict]:
+    """Desktop shortcuts to programs and games (also one folder down), Steam games, Epic
+    games. "extra": AppID is a path or a launcher link, opened as it is."""
+    out = []
+
+    def add(name: str, target: str) -> None:
+        if name and not APP_BLOCKLIST.search(name) and not _SETUP.search(name):
+            out.append({"Name": name, "AppID": target, "extra": True})
+
+    for d in _desktop_dirs():
+        for pattern in ("*", os.path.join("*", "*")):
+            for f in sorted(glob.glob(os.path.join(glob.escape(d), pattern))):
+                stem, ext = os.path.splitext(os.path.basename(f))
+                if ext.lower() in (".lnk", ".url") and _opens_a_program(f):
+                    add(re.sub(r" - Shortcut$|\.exe\b", "", stem), f)
+    try:
+        for root in games.steam_roots():
+            for lib in games.steam_libraries(root):
+                for f in glob.glob(os.path.join(glob.escape(lib), "steamapps", "appmanifest_*.acf")):
+                    text = Path(f).read_text("utf-8", errors="ignore")
+                    appid = re.search(r'"appid"\s+"(\d+)"', text)
+                    name = re.search(r'"name"\s+"([^"]*)"', text)
+                    if appid and name and "Redistributable" not in name.group(1):
+                        add(name.group(1), f"steam://rungameid/{appid.group(1)}")
+    except OSError:
+        log.debug("couldn't read the Steam libraries", exc_info=True)
+    manifests = os.path.join(os.environ.get("PROGRAMDATA", r"C:\ProgramData"),
+                             "Epic", "EpicGamesLauncher", "Data", "Manifests")
+    for f in glob.glob(os.path.join(glob.escape(manifests), "*.item")):
+        try:
+            j = json.loads(Path(f).read_text("utf-8", errors="ignore"))
+            ids = "%3A".join(str(j[k]) for k in ("CatalogNamespace", "CatalogItemId", "AppName"))
+            add(str(j["DisplayName"]),
+                f"com.epicgames.launcher://apps/{ids}?action=launch&silent=true")
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return out
+
+
+def _name_words(text: str) -> list[str]:
+    """"The Witcher III" -> ["witcher", "3"]; "GTA6" and "GTA six" -> ["gta", "6"]."""
+    out = []
+    for w in re.findall(r"[a-z0-9]+", str(text).lower().replace("'", "").replace("\u2019", "")):
+        w = _ROMAN.get(w) or soundalike._COUNT.get(w) or w
+        out += re.findall(r"[a-z]+|\d+", w)
+    return out[1:] if len(out) > 1 and out[0] == "the" else out
+
+
+def pick_app(said: str, apps: list[dict]) -> tuple[dict | None, list[str]]:
+    """(the one app clearly meant, []) or (None, the nearest two names). Clearly meant: the
+    same name, its initials ("GTA 6" is "Grand Theft Auto VI"), its first words, or a name
+    that sounds the same and no other close. Two that fit are never chosen between, and
+    another number is never the same app."""
+    import difflib
+    q = _name_words(said)
+    while len(q) > 1 and q[-1] in ("app", "game"):
+        q.pop()
+    if not q:
+        return None, []
+    joined, figures = "".join(q), [w for w in q if w.isdigit()]
+    seen: dict[str, tuple[dict, list[str]]] = {}
+    for a in apps:
+        ws = _name_words(a["Name"])
+        if ws and not re.match(r"https?:", str(a.get("AppID") or ""), re.I):
+            seen.setdefault("".join(ws), (a, ws))
+
+    def initials(ws: list[str]) -> list[str]:
+        """"gta6", and "gta" for when he says no number; [] for a one-word name."""
+        plain = [w for w in ws if not w.isdigit()]
+        if len(plain) < 2:
+            return []
+        return ["".join(w if w.isdigit() else w[0] for w in ws), "".join(w[0] for w in plain)]
+
+    hits = [seen[joined][0]] if joined in seen else [
+        a for a, ws in seen.values()
+        if (len(joined) >= 3 and joined in initials(ws)[:1 if figures else 2])
+        or (len(joined) >= 4 and any(joined == "".join(ws[:n]) for n in range(1, len(ws))))
+        or (len(q) >= 2 and any(ws[i:i + len(q)] == q for i in range(1, len(ws))))]
+    scored = sorted(((soundalike.score(" ".join(q), " ".join(ws)), a, ws)
+                     for a, ws in seen.values()), key=lambda s: -s[0])
+    if not hits and scored and len(joined) >= 4:
+        best, a, ws = scored[0]
+        if best >= SOUNDS_MIN and (not figures or figures == [w for w in ws if w.isdigit()]) \
+                and (len(scored) == 1 or best - scored[1][0] >= SOUNDS_MARGIN):
+            hits = [a]
+    if len(hits) == 1:
+        return hits[0], []
+    if hits:
+        return None, [a["Name"] for a in hits[:2]]
+    near = sorted(((max([n] + [difflib.SequenceMatcher(None, joined, i).ratio()
+                               for i in initials(ws)]), a["Name"])
+                   for n, a, ws in scored), key=lambda s: -s[0])
+    return None, [name for n, name in near[:2] if n >= NEAR_MIN]
+
+
 class Tools:
     def __init__(self, cfg: dict, memory: Memory):
         self.cfg = cfg
@@ -1341,15 +1576,22 @@ class Tools:
             target = _move_target(name, args)
 
             def run_then_move() -> str | None:
-                out = run()
+                from . import control, winfocus
                 from .control import move_front_to, window
+                front = control.user32.GetForegroundWindow()
+                there = {w[0] for w in winfocus.top_windows()}
+                out = run()
+                own = name == "open_app" and self._own_window(target)
                 if target:
                     # The app it opened, by name: "Open Spotify on third monitor" (2026-11-24
                     # 00:51) moved Brave, which was in front while Spotify started.
                     try:
                         time.sleep(0.5)
-                        return out or window("move", target, int(monitor))
+                        return out or (window("move", target, int(monitor), tabs=False) if own
+                                       else window("move", target, int(monitor)))
                     except Exception as e:
+                        if own:
+                            return out or self._move_when_open(target, int(monitor), front, there)
                         log.info("couldn't move %s by name (%s); moving the front window",
                                  target, e)
                 moved = move_front_to(int(monitor))
@@ -1357,6 +1599,46 @@ class Tools:
             plan.run = run_then_move
             plan.label = f"{plan.label}  ·  screen {monitor}"
         return plan
+
+    def _own_window(self, app: str | None) -> bool:
+        """A program with windows of its own: a browser window or tab whose title names it isn't it
+        (2026-12-25: "open rekordbox on screen 3" moved Brave, which showed a rekordbox video)."""
+        from .history import BROWSER_EXES
+        if not app or web_app(app, self.cfg) is not None or is_claude(app) or whichbrowser.is_it(app):
+            return False
+        if web_address(app):                                  # "open github.com on screen 2": a page
+            return False
+        hit = self.find_app(app) if getattr(self, "_apps", None) else None
+        if hit and re.match(r"https?:", str(hit.get("AppID") or ""), re.I):       # a link in the Start menu
+            return False
+        return (_app_exe(hit) if hit else f"{app.strip().lower()}.exe") not in BROWSER_EXES
+
+    OPEN_WAIT_S = 12.0           # a program's first window (rekordbox, a launcher)
+
+    def _move_when_open(self, app: str, number: int, front: int, there: set) -> str | None:
+        """The program is still starting: wait for its window, by name or as a new one in
+        front, then move that. Never the window that was in front all along (2026-12-25:
+        "open rekordbox on third monitor" moved Brave, 1.3 s after the start)."""
+        from . import control
+        now = control.user32.GetForegroundWindow()
+        if now != front and now in there:
+            return control.move_front_to(number)             # it was open: brought to the front
+        # The program as open_app found it: "7-zip" is "7-Zip File Manager", whose window is 7zFM's.
+        hit = self.find_app(app) if getattr(self, "_apps", None) else None
+        program = self._program_of((hit or {}).get("Name") or app)
+        starter = re.search(r"update|launch|proxy|setup", program, re.I)       # its window is another program's
+        end = time.monotonic() + self.OPEN_WAIT_S
+        while time.monotonic() < end:
+            for name in filter(None, (app, program)):
+                if control.find_window(name, tabs=False):
+                    return control.window("move", name, number, tabs=False)
+            now = control.user32.GetForegroundWindow()
+            if (not program or starter) and now and now != front and now not in there and \
+                    control.find_window("") == now:
+                return control.move_front_to(number)
+            if self._pause(0.4):
+                return None                                  # "terminate"
+        return f"{app} hasn't opened a window yet, so I didn't move anything."
 
     # ---- helpers ----------------------------------------------------------
 
@@ -1368,10 +1650,13 @@ class Tools:
         self._browse_how(url, title, reuse=True)
 
     @staticmethod
-    def _said_how(how) -> str | None:
+    def _said_how(how, url: str = "") -> str | None:
         """What open_app says after opening a page: only that an open tab was switched to,
-        never the bare word (it read as a window brought forward when none was)."""
-        return SWITCHED_NOTE if how == "switched" else None
+        never the bare word (it read as a window brought forward when none was). A video
+        only for a YouTube watch page."""
+        if how != "switched":
+            return None
+        return SWITCHED_NOTE if "youtube.com/watch" in url or "youtu.be/" in url else SWITCHED_PAGE
 
     def _browse_how(self, url: str, title: str | None = None, site: str | None = None,
                     reuse: bool = False) -> str:
@@ -1427,7 +1712,23 @@ class Tools:
         if contains:
             return min(contains, key=lambda a: len(a["Name"]))
         hit = difflib.get_close_matches(key, list(names), n=1, cutoff=0.7)
-        return names[hit[0]] if hit else None
+        if hit:
+            return names[hit[0]]
+        return pick_app(key, self._apps + self._more_apps())[0]
+
+    def _more_apps(self) -> list[dict]:
+        """installed_apps(), kept for MORE_APPS_S."""
+        at, apps = getattr(self, "_more", (None, []))
+        if at is None or time.monotonic() - at > MORE_APPS_S:
+            apps = installed_apps()
+            self._more = (time.monotonic(), apps)
+        return apps
+
+    def _no_app(self, name: str) -> str:
+        near = pick_app(name, getattr(self, "_apps", []) + self._more_apps())[1]
+        return f"I couldn't find an app called {name}." + (
+            f" The nearest are {' and '.join(near)}." if len(near) > 1 else
+            f" The nearest is {near[0]}." if near else "")
 
     @staticmethod
     def _launch_app(app: dict, stop=None) -> str | None:
@@ -1445,15 +1746,17 @@ class Tools:
                 log.debug("couldn't list %s windows", exe, exc_info=True)
                 wins = []
             if wins:
-                if bring_up(wins[0].NativeWindowHandle):
+                from .control import is_in_front
+                if bring_up(wins[0].NativeWindowHandle) or is_in_front(wins[0].NativeWindowHandle):
                     timing.saw(True)                 # it is the window in front
                     log.info("open: %s is running; its window is in front", exe)
                     return
                 if exe == whichbrowser.exe():
                     log.info("open: Brave is running but Windows kept it behind")
-                    return
+                    timing.saw(False)
+                    return f"{whichbrowser.name()} is open, but it didn't come to the front."
         app_id = app["AppID"]
-        if re.match(r"^[a-zA-Z]:\\", app_id):
+        if app.get("extra") or re.match(r"^[a-zA-Z]:\\", app_id):
             timing.effect()
             os.startfile(app_id)
         else:
@@ -1665,7 +1968,7 @@ class Tools:
                          query, nth)
                 _note_list(query, found["url"])
                 self._browse(found["url"])
-                if eyes.get() is None:
+                if not eyes.ready():
                     return (f"I opened {query}. I need my eyes to pick the {nth} video, "
                             "and they aren't on (Claude isn't ready).")
                 browser.wait_youtube_page()
@@ -1704,7 +2007,7 @@ class Tools:
     @staticmethod
     def _need_eyes() -> None:
         from . import eyes
-        if eyes.get() is None:
+        if not eyes.ready():
             raise ToolError("I need my eyes to pick from the page, and they aren't on "
                             "(Claude isn't ready).")
 
@@ -1743,24 +2046,35 @@ class Tools:
             # Netflix's next episode, not a search for those words.
             return self._app_control("netflix", "next_episode")
         from . import netflix_flow, profiles
+        def keep(run):
+            """It is "the show he watches" (for a plain "play Netflix") only once it plays."""
+            def kept():
+                save = getattr(getattr(self, "memory", None), "set_last_show", lambda name: None)
+                save("")
+                out = run()
+                if out is None:
+                    # The show, not the episode: next time it goes on where he is.
+                    save(re.sub(r"\W*\b(?:season|episode) \d+\b.*$", "", title, flags=re.I).strip())
+                return out
+            return kept
         vid = netflix_flow.saved_id(self.memory, title)
         if vid:
             # A show played before (its id learned then): straight to its player, no
             # search and no eyes (design note: "speed up the process").
             # profiles.wrap: "Who's watching?" on the way picks his saved profile or asks.
             return Plan(f"▶  Netflix  ·  {title}", profiles.wrap("netflix", self._then_full_screen(
-                lambda: netflix_flow.play_id(vid, self._browse, cancel=self.cancel))))
+                keep(lambda: netflix_flow.play_id(vid, self._browse, cancel=self.cancel)))))
         saved = self.memory.show(title)
         if saved and netflix_flow.id_of(saved):
             saved = None              # a learned link of another title (an episode asked)
         url = saved or f"https://www.netflix.com/search?q={_q(title)}"
         from . import eyes
         if saved or eyes.get() is None:
-            return Plan(f"▶  Netflix  ·  {title}", lambda: self._browse(url))
+            return Plan(f"▶  Netflix  ·  {title}", keep(lambda: self._browse(url)))
         # With eyes: open the search, then look and click the show and Play (owner,
         # 2026-11-17: "play Netflix" must actually play; Netflix's page can't be read).
         return Plan(f"▶  Netflix  ·  {title}", profiles.wrap("netflix", self._then_full_screen(
-            lambda: self._netflix_find_and_play(title, url))))
+            keep(lambda: self._netflix_find_and_play(title, url)))))
 
     def _credit(self, set: str | None = None, add: str | None = None) -> Plan:
         """The owner's Claude credit (design note: warn when $2-3 is left). "My
@@ -1837,6 +2151,8 @@ class Tools:
     def _netflix_find_and_play(self, title: str, url: str) -> str | None:
         from . import eyes, netflix_flow, profiles
         from .browser import netflix_picker_ok, netflix_playing, netflix_window, netflix_page_ok
+        began = time.monotonic()
+        cancel = getattr(self, "cancel", None)
         # Run again after a profile pick (jarvis.profiles): the search already in front
         # is used, no second tab.
         if not (profiles.is_on() and netflix_flow.showing_search(title)):
@@ -1844,7 +2160,11 @@ class Tools:
         hwnd = netflix_window(wait_s=6.0)
         if hwnd is None:
             return f"Opened Netflix's search for {title}. Pick it there."
-        time.sleep(1.5)                       # let the results load
+        for _ in range(15):                   # the address turns to the search first
+            if netflix_flow.showing_search(title) or self._netflix_stopped() or \
+                    time.monotonic() > began + 7.5:
+                break
+            time.sleep(0.1)
         # "Who's watching?" first, by the free OCR look (2026-11-22 13:06: the eyes were
         # paid only to say PROFILE): his saved profile is clicked, else he is asked.
         # Up to 2 s more for a late picker; a page showing Netflix's own menu ends the
@@ -1856,11 +2176,30 @@ class Tools:
         if gate is not None:
             if not isinstance(gate, profiles.Picked) or not netflix_flow.showing_search(title):
                 return gate
-            time.sleep(1.0)                   # the results load after the pick
+            began = time.monotonic()          # the results load after the pick
         if self._netflix_stopped():
             return f"I stopped. Netflix's search for {title} is open."
         from . import progress
         progress.say("Looking at the screen", f"Netflix: finding {title}")
+        notes = netflix_flow.IdNotes(netflix_page_ok, stop_on_details=True)
+        # The free OCR look first; the paid eyes (4 to 6 s a turn) only when it can't.
+        got = netflix_flow.open_result(hwnd, title, notes, cancel=cancel)
+        if got == "gate":
+            gate = profiles.handle("netflix", hwnd=hwnd, seen=True, page_ok=netflix_picker_ok)
+            if gate is not None:
+                return gate
+        if self._netflix_stopped():
+            if notes.found and netflix_flow.title_matches(title, notes.titles.get(notes.found, "")):
+                netflix_flow.learn(getattr(self, "memory", None), title, notes)
+            return f"I stopped. Netflix's search for {title} is open."
+        if got == "opened":
+            netflix_flow.learn(getattr(self, "memory", None), title, notes)
+            log.info("netflix: %r found by OCR as %s in %.1f s", title, notes.found,
+                     time.monotonic() - began)
+            return netflix_flow.play_id(notes.found, self._browse, cancel=cancel)
+        if got == "watch":
+            return netflix_flow.resume(netflix_flow.DESKTOP.window(hwnd),
+                                       netflix_flow.AUTOPLAY_WAIT_S, cancel=cancel)
         # The eyes only find the title and open it (2026-11-27: Brooklyn Nine-Nine at 19:31
         # and 23:09: they opened it, then scrolled 12 s+ until he stopped them). Its
         # details (?jbv=<id>) end the eyes at once (IdNotes.stop_on_details), and Jarvis
@@ -1871,8 +2210,7 @@ class Tools:
                "its picture once to open it; if a Play or Resume button then shows for it, "
                "press it. Look only at the results already on the page (scroll down at "
                "most twice). If it isn't there, answer NOT_FOUND.")
-        notes = netflix_flow.IdNotes(netflix_page_ok, stop_on_details=True,
-                                     deadline=time.monotonic() + netflix_flow.FIND_S)
+        notes.deadline = began + netflix_flow.FIND_S
         res = eyes.get().run(job, hwnd, page_ok=notes)
         log.info("eyes: Netflix %r -> ok=%s said=%s stopped=%r reached=%r steps=%d "
                  "actions=%s cost=$%.4f", title, res.ok, res.said, res.stopped,
@@ -1888,23 +2226,25 @@ class Tools:
             if got is not None:
                 return got
             return "Netflix is asking who's watching. Pick your profile, then ask me again."
-        vid = notes.found
+        vid = notes.found or notes._note(hwnd)       # its details may open after the last look
         by_him = res.stopped in ("stopped by the stop word", "another window came to the front")
         if vid and not by_him and not self._netflix_stopped():
             # The eyes opened the title: its player, by its id (where he left off).
             netflix_flow.learn(memory, title, notes)
             log.info("netflix: %r opened as details %s; playing watch/%s", title, vid, vid)
             return netflix_flow.play_id(vid, self._browse, cancel=self.cancel)
+        if vid and netflix_flow.title_matches(title, notes.titles.get(vid, "")):
+            netflix_flow.learn(memory, title, notes)      # stopped, but the right one was open
         if res.said == "NOT_FOUND":
             return Failed(f"I couldn't find {title} on Netflix. The search is open.",
                           [f"opened Netflix's search for {title!r}; the eyes looked at the "
                            "results and none matched"])
         if res.stopped == "took too long":
-            return Failed(f"Finding {title} on Netflix took too long (over "
-                          f"{netflix_flow.FIND_S:.0f} seconds), so I stopped. The search is "
-                          "open.",
-                          [f"opened Netflix's search for {title!r}; the eyes looked for "
-                           f"{netflix_flow.FIND_S:.0f} s and didn't open it"], "not_found")
+            # The results are in front of him: he picks, or says another name (the words
+            # "Netflix" and "which show" let jarvis.answers fill his answer in).
+            return Question(f"I couldn't spot {title} in {netflix_flow.FIND_S:.0f} seconds. "
+                            "Netflix's results are open: click yours there. "
+                            "Which show should I play?")
         if res.stopped:
             return f"I stopped ({res.stopped}). Netflix's search for {title} is open."
         return Failed(f"I couldn't start {title}. Netflix's search for it is open.",
@@ -2125,11 +2465,11 @@ class Tools:
                     return Plan(f"Opening {app['Name']}", lambda: self._launch_app(app))
             if re.search(r"\b(?:new|another|separate|fresh) (?:browser )?tab\b", name.lower()):
                 # "Prime Video in a new tab": its address in a new tab, nothing reused.
-                return Plan(f"Opening {label}  ·  new tab", lambda: self._said_how(self._browse_how(url)))
+                return Plan(f"Opening {label}  ·  new tab", lambda: self._said_how(self._browse_how(url), url))
             # An open tab of that site is reused, found by the site's own title shape
             # (browser.open_page with jarvis.sites, 2026-11-21 20:49: "Open Prime Video"
             # switched to a YouTube video named "... | Prime Video").
-            return Plan(f"Opening {label}", lambda: self._said_how(self._browse_how(url, title)))
+            return Plan(f"Opening {label}", lambda: self._said_how(self._browse_how(url, title), url))
         if is_claude(name):
             return Plan("Opening Claude", lambda: self._open_claude(name))
         app = self.find_app(name)
@@ -2137,8 +2477,8 @@ class Tools:
             address = web_address(name)
             if address:
                 return Plan(f"Opening {address}",
-                            lambda: self._said_how(self._browse_how(f"https://{address}")))
-            raise ToolError(f"I couldn't find an app called {name}.")
+                            lambda: self._said_how(self._browse_how(f"https://{address}"), address))
+            raise ToolError(self._no_app(name))
         return Plan(f"Opening {app['Name']}", lambda: self._launch_app(app, self.cancel))
 
     def _open_claude(self, name: str = "claude"):
@@ -2249,13 +2589,42 @@ class Tools:
     def _next_episode(self) -> Plan:
         if self._netflix_watching():
             return self._app_control("netflix", "next_episode")
-        last = self.memory.data.get("last_video")
+        last = self._last_played()
         if not last:
             raise ToolError("I don't know what you were watching yet. Ask me to open an episode first.")
-        nxt = next_episode(self.files, last)
+        nxt = next_episode(self.files, last) or next_in_folder(last)
         if not nxt:
-            raise ToolError(f"I couldn't find the episode after {Path(last).name}.")
+            raise ToolError(f"There's no next file after {Path(last).name} in its folder.")
         return self._open_file_plan(nxt)
+
+    def _last_played(self) -> str:
+        """The video "next episode" goes on from: the one VLC's window has, else the newer
+        of VLC's recent list and the last file Jarvis opened (jarvis.vlc)."""
+        mine = self.memory.data.get("last_video") or ""
+        recent, at = vlc.recents()
+        recent = [p for p in recent if Path(p).suffix.lower() in VIDEO]
+        jarvis_newer = bool(mine) and float(self.memory.data.get("last_video_at") or 0) > at
+        title = vlc.window_title()
+        if title:
+            low = title.lower()
+            found = {os.path.normcase(p): p for p in recent + [mine]
+                     if p and low in (Path(p).name.lower(), Path(p).stem.lower())}
+            for path, is_dir, name, _ in getattr(getattr(self, "files", None), "entries", None) or []:
+                if not is_dir and name == low:
+                    found.setdefault(os.path.normcase(path), path)
+            if len(found) > 1:           # a file that moved is still in VLC's list or the index
+                found = {k: p for k, p in found.items() if os.path.exists(p)} or found
+            if len(found) == 1:
+                return next(iter(found.values()))
+            # A title of its own, or two files of that name (2026-12-25: 127 video names in the
+            # index are on two or more files): only the one Jarvis just opened is sure.
+            if jarvis_newer and (not found or os.path.normcase(mine) in found):
+                return mine
+            raise ToolError("I can't tell which file VLC has open.")
+        # An episode before a clip he looked at after it.
+        seen = next((p for p in recent if re.search(r"(?i)s\d{1,2} ?e\d{1,3}", Path(p).name)),
+                    recent[0] if recent else "")
+        return mine if jarvis_newer or not seen else seen
 
     def _whatsapp_open(self, contact: str | None = None, voice_note: bool = False) -> Plan:
         """WhatsApp in the browser (design note: "it opened the WhatsApp app, not
@@ -2349,7 +2718,7 @@ class Tools:
         from . import eyes
         return self.chat_by_name if self.chat_by_name is not None and eyes.rule_now() is not None else None
 
-    def _media(self, action: str, app: str | None = None) -> Plan:
+    def _media(self, action: str, app: str | None = None, times: int = 1) -> Plan:
         """Play / pause / skip exactly the app meant, through Windows' media sessions
         (jarvis.media). The global media key goes to whatever Windows picks (on this PC
         a headphone keep-alive), so it's only the fallback."""
@@ -2374,7 +2743,7 @@ class Tools:
             # (jarvis.appletv, 2026-11-21); "play" with nothing paused opens it and asks.
             return self._appletv(action)
         try:
-            from .media import shared
+            from .media import pause_checked, play_checked, shared
             ms = shared()
             every = ms.sessions()                # read once (review 2026-11-18)
             sessions = [x for x in every if x.matches(want)]
@@ -2424,8 +2793,7 @@ class Tools:
                 return Plan("", lambda: f"{want.title() or 'Nothing'} isn't playing." if want
                             else "Nothing is playing.")
             return Plan(f"Pause  ·  {', '.join(x.label() for x in playing)}",
-                        lambda: None if ms.pause(playing) == len(playing)
-                        else "Couldn't pause it.")
+                        lambda: pause_checked(ms, playing, stop=self.cancel))
         if action == "play":
             if not paused:
                 if playing:
@@ -2441,7 +2809,7 @@ class Tools:
                     # Windows' play twice on 2026-11-17).
                     from .browser import play_session
                     return play_session(ms, pick)
-                return None if ms.act("play", pick) else "Couldn't start it."
+                return play_checked(ms, pick, stop=self.cancel)
             if pick.browser and pick.site == "netflix":
                 from . import profiles               # "Who's watching?" on the way
                 play_it = profiles.wrap("netflix", self._then_full_screen(play_it))
@@ -2455,11 +2823,20 @@ class Tools:
         # next / previous: what's playing, else the one paused session meant
         target = playing[:1] or ([self._pick_paused(paused)] if paused else [])
         target = [x for x in target if x is not None]
+        many = f" ×{times}" if times > 1 else ""
         if not target:
-            return Plan(labels[action], lambda: _tap(VK[action]))
+            return Plan(labels[action] + many, lambda: _tap(VK[action], max(1, times)))
         t = target[0]
-        return Plan(f"{labels[action]}  ·  {t.label()}",
-                    lambda: None if ms.act(action, t) else "That app can't skip from here.")
+
+        def skip() -> str | None:
+            for i in range(max(1, times)):
+                if i and self._pause(0.6):            # the player takes each one in
+                    return None                       # "terminate"
+                if not ms.act(action, t):
+                    return f"It skipped {i} of {times}, then stopped." if i else \
+                        "That app can't skip from here."
+            return None
+        return Plan(f"{labels[action]}{many}  ·  {t.label()}", skip)
 
     def _pick_paused(self, paused: list):
         """Which paused one "play" means: what Jarvis itself paused last, else the app
@@ -2531,6 +2908,16 @@ class Tools:
             from .browser import netflix_picker_ok
             return profiles.handle("netflix", w, wait_s=0.0, page_ok=netflix_picker_ok)
         if found is None:
+            # No Netflix tab: the show that last played, when there is one (2026-12-25:
+            # 4 "play Netflix" asked, all 3 answers were the same show).
+            show = getattr(getattr(self, "memory", None), "last_show", str)()
+            if show and isinstance(show, str):
+                again = self._netflix_open(show)
+
+                def carry_on():
+                    out = again.run()
+                    return f"{show}. For another: play <name> on Netflix." if out is None else out
+                return Plan(again.label, carry_on)
             return Plan("Netflix", lambda: None, ask="Which show?",
                         before_ask=lambda: self._browse("https://www.netflix.com/browse"))
         win, tab = found
@@ -2591,64 +2978,131 @@ class Tools:
 
     ducker = None        # set by the app: jarvis.duck.Ducker (an app's own volume)
 
-    def _volume(self, direction: str, level: int | None = None, app: str = "") -> Plan:
+    def _volume(self, direction: str, level: int | None = None, app: str = "",
+                way: str = "") -> Plan:
         """The PC's volume, or one app's own (design note: "Spotify volume to
         80%" changed the PC's). Exact levels, and the label says what it was ("was 24%")
-        so "change it back" can go back (Recent commands)."""
+        so "change it back" can go back (Recent commands). up / down go by level, 10 when
+        he said no amount (2026-12-25: "down by 20" moved 10). way: a set that may only go
+        that way; a level on the other side is a plain 10 step instead."""
         if direction == "set" and level is None:
             raise ToolError("What volume level?")
         exes, shown = volume_app(app)
-        step = {"up": 0.1, "down": -0.1}.get(direction, 0.0)
+        step = {"up": 1, "down": -1}.get(direction, 0) * (level or 10) / 100
+        scale = {"half": 0.5, "double": 2.0}.get(direction)       # of what it is now
         target = None if direction != "set" else max(0, min(100, int(level))) / 100
+        by = f" {level}%" if step and level else ""
+        quieter = "down" in (direction, way) or direction == "half"
+
+        def goal(now: float) -> float:
+            """Where it goes from now (0-1)."""
+            to = now * (scale or 1) + step if target is None else target
+            if way and (to > now if way == "down" else to < now):
+                to = now + (0.1 if way == "up" else -0.1)
+            return round(max(0.0, min(1.0, to)), 3)
         if exes:
             def run_app() -> str:
+                from . import stage                  # "undo"
                 from .duck import Ducker
+                stage.forget()
                 ducker = self.ducker or Ducker()
                 # The app's own slider first (design note: "turn the Spotify
                 # slider down to whatever number I told"; 12:25: "everywhere, like
                 # Netflix, YouTube, wherever, VLC"), its Windows mixer level back to full
                 # so the two don't multiply. No slider (or it didn't move): the mixer.
                 from . import appvolume
+                want = target
                 try:
-                    was, now = appvolume.set_level(exes, target, step, prefer=app)
+                    if scale or way:
+                        at = appvolume.level(exes, app)
+                        if at is None:
+                            raise LookupError("no volume slider")
+                        want = goal(at / 100)
+                    was, now = appvolume.set_level(exes, want, step, prefer=app)
                 except Exception as e:
                     log.info("volume: %s's own slider didn't take it (%s); its mixer "
                              "level instead", shown, e)
                 else:
+                    mixer, left = None, 1.0
+                    plan.label = f"{shown} volume {now}% (was {was}%)"
                     try:
-                        ducker.app_level(exes, 1.0)
+                        if step > 0 or way == "up" or direction == "double":
+                            # Back to full made "up a little" jump from 30% to 100%
+                            # (review 2026-12-25): only a full slider moves the mixer, a step.
+                            if was >= 100:
+                                mixer, left = ducker.app_level(exes, None, step or 0.1)
+                                if mixer is not None:
+                                    plan.label = (f"{shown} volume {round(left * 100)}% "
+                                                  f"(was {round(mixer * 100)}%)")
+                        elif not quieter:     # back to full could make "down" louder
+                            mixer = ducker.app_level(exes, 1.0)[0]
                     except Exception:
                         log.debug("volume: %s's mixer level", shown, exc_info=True)
-                    plan.label = f"{shown} volume {now}% (was {was}%)"
+
+                    def slider_still() -> bool:
+                        at = appvolume.level(exes, app)
+                        return at is not None and abs(at - now) <= 2 and (
+                            mixer is None or _near(ducker.app_level(exes)[0], left))
+
+                    def slider_back() -> str:
+                        got = appvolume.set_level(exes, was / 100, prefer=app)[1]
+                        if mixer is not None:
+                            ducker.app_level(exes, mixer)
+                        return f"{shown} volume back to {got}%."
+                    stage.note("volume", f"{shown} volume", slider_still, slider_back)
                     return None
-                before, after = ducker.app_level(exes, target, step)
+                want = target
+                if scale or way:
+                    at = ducker.app_level(exes)[0]
+                    want = None if at is None else goal(at)
+                before, after = ducker.app_level(exes, want, step)
                 if before is None:
                     return f"{shown} isn't playing any sound, so it has no volume to set."
                 plan.label = (f"{shown} volume {round(after * 100)}% "
                               f"(was {round(before * 100)}%)")
+
+                def mixer_back() -> str:
+                    ducker.app_level(exes, before)
+                    return f"{shown} volume back to {round(before * 100)}%."
+                stage.note("volume", f"{shown} volume",
+                           lambda: _near(ducker.app_level(exes)[0], after), mixer_back)
                 return None
             what = f"{shown} volume" + (f" {level}%" if target is not None else
-                                        f" {direction}")
+                                        f" {direction}{by}")
             plan = Plan(what, run_app)
             return plan
 
-        def run() -> None:
+        def run() -> str | None:
+            from . import stage                      # "undo"
+            stage.forget()
             try:
                 before = system_volume()
-                after = round(target if target is not None else
-                              max(0.0, min(1.0, before + step)), 3)
+                after = goal(before)
                 system_volume(after)
             except Exception:
                 log.warning("volume: the exact level failed; volume keys instead",
                             exc_info=True)
-                if target is not None:
+                if scale:
+                    return "I couldn't read the volume, so I left it as it is."
+                if way:                                # where it is now isn't known
+                    _tap(VK[f"volume_{way}"], 5)
+                elif target is not None:
                     _tap(VK["volume_down"], 50)        # each press is 2%
                     _tap(VK["volume_up"], round(target * 50))
                 else:
-                    _tap(VK["volume_up" if step > 0 else "volume_down"], 5)
+                    _tap(VK["volume_up" if step > 0 else "volume_down"],
+                         max(1, round(abs(step) * 50)))
                 return
             plan.label = f"Volume {round(after * 100)}% (was {round(before * 100)}%)"
-        plan = Plan(f"Volume {level}%" if target is not None else f"Volume {direction}", run)
+            # The level belongs to the output it was set on.
+            out = default_outputs((1,)) if stage.on() else None
+
+            def back() -> str:
+                system_volume(before)
+                return f"Volume back to {round(before * 100)}%."
+            stage.note("volume", "volume", lambda: default_outputs((1,)) == out and
+                       _near(system_volume(), after), back)
+        plan = Plan(f"Volume {level}%" if target is not None else f"Volume {direction}{by}", run)
         return plan
 
     def _forget_rule(self, about: str = "") -> Plan:
@@ -2720,23 +3174,67 @@ class Tools:
         devs = AudioUtilities.GetAllDevices(data_flow=0, device_state=1)  # render, active
         return [(d.FriendlyName, d.id) for d in devs if d.FriendlyName]
 
+    @staticmethod
+    def sleeping_outputs() -> list[str]:
+        """Sound outputs Windows knows that aren't there now (off, unplugged)."""
+        from . import pcaudio
+        try:
+            return [n for n, state in pcaudio.output_states() if state in ("Unplugged", "NotPresent")]
+        except Exception:
+            log.debug("couldn't list the sleeping sound outputs", exc_info=True)
+            return []
+
     def _audio_output(self, device: str) -> Plan:
         devices = self.output_devices()
         alias = _fuzzy_pick(device, {k: k for k in self.memory.data.get("devices", {})})
         wanted = self.memory.data["devices"][alias] if alias else device
-        name = _fuzzy_pick(wanted, {n: n for n, _ in devices}, generic={
-            "headphones": ("headphone", "headset"), "headset": ("headset", "headphone"),
-            "speakers": ("speakers",), "speaker": ("speakers",)})
+        shorts = [_short_device(n) for n, _ in devices]
+        name = devices[shorts.index(wanted)][0] if shorts.count(wanted) == 1 else \
+            _fuzzy_pick(wanted, {n: n for n, _ in devices}, generic={
+                "headphones": ("headphone", "headset"), "headset": ("headset", "headphone"),
+                "speakers": ("speakers",), "speaker": ("speakers",)})
         if not name:
+            # 25 Dec 2026: "SoundClick 4" asked "which speaker?" for "Sound Slick IV".
+            got = soundalike.pick_device(wanted, shorts)
+            name = devices[shorts.index(got)][0] if got else None
+        if not name:
+            # 25 Dec 2026: a Bluetooth speaker that sleeps isn't in the list; "which speaker?"
+            # with all the others never said why his was missing.
+            asleep = [s for s in map(_short_device, self.sleeping_outputs()) if s not in shorts]
+            got = _fuzzy_pick(wanted, {s: s for s in asleep}) or soundalike.pick_device(wanted, asleep)
+            if got:
+                return Plan(f"🔊  Sound  ·  {got}", lambda: f"{got} isn't connected: turn it on, "
+                            "then ask again. I left the sound as it was.")
             options = ", ".join(_short_device(n) for n, _ in devices)
             return self._ask(f"Which speaker: {options}?")
         dev_id = dict(devices)[name]
 
-        def run() -> None:
-            from pycaw.pycaw import AudioUtilities
-            from pycaw.constants import ERole
-            AudioUtilities.SetDefaultDevice(dev_id, roles=[ERole.eConsole, ERole.eMultimedia,
-                                                           ERole.eCommunications])
+        def run() -> str | None:
+            from . import stage                      # "undo"
+            stage.forget()
+            was = default_outputs() if stage.on() else {}
+            set_outputs({1: dev_id, 2: dev_id})
+            for _ in range(10):                      # looked at (2026-12-25), {}: not readable
+                now = default_outputs((1,)).get(1) if stage.on() else None
+                if now in (None, dev_id):
+                    break
+                time.sleep(0.05)
+            # 2026-12-25: judged on the sound (role 1) only; calls may keep their own speaker.
+            timing.saw(now == dev_id if now else None)
+            if now not in (None, dev_id):
+                return f"Windows didn't switch the sound to {_short_device(name)}."
+
+            def back() -> str:
+                names = {i: n for n, i in self.output_devices()}
+                if any(i not in names for i in was.values()):
+                    return "The speaker from before isn't connected any more, so I left the sound."
+                set_outputs(was)
+                if default_outputs((1,)) != {1: was[1]}:
+                    return "Windows didn't switch the sound back."
+                return f"Sound is back on {_short_device(names[was[1]])}."
+            if 1 in was and set(was.values()) != {dev_id}:
+                stage.note("audio_output", "sound output",
+                           lambda: default_outputs((1,)) == {1: dev_id}, back)
         return Plan(f"🔊  Sound  ·  {_short_device(name)}", run)
 
     # ---- Wi-Fi ---------------------------------------------------------------
@@ -2906,6 +3404,15 @@ class Tools:
 
     show_screens = None          # set by the app: shows each screen's number
 
+    def _program_of(self, app: str | None) -> str:
+        """The program behind a Start menu name whose window is called something else
+        (2026-12-25, his log: "Shift Cloudflare app to third monitor" looked for "Cloudflare
+        One Client"; its window is Cloudflare WARP). "" when Windows' list doesn't say."""
+        want = (app or "").strip().lower()
+        hit = next((a for a in getattr(self, "_apps", None) or [] if a["Name"].lower() == want), {})
+        m = re.search(r"([^\\]+)\.exe$", str(hit.get("AppID") or ""), re.I)
+        return m.group(1) if m and m.group(1).lower() != want else ""
+
     def _window(self, action: str, app: str | None = None, monitor: int | None = None) -> Plan:
         from .control import window
         if action == "identify":
@@ -2916,6 +3423,12 @@ class Tools:
             try:
                 return window(action, app or "", monitor)
             except RuntimeError as e:
+                program = self._program_of(app)
+                if program:
+                    try:
+                        return window(action, program, monitor)
+                    except RuntimeError:
+                        pass
                 return str(e)
         words = {"maximize": "Maximize", "minimize": "Minimize", "restore": "Restore",
                  "front": "Bring up", "move": "Move"}
@@ -3508,7 +4021,7 @@ class Tools:
             return
         app = self.find_app(name)
         if app is None:
-            raise ToolError(f"I couldn't find an app called {name}.")
+            raise ToolError(self._no_app(name))
         exe = (_app_exe(app) or "").replace("/", "\\").rsplit("\\", 1)[-1].lower()
         if not his and (agent.switch_refusal(str(app.get("Name", ""))) or
                         exe in agent.BLOCKED_EXES):

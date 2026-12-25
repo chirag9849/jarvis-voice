@@ -357,6 +357,75 @@ class LaneTest(unittest.TestCase):
                              ("spotify_play", {"query": "chill", "kind": "playlist"}))
             self.assertNotIn("typehello", sl.store().fixes)
 
+    BOTH = {"steps": [{"tool": "open_app", "args": {"name": "Calculator"}},
+                      {"tool": "open_app", "args": {"name": "Paint"}}]}
+    WRONG_EP = {"query": "The Bear Season 1 Episode 3", "kind": "file"}
+
+    def test_one_app_never_learns_to_open_two(self):
+        # 2026-12-25: "open paint" and "open calculator" each opened both.
+        with Lane() as lane:
+            lane.feed(row(0, "Open calculator", "open_app", {"name": "Calculator"},
+                          "failed: not found"),
+                      row(5, "Open paint.", "open_app", {"name": "Paint"},
+                          "failed: not found"),
+                      row(20, "Open calculator and open paint.", "steps", dict(self.BOTH)))
+            self.assertEqual(lane.fixes(), {})
+
+    def test_two_requests_still_learn_two_steps(self):
+        with Lane() as lane:
+            lane.feed(row(0, "Open calculator and open paint", "ignore", {}, "ignored"),
+                      row(20, "Open calculator and open paint.", "steps", dict(self.BOTH)))
+            self.assertEqual([f["tool"] for f in lane.fixes().values()], ["steps"])
+
+    def test_numbers_keep_their_roles(self):
+        for said, tool, args, bad in (
+                ("play the bear episode 1 season 3", "open_place", self.WRONG_EP, True),
+                ("play the bear episode one season three", "open_place", self.WRONG_EP, True),
+                ("play the bear season 1 episode 3", "open_place", self.WRONG_EP, False),
+                ("play the bear s1e3", "open_place", self.WRONG_EP, False),
+                ("play the bear season 3 episode 1", "netflix_open",
+                 {"title": "The Bear S03E01"}, False),
+                ("play the bear episode 2", "open_place", {"query": "The Bear S01E03"}, True),
+                ("shift spotify to first monitor", "window",
+                 {"action": "move", "app": "spotify", "monitor": 3}, True),
+                ("shift spotify to 3rd screen", "window",
+                 {"action": "move", "app": "spotify", "monitor": 3}, False)):
+            with self.subTest(said=said):
+                self.assertEqual(bool(sl.misfit(said, tool, args)), bad)
+
+    def test_a_retry_with_another_number_teaches_nothing(self):
+        with Lane() as lane:
+            lane.feed(row(0, "Open GTA 5.", "ignore", {}, "ignored"),
+                      row(20, "Open GTA 6.", "open_app", {"name": "GTA 6"}))
+            self.assertEqual(lane.fixes(), {})
+
+    def test_a_target_neither_command_names_is_not_learnt(self):
+        with Lane() as lane:
+            lane.feed(row(0, "Shift notion app to third monitor.", "ignore", {}, "ignored"),
+                      row(20, "Shift notion app to third monitor.", "window",
+                          {"action": "move", "app": "brave", "monitor": 3}))
+            self.assertEqual(lane.fixes(), {})
+
+    def test_wrong_stored_fixes_are_skipped_and_stay_in_the_file(self):
+        def fix(say, tool, args, frm):
+            return {"say": say, "tool": tool, "args": args, "slot": None, "how": "retry",
+                    "from": frm, "source": "live", "last": "2026-12-22 11:28:00"}
+        ep = "play the bear episode 1 season 3"
+        data = {"version": 1, "dropped": {}, "fixes": {
+            "openpaint": fix("open paint", "steps", self.BOTH,
+                             "Open calculator and open paint."),
+            sl.squash(ep): fix(ep, "open_place", self.WRONG_EP, ep + " from my files"),
+            "openclod": fix("open clod", "open_app", {"name": "Claude"}, "OpenCloud.")}}
+        with Lane(cfg={"reload_check_s": 0}) as lane:
+            lane.path.write_text(json.dumps(data), encoding="utf-8")
+            self.assertIsNone(sl.decide("Open paint."))
+            self.assertIsNone(sl.decide("Play The Bear Episode 1 Season 3."))
+            self.assertEqual(list(lane.fixes()), ["openclod"])
+            lane.feed(row(0, "Play Netflix.", **ASKED),
+                      row(20, "Play Netflix.", *NF_PLAY))           # a save
+            kept = json.loads(lane.path.read_text(encoding="utf-8"))["fixes"]
+            self.assertEqual(set(kept), set(data["fixes"]) | {"playnetflix"})
+
     def test_report_and_note(self):
         with Lane() as lane:
             learnt_netflix(lane)

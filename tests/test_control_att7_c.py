@@ -85,6 +85,18 @@ class Timers(WBase):
             self.assertEqual((r.ask, self.left()), ("", ["pasta", "call the bank", "take the medicine"]))
             r.undo()
 
+    def test_a_daily_one_beside_a_timer(self):
+        """Review of 2026-12-25: "all my reminders" took the pasta timer, "for the day" ended the daily one."""
+        daily = {"minutes": 0, "name": "", "text": "drink water", "at": "2026-12-22 18:00", "repeat": "every day"}
+        for his, stays in (("cancel all my reminders", ["pasta", "drink water"]),
+                           ("cancel everything for the day", ["drink water"]),
+                           ("i'm done for the day, cancel everything", ["drink water"]),
+                           ("cancel all the daily reminders", ["pasta"])):
+            with self.subTest(his):
+                self.make({**FOUR, "timers": [FOUR["timers"][0], dict(daily)]})
+                r = self.do("timer", {"do": "cancel", "all": True}, his)
+                self.assertEqual(self.left(), stays, r.text or r.ask)
+
     def test_undo_in_a_talk(self):
         self.world, _, _, pc = fake_world.make(copy.deepcopy(FOUR))
         s = Script()

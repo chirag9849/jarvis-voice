@@ -2174,6 +2174,35 @@ class Moving(Base):
         self.d.scrolled = 10
         self.assertIn("the end", self.run_("scroll", "more", to="down").text)
 
+    def test_right_to_the_end_whatever_claude_asks_for(self):
+        """25 Dec 2026: on a long page it went on page by page after a text that wasn't there, and stopped half way."""
+        for words, args in (("take me right to the end, where the references are", {"until": "References"}),
+                            ("take me right to the end, where the references are", {"to": "end", "until": "References"}),
+                            ("go all the way down", {"to": "down", "pages": 20}), ("scroll to the very bottom", {"to": "down", "pages": 15}),
+                            ("sabse neeche le jao", {"until": "References"})):
+            self.hands()
+            self.d.length, self.d.scrolled = 60, 0
+            self.d.log.clear()
+            r = self.run_("scroll", words, **args)
+            self.assertEqual((r.ok, self.d.scrolled), (True, 60), (words, r.text))
+            self.assertLessEqual(sum(x[0] == "wheel" for x in self.d.log), 2, words)
+            self.assertEqual("References" in r.text, "until" in args)            # that it isn't there is said
+        self.hands()
+        self.d.length = self.d.scrolled = 60
+        r = self.run_("scroll", "take me back to the top", until="Contents", to="top")
+        self.assertEqual((r.ok, self.d.scrolled), (True, 0))
+
+    def test_no_further_than_he_said(self):
+        for words, args, at in (("scroll down until you see references", {"until": "References"}, 40),
+                                ("take me right to the end, where the references are", {"until": "References"}, 40),
+                                ("scroll down two pages, then go to the end", {"to": "down", "pages": 2}, 2),
+                                ("go to the end of chapter two", {"to": "down", "pages": 12}, 12),
+                                ("scroll down a lot, but not to the end", {"to": "down", "pages": 12}, 12)):
+            self.hands()
+            self.d.length, self.d.finds, self.d.scrolled = 60, {"References": (40, 60)}, 0
+            self.assertTrue(self.run_("scroll", words, **args).ok, words)
+            self.assertEqual(self.d.scrolled, at, words)
+
     def test_enter_in_a_folder(self):
         self.hands()
         self.d.win[PAGE][:3] = ["explorer.exe", "Downloads", ""]

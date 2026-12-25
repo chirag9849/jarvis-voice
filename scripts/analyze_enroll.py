@@ -14,14 +14,14 @@ import sherpa_onnx
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-from jarvis.config import load_config  # noqa: E402
+from jarvis.config import final_dirs, load_config  # noqa: E402
 from jarvis.enroll import COMMANDS, WAKE_TIPS  # noqa: E402
 from jarvis.testaudio import read_wav  # noqa: E402
 
 cfg = load_config()
 E = ROOT / "data" / "enroll"
 S = cfg["stt"]
-sd_, fd = ROOT / S["streaming_dir"], ROOT / S["final_dir"]
+sd_, fd = ROOT / S["streaming_dir"], final_dirs(S)[0]
 online = sherpa_onnx.OnlineRecognizer.from_transducer(
     tokens=str(sd_ / "tokens.txt"), encoder=str(sd_ / "encoder.int8.onnx"),
     decoder=str(sd_ / "decoder.int8.onnx"), joiner=str(sd_ / "joiner.int8.onnx"),

@@ -16,6 +16,8 @@ openwakeword), one file at a time: `timeout 90 python3 -m unittest tests/test_x.
   (`python -m unittest tests/test_x.py`) and by `jarvis/__init__.py` (`python -m unittest discover -s tests`;
   only when `unittest` is already imported and the platform is not Windows).
 - "Before" is FAIL when the file failed in any way (nearly always one import error that kills the whole file).
+- The `test_filing` and `test_idle_cpu` rows (25 Dec 2026) were found on Windows with Linux behaviour faked, not in a
+  real Linux run.
 - Every remaining failure is Windows paths / Win32 behaviour, a missing package, personal data or the environment (root user).
 
 | Test file | Before | After | Why it still fails |
@@ -50,6 +52,7 @@ openwakeword), one file at a time: `timeout 90 python3 -m unittest tests/test_x.
 | test_false_wakes | FAIL | PASS |  |
 | test_fast_lane | FAIL | PASS |  |
 | test_fastlane | FAIL | PASS |  |
+| test_filing | new | FAIL (failures=3, errors=1) | needs Windows: 4 tests (`OtherDrive`, `Refused`) use Win32 `CopyFileW` and file share locks |
 | test_files | FAIL | FAIL (failures=1) | needs Windows: drive-letter paths (`F:\Saved Downloads\...`) split on `\` |
 | test_flow_fixes | FAIL | PASS |  |
 | test_full_screen_players | FAIL | PASS |  |
@@ -62,6 +65,7 @@ openwakeword), one file at a time: `timeout 90 python3 -m unittest tests/test_x.
 | test_hinglish_video | FAIL | PASS |  |
 | test_history | FAIL | PASS |  |
 | test_idlereplay | FAIL | PASS |  |
+| test_idle_cpu | new | FAIL (errors=4) | missing package: `openwakeword` (no Linux wheel on Python 3.12+); 4 wake feature tests |
 | test_input_and_allowed | FAIL | PASS |  |
 | test_island | FAIL | FAIL (failures=2, errors=1) | needs Windows: `RealWindowsCallsTest` draws real layered windows via tkinter / user32 (3 tests; the other 17 pass) |
 | test_island_fit | FAIL | PASS |  |

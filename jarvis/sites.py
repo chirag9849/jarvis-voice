@@ -25,6 +25,7 @@ Pure text, no Windows calls: browser.py reads the tabs, this says what they are.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from . import whichbrowser
 from dataclasses import dataclass
@@ -115,6 +116,13 @@ _BRAVE_TAIL = re.compile(
 _GROUP = re.compile(r"\s+-\s+Part of group\b.*$", re.I)
 _COUNT = re.compile(r"^\(\d+\+?\)\s*")          # "(3) " unread counts (YouTube, WhatsApp)
 _AUDIBLE = re.compile(r"\s-\s(?:Audio playing|Playing audio)\b", re.I)
+
+
+def plain(text: str | None) -> str:
+    """Lower case, accents off Latin letters ("Beyonc\u00e9" = "beyonce"); other scripts stay
+    as they are (a Hindi vowel sign is part of its word)."""
+    t = unicodedata.normalize("NFKD", text or "")
+    return unicodedata.normalize("NFC", re.sub("[\u0300-\u036f]", "", t)).lower()
 
 
 def clean(title: str | None) -> str:

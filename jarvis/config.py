@@ -87,7 +87,12 @@ DEFAULTS: dict = {
     },
     "stt": {
         "streaming_dir": "models/sherpa-onnx-nemotron-speech-streaming-en-0.6b-160ms-int8-2026-04-25",
-        "final_dir": "models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8",
+        # v3 (2026-12-25): more of his commands fully right than v2 at the same speed and
+        # memory. final_fallback is used by itself when v3 is not there or does not load.
+        "final_dir": "models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+        "final_fallback": "models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8",
+        # His names as hotwords for it (jarvis.vocab.hotwords); needs sherpa-onnx 2.0.4.
+        "final_hotwords": True,
         "threads": 4,
         "no_speech_timeout": 5.0,   # seconds to wait for a command after the wake word
         "answer_timeout": 15.0,     # seconds to wait for the answer to Jarvis's question
@@ -200,11 +205,13 @@ DEFAULTS: dict = {
         "answer_model": "",          # another model for what it reads on screen; "" = Haiku
         "switches": "",              # how Claude is asked (control_brain.SWITCHES); "" = as chosen there
     },
-    # The faster ways through a command (jarvis.realtime, 2026-12-22), all off. mode: off |
+    # The faster ways through a command (jarvis.realtime, 2026-12-22), all off. mode "on"
+    # takes only "commit" (0.24 s sooner). Off since 2026-12-25: on 1 of 230 of his clips
+    # Whisper lost the last word with the shorter silence after it. mode: off |
     # on | mix (a coin per command, to compare both in one evening). What each does and
     # its limits: jarvis/realtime.py.
     "realtime": {
-        "mode": "off",
+        "mode": "off", "commit": True,
         "prepare": False, "ask_early": False,
         "smart_end": False, "act_early": False, "agent": False,
         "closed_silence": 0.3, "asks_per_command": 2, "waste_rs_month": 30.0,
@@ -241,6 +248,7 @@ DEFAULTS: dict = {
         "claude_connect_timeout_s": 3.0,   # direct connect limit, used only with a URL set
         "backup_idle_s": 2.5,          # unload this long after its last use
         "backup_warm_after_s": 4.0,    # Claude silent this long: load it (owner 03:40: 4 s)
+        "second_try_after_s": 3.0,     # no first token by then: the same request once more (0 = off)
         # The light model, 20 of its 36 layers on the GPU: measured 2026-11-18 ~2.06 GB
         # of graphics memory, ready in ~1.1 s, ~1.0-1.35 s a command once primed (22
         # layers: 2.2 GB, ~0.1 s faster; all of it doesn't fit in 2.5 GB).
@@ -359,6 +367,8 @@ DEFAULTS: dict = {
     # before Claude, for spoken and Telegram commands. data/habits.json is rebuilt from
     # the logs at start-up and as new commands come in (a low-priority thread).
     # min_uses: clean uses (ran, not undone) a phrase needs, with one action only.
+    # The last day of the paid Claude credit, "YYYY-MM-DD"; the box says it once a day in its last week ("" = nothing).
+    "spend": {"credit_ends": ""},
     # The quick lane (jarvis.quicklane, design note "make it even faster ... without
     # losing any quality"): full screen Brave, move an app to a screen, open a known app,
     # search X, play my liked songs, decided with no model when both hearings agree.
@@ -423,6 +433,29 @@ DEFAULTS: dict = {
         "confirm_do": True,
     },
 }
+
+
+FINAL_FILES = ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")
+
+
+def _has_weights(d: Path) -> bool:
+    """The archive uploaded again on 2026-12-25 keeps the encoder's weights in a file of their own,
+    named inside the encoder. Without that file the folder is a half copy."""
+    if (d / "encoder.int8.weights").is_file():
+        return True
+    encoder = d / "encoder.int8.onnx"      # in one piece it is about 650 MB, too big to need reading
+    return encoder.stat().st_size > 100_000_000 or b"encoder.int8.weights" not in encoder.read_bytes()
+
+
+def final_dirs(stt: dict) -> list[Path]:
+    """The Parakeet folders that are complete, best first ([stt] final_dir, final_fallback).
+    sherpa-onnx ends the whole process on a missing file or a cut-off tokens.txt (its last
+    line is the blank token), so ask here first (2026-12-25)."""
+    def complete(d: Path) -> bool:
+        return all((d / f).is_file() for f in FINAL_FILES) and _has_weights(d) and \
+            (d / "tokens.txt").read_bytes().rstrip().rpartition(b"\n")[2].startswith(b"<blk> ")
+    dirs = dict.fromkeys(ROOT / stt[k] for k in ("final_dir", "final_fallback") if stt.get(k))
+    return [d for d in dirs if complete(d)]
 
 
 def _merge(base: dict, over: dict) -> dict:

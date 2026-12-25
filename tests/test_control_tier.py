@@ -3,7 +3,8 @@ import time
 import unittest
 
 import tests  # noqa: F401  (Windows stubs)
-from jarvis import control_allow as al, control_mode as cm, control_tier as tier
+from jarvis import agent, control_allow as al, control_gate as gate, control_kinds as kinds, control_mode as cm, control_tier as tier
+from jarvis.control_hands import command_does
 from jarvis.control_parts import Said, Step
 from test_control_allow import SendBase, waiting
 from test_control_unforeseen import PRESS, Steps
@@ -13,6 +14,31 @@ from test_control_world import Base as WorldBase, YT
 def few(case) -> None:
     tier.set_from({"asks": "few"})
     case.addCleanup(tier.set_from, {})
+
+
+class CommandLines(unittest.TestCase):
+    """Windows' own tools that change the system in one line (2026-12-25). The forms that download are in the
+    pattern but not here: a virus scanner stops a file or command that spells them out."""
+    def test_a_tool_that_changes_windows_asks(self):
+        for line in ("certutil -addstore root my.cer", "certutil.exe -delstore root my", "cd x && sc config x start= auto",
+                     "sc.exe stop Spooler", "net stop Spooler", "Restart-Service Spooler", "reg add HKCU\\Software\\X /v a /d 1",
+                     "regedit a.reg", "schtasks /delete /tn x", "netsh winsock reset", "wsl --unregister Ubuntu",
+                     "dism /online /add-package /packagepath:a.cab", "icacls a.txt /reset", "takeown /f a.txt"):
+            self.assertEqual(command_does(line), "system", line)
+
+    def test_an_ordinary_line_still_goes(self):
+        for line in ("certutil -hashfile a.zip SHA256", "certutil -dump a.cer", "reg query HKCU\\Software", "sc query",
+                     "schtasks /query", "net start", "net view", "net use", "netsh wlan show profiles", "bcdedit", "bcdedit /enum",
+                     "curl https://x.example/data.json", "curl.exe -s https://x.example/a", "msiexec /i a.msi", "cscript a.vbs",
+                     "rundll32 user32.dll,LockWorkStation", "Get-Service", "wmic cpu get name", "regedit", "sfc /scannow",
+                     "dism /online /cleanup-image /scanhealth", "bitsadmin /list", "icacls a.txt", "wsl --list", "winget install x",
+                     "pip list", "git status", "git push", "npm test && npm run build", "ipconfig /release",
+                     "python tools/netsh.py add", "echo sc stop x"):
+            self.assertEqual(command_does(line), "", line)
+
+    def test_the_older_kinds_keep_their_name(self):
+        for line, does in (("del x", "deletes"), ("net user a b /add", "lets in"), ("winget uninstall x", "uninstalls")):
+            self.assertEqual(command_does(line), does)
 
 
 class Rule(unittest.TestCase):
@@ -155,6 +181,33 @@ class Presses(Steps):
     def test_paying_still_asks(self):
         did, out = self.go("sort this out", PRESS, label="Pay Rs 900")
         self.assertEqual((did, out.kind), ([], "confirm"))
+
+    def test_telling_where_he_is_asks(self):
+        for role in ("CheckBoxControl", "ButtonControl", "RadioButtonControl"):
+            for label in ("Share my location", "Always share my live location", "मेरी लोकेशन शेयर करें"):
+                risk = gate.lets_in(gate.Step(role, label, his=("sort this out",)))
+                self.assertEqual(risk and risk.what, "access", (role, label))
+                self.assertIsNone(gate.lets_in(gate.Step(role, label, his=("share my location with Asha",))))
+        for label in ("Share", "Share this location", "Copy location", "Change location", "Use my current location", "Stop sharing location"):
+            self.assertIsNone(gate.lets_in(gate.Step("ButtonControl", label, his=("sort this out",))), label)
+        did, out = self.go("sort this out", PRESS, label="Share my location")
+        self.assertEqual((did, out.kind), ([], "confirm"))
+
+    def test_one_foreign_word_counts_as_the_english_one(self):
+        for en, words in {"pay": "Bezahlen Payer Pagar Paga Betalen Zapłać Оплатить Betala Bhugtan भुगतान",
+                          "buy": "Kaufen Acheter Comprar Acquista Kopen Купить Kharido खरीदें",
+                          "delete": "Löschen Supprimer Eliminar Elimina Excluir Verwijderen Usuń Удалить Radera Hatao हटाएं",
+                          "send": "Senden Envoyer Enviar Invia Verzenden Wyślij Отправить Skicka Bhejo भेजें",
+                          "confirm": "Bestätigen Confirmer Confirmar Conferma Bevestigen Potwierdź Подтвердить Pushti पुष्टि"}.items():
+            means = kinds.of(en, "ButtonControl", [], "ok").what
+            for w in (*words.split(), words.split()[0].upper()):
+                self.assertTrue(agent.risky_label(w, "ButtonControl"), w)
+                self.assertEqual(kinds.of(w, "ButtonControl", [], "ok").what, means, w)
+        self.assertEqual([agent.english(x) for x in ("Jetzt kaufen", "Payer maintenant", "Comprar rojo", "Ora", "Send", "")],
+                         ["buy", "pay", "Comprar rojo", "Ora", "Send", ""])
+        for label in ("Bezahlen", "Supprimer", "Оплатить"):
+            did, out = self.go("sort this out", PRESS, label=label)
+            self.assertEqual((did, out.kind), ([], "confirm"), label)
 
     def test_a_password_change_still_asks(self):
         did, out = self.go("sort this out", PRESS, label="Reset password")

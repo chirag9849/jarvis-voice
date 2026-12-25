@@ -487,6 +487,7 @@ def _save_theme(name: str) -> None:
 
 class Overlay:
     FAST_MS, SLOW_MS = 16, 42        # frame time while morphing / while settled (~24 fps)
+    boxes = 0                        # goes up when the box changes (Jarvis.held_by)
 
     def __init__(self, cfg: dict):
         _enable_dpi_awareness()
@@ -527,6 +528,9 @@ class Overlay:
         self._drawn = False          # first frame logged once
         self._refused = False        # Windows refused to draw it (logged once)
 
+        # Other Tk callbacks: pythonw has no console, so their errors went nowhere.
+        root.report_callback_exception = lambda *err: log.error("a box callback failed",
+                                                                exc_info=err)
         root.after(20, self._poll)
         root.after(self.SLOW_MS, self._tick)
 
@@ -537,6 +541,8 @@ class Overlay:
         run still holds its words: drawn up to 20 ms later, a word held for that run only
         could be released by then (join check finding N6). _poll_once masks again."""
         from .redact import mask
+        if name != "control":            # that one sits beside the box that's up
+            self.boxes += 1
         self._q.put((name, tuple(mask(a) if isinstance(a, str) else a for a in args)))
 
     def listening(self, prompt: str | None = None) -> None:
@@ -660,6 +666,7 @@ class Overlay:
         return done
 
     def hide(self) -> threading.Event:
+        self.boxes += 1
         done = threading.Event()
         self._q.put(("hide", (done,)))
         return done
@@ -667,6 +674,33 @@ class Overlay:
     def call(self, fn) -> None:
         """Run fn(root) on the Tk thread: another module's small window (jarvis.passwords)."""
         self._q.put(("call", (fn,)))
+
+    _kept_out = False          # out_of_pictures: nothing puts the box back into captures
+
+    def out_of_pictures(self, on: bool) -> threading.Event:
+        """True: the box and the other screens' dots stay on screen but out of screen
+        captures, also during a call (jarvis.showclaude, 2026-12-25); set once they are.
+        False: back to what shows_in_shares says."""
+        done = threading.Event()
+
+        def work(_root) -> None:
+            dots = getattr(self, "_dots", None)
+            pills = [s[0] for s in dots.spots] if dots is not None else []
+            self._kept_out = on
+            if on:
+                ok = True
+                for h in [self._hwnd(), *pills]:
+                    ok = bool(user32.SetWindowDisplayAffinity(wintypes.HWND(h), 0x11)) and ok
+                self._capture_set = None              # so the next look sets it again
+                if ok:
+                    done.set()
+            else:
+                self._capture_mode()
+                for h in pills:
+                    dots.world.capture(h, self._live)
+                done.set()
+        self.call(work)
+        return done
 
     def close(self) -> None:
         self._q.put(("close", ()))
@@ -715,6 +749,8 @@ class Overlay:
         """Each time the box appears: in captures (no live glass, which reads the screen
         and would see itself) or out of them with live glass, as shows_in_shares says."""
         hwnd = self._hwnd()
+        if self._kept_out:
+            return
         live = bool(self.cfg.get("live_glass", True)) and not self.shows_in_shares()
         if live == getattr(self, "_live", False) and \
                 getattr(self, "_capture_set", None) is not None:
@@ -732,9 +768,20 @@ class Overlay:
                 "shows in screen shares (a call is on), plain glass")
         self._capture_set = self._live
 
+    _poll_failed: frozenset = frozenset()    # kinds of failure already logged
+
     def _poll(self) -> None:
-        self._poll_once()
-        self.root.after(20, self._poll)
+        """The next look is always booked: one bad update froze the box for good, without
+        a word in the log (found 25 Dec 2026)."""
+        try:
+            self._poll_once()
+        except Exception as e:
+            kind = f"{type(e).__name__}: {e}"[:200]
+            if kind not in self._poll_failed and len(self._poll_failed) < 50:
+                self._poll_failed |= {kind}
+                log.exception("a change to the box failed; the box goes on")
+        finally:
+            self.root.after(20, self._poll)
 
     def _poll_once(self) -> None:
         try:
@@ -836,7 +883,8 @@ class Overlay:
             return
         if self._answer_up:
             return self._aside(chip="Working", note=text or "")
-        kw = {"mode": "thinking", "status": "Working on it", "dim_text": False, "action": ""}
+        kw = {"mode": "thinking", "status": "Working on it", "dim_text": False, "action": "",
+              "error": False}
         if text:
             kw["text"] = text
         self._set(**kw)
@@ -1266,7 +1314,7 @@ class Overlay:
                                                damping=damping)
                     self._h, self._vh = spring(self._h, self._vh, th, elapsed / steps,
                                                damping=damping)
-                step = 0.12 if self._op_target > self._op else 0.16
+                step = 0.105             # in and out about 167 ms
                 self._op = (min(self._op_target, self._op + step) if self._op_target > self._op
                             else max(self._op_target, self._op - step))
                 moving = (abs(self._w - tw) > 0.5 or abs(self._h - th) > 0.5
@@ -1299,7 +1347,7 @@ class Overlay:
             self._dots.open(_monitor(self._where()), self.theme,
                             str(self.cfg.get("position", "bottom")),
                             float(self.cfg.get("margin", 28)),
-                            excluded=not self.shows_in_shares())
+                            excluded=self._kept_out or not self.shows_in_shares())
         except Exception:
             log.warning("overlay: the other screens' dots failed", exc_info=True)
 

@@ -185,6 +185,23 @@ def _done(r: dict) -> bool:
     return str(r.get("outcome") or "").startswith("done") and r.get("source") != "wake"
 
 
+def _regretted(r: dict, later: list[dict]) -> bool:
+    """It ran but isn't what he wanted (25 Dec 2026: "play my usual" counted these too): it
+    reported a problem, or his next command undid or corrected it (selflearn's rules)."""
+    from . import confirm, selflearn
+    if confirm._PROBLEM.search(str(r.get("outcome") or "")):
+        return True
+    for n in later:
+        gap = selflearn._ts(n) - selflearn._ts(r)
+        if gap >= confirm.RETRY_S:
+            break
+        if selflearn._contradicts(r, n, gap):
+            return True
+        if selflearn._command(n) and n.get("tool") != "ignore":
+            break
+    return False
+
+
 def _steps(r: dict) -> list[tuple[str, dict]]:
     if r.get("tool") == "steps":
         return [(s.get("tool"), dict(s.get("args") or {})) for s in
@@ -200,8 +217,8 @@ def build(rows: list[dict]) -> dict:
     plays: dict[str, Counter] = defaultdict(Counter)
     play_args: dict[str, dict] = {}
     prev = None                  # (time, label) of the last action carried out
-    for r in rows:
-        if not _done(r):
+    for i, r in enumerate(rows):
+        if not _done(r) or _regretted(r, rows[i + 1:i + 6]):
             continue
         try:
             t = datetime.strptime(r["t"], "%Y-%m-%d %H:%M:%S")

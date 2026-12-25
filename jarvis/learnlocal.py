@@ -100,7 +100,20 @@ NEVER_LOCAL = {"screen_task", "whatsapp_open", "steps", "answer", "ask", "rememb
                # start / stop next to jarvis_shutdown: always Claude's call.
                "start_second_brain", "stop_second_brain", "second_brain_ask",
                "second_brain_do", "second_brain_control",
-               "relay_control"}                 # Relay (2026-11-28): fixed phrases, never learnt
+               "relay_control",                 # Relay (2026-11-28): fixed phrases, never learnt
+               "move_windows",                  # jarvis.stage (2026-12-25): the same
+               "half_windows",                  # and its two halves of a screen (2026-12-25)
+               "save_pdf",                      # jarvis.office (2026-12-25): the Office window in front
+               "check_file",                    # jarvis.filecheck (2026-12-25): the same
+               "dialog_folder",                 # a Save / Open window's folder (2026-12-25): needs that window
+               "move_file",                     # jarvis.filing (2026-12-25): it moves his files
+               # a picture of his screen, his selected text: their fixed phrases only (2026-12-25)
+               "show_claude", "what_is_this", "rewrite_selected",
+               "ask_page",                      # jarvis.askpage (2026-12-25): his question, costs money
+               "snippet", "download_watch",     # 2026-12-25: fixed phrases
+               "call_mute",                     # jarvis.callmute: a misheard one would open his mic
+               "page_watch",                    # jarvis.pagewatch (2026-12-25): the page in front
+               "price_alert"}                   # jarvis.pricealert: a misheard level would be wrong
 # App controls that are the easier tier (light account actions, brain.ACCOUNT_ACTIONS:
 # only after "allowed, allowed") or a raw shortcut: never memorized.
 _ACCOUNT = {"like", "unlike", "dislike", "subscribe", "unsubscribe", "follow", "unfollow",
@@ -109,6 +122,7 @@ _ACCOUNT = {"like", "unlike", "dislike", "subscribe", "unsubscribe", "follow", "
 # a memorized one needs the same situation.
 SITUATED = {"media", "app_control", "window", "video", "youtube_play", "pick_video",
             "next_episode", "spotify_resume"}
+_POINTS = {"it", "that", "this", "same", "again", "other", "another", "one", "last", "previous"}
 _SIG_KINDS = (("netflix", "netflix"), ("youtube", "youtube"), ("spotify", "spotify"),
               ("video player", "video player"), ("vlc", "video player"), ("brave", "brave"))
 
@@ -334,9 +348,12 @@ def situated(tool: str, args: dict, heard: str) -> bool:
     names its app; "pause the video" means whichever video plays."""
     if tool in ("pick_video", "next_episode"):
         return True                      # the page / the last video decide
-    if tool not in SITUATED:
-        return False
     said = set(soundalike.words(heard))
+    if tool not in SITUATED:
+        # "Play that again" / "open the other one": what it meant then, not always (25 Dec 2026).
+        named = set(soundalike.words(" ".join(str((args or {}).get(k) or "") for k in
+                                              ("query", "title", "name", "device", "contact"))))
+        return bool(named and not named & said and _POINTS & said)
     for key in ("app", "query", "title", "name"):
         v = str((args or {}).get(key) or "").lower().strip()
         if not v:

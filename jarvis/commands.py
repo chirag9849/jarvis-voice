@@ -5,6 +5,7 @@ same tool list in tools.py.
 """
 from __future__ import annotations
 
+import functools
 import re
 from typing import Callable
 
@@ -18,6 +19,8 @@ _TAIL = re.compile(r"\s+(?:please|now|for me)$")
 _SAYS_JARVIS = r"(?:\s+jarvis)?"
 
 
+# One command asks this ~130 times for its two hearings (25 Dec 2026: 1.5 ms of the decision).
+@functools.lru_cache(1024)
 def normalize(text: str) -> str:
     t = text.replace("﻿", "").lower().strip()
     t = re.sub(r"[“”\"!?,.;:]+", " ", t)

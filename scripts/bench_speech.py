@@ -14,12 +14,12 @@ import sherpa_onnx
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from jarvis.config import load_config  # noqa: E402
+from jarvis.config import final_dirs, load_config  # noqa: E402
 
 cfg = load_config()
 S = cfg["stt"]
 STREAM_DIR = ROOT / S["streaming_dir"]
-FINAL_DIR = ROOT / S["final_dir"]
+FINAL_DIR = final_dirs(S)[0]
 
 
 def read_wav(path: Path) -> tuple[np.ndarray, int]:

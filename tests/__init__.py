@@ -12,3 +12,7 @@ if _HERE not in _sys.path:
 from . import _linux_shim  # noqa: E402
 
 _linux_shim.install()
+
+from . import _real_windows  # noqa: E402
+
+_real_windows.install()

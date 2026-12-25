@@ -9,6 +9,8 @@ Long-term memory is one JSON file (data/memory.json) you can open and edit:
   recent    the last 10 commands and what Jarvis did, kept across restarts so
             follow-ups like "open that again" make sense
   last_video  the last video opened from the drives, for "play the next episode"
+  last_video_at  when, to compare with VLC's own recent list
+  last_show  the Netflix show that last played, for a plain "play Netflix"
 """
 from __future__ import annotations
 
@@ -34,8 +36,9 @@ _FORGET_SMALL = set("for when where which what if in on at to of is are be was a
 # His taught rules as last loaded / changed (Memory._publish_rules).
 TAUGHT: list[str] = []
 EMPTY = {"facts": [], "rules": [], "contacts": {}, "places": {}, "shows": {}, "devices": {}, "recent": [],
-         "last_video": "", "names": []}
+         "last_video": "", "last_video_at": 0.0, "last_show": {}, "names": []}
 MAX_NAMES = 40
+SHOW_DAYS = 14           # "play Netflix" carries on a show this recent (2026-12-25)
 
 
 def _norm(name: str) -> str:
@@ -318,7 +321,18 @@ class Memory:
 
     def set_last_video(self, path: str) -> None:
         self.data["last_video"] = path
+        self.data["last_video_at"] = time.time()
         self.save()
+
+    def set_last_show(self, title: str) -> None:
+        """The Netflix show that last played; "" = the one asked for didn't."""
+        self.data["last_show"] = {"title": title, "at": round(time.time())} if title else {}
+        self.save()
+
+    def last_show(self) -> str:
+        got = self.data.get("last_show") or {}
+        fresh = time.time() - float(got.get("at") or 0) < SHOW_DAYS * 86400
+        return str(got.get("title") or "") if fresh else ""
 
     # ---- names he has said (2026-11-18) ------------------------------------
     # Speech-to-text mishears names ("things school" for Think School); the brain is

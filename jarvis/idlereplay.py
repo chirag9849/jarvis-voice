@@ -98,6 +98,11 @@ def foreground_full_screen() -> bool:
     buf = ctypes.create_unicode_buffer(64)
     if _user32.GetClassNameW(hwnd, buf, 64) and buf.value in _DESKTOP:
         return False
+    return covers_screen(hwnd)
+
+
+def covers_screen(hwnd: int) -> bool:
+    """Does this window reach every edge of its screen?"""
     rect = wintypes.RECT()
     if not _user32.GetWindowRect(hwnd, ctypes.byref(rect)):
         return False

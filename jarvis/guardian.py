@@ -594,7 +594,13 @@ def resolve_when(words: str, now: datetime) -> tuple[str | None, str, bool]:
                   r"few|an|a|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
                   r"fifteen|twenty|thirty|forty five|forty) (minutes?|mins?|hours?|hrs?|days?|"
                   r"weeks?)\b", low)
-    if m and _num(m.group(1)) is not None:
+    from . import timers
+    length = re.search(rf"\b(?:in|after) ({timers.DUR})\b", low)
+    secs = timers.parse_duration(length[1]) if length else None
+    if secs and secs >= 60:
+        # In full: "in an hour and a half" was one hour (2026-12-25).
+        exact = (now + timedelta(seconds=secs)).replace(second=0, microsecond=0)
+    elif m and _num(m.group(1)) is not None:
         n, unit = _num(m.group(1)), m.group(2)
         if unit.startswith(("min", "hour", "hr")):
             exact = (now + timedelta(minutes=n if unit.startswith("min") else n * 60)
@@ -852,6 +858,8 @@ def add_plan(title: str, when: str = "", minutes: int | None = None, priority: s
         return Plan(f"Task  ·  {short_title(title_c)}", send)
     due, label, _ = resolve_when(when, datetime.now().astimezone())
     q = f"Add \"{short_title(title_c, 70)}\" to your tasks" + (f", due {label}" if label else "") + "?"
+    if re.search(r"\b(?:every|each|daily|weekly|monthly|har|roz(?:ana)?)\b", f"{title} {when}", re.I):
+        q += " It's one task: it won't come back by itself."
     return Plan(f"Task  ·  {short_title(title_c)}", lambda: Confirm(q, send, kind="task"))
 
 
@@ -897,7 +905,10 @@ _WHEN_START = re.compile(
     r"\b(?:today|tonight|tomorrow|tmrw|day after tomorrow|next week|this weekend|weekend|"
     r"end of (?:the )?(?:day|week)|eod|(?:on |by |before |this |next |coming )?(?:monday|"
     r"tuesday|wednesday|thursday|friday|saturday|sunday)|(?:on |by |before )(?:the )?\d|"
+    r"(?:on |by |before )(?:" + "|".join(_MONTHS + list(_MON)) + r") \d|"
     r"by |before |at \d|around \d|in (?:\d|a |an |half|one|two|three|a couple|a few)|"
+    r"in (?:four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty)"
+    r"(?: five)? (?:minutes?|hours?|days?|weeks?)|"
     r"\d{1,2}(?:st|nd|rd|th)\b|\d{1,2}(?::\d\d)? ?(?:am|pm|a\.m|p\.m)|kal\b|parso\b|"
     r"this (?:morning|afternoon|evening))", re.I)
 

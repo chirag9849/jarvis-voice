@@ -1,5 +1,7 @@
 """The faster ways through a command (design note), each with its own switch, and the
-one switch over them all. Every part is off by default: Jarvis then works as before.
+one switch over them all. Off by default; the app's settings (config.DEFAULTS) have "commit" alone
+ready for mode "on". With all of them off a command is heard as before; only the
+waits before an action (jarvis.pace, 2026-12-25) are the same whichever way is taken.
 
 [realtime] mode: "off" = nobody takes the faster way, whatever the switches say; "on" =
 every command does; "mix" = a coin for each command, so a slow network evening hits both
@@ -12,6 +14,8 @@ from __future__ import annotations
 import random
 
 PARTS = {
+    "commit": "A: the final hearings (Scribe's text, Whisper) start during the last silence; "
+              "whose voice it is and what is open are read beside them",
     "prepare": "B: free local lanes and Claude's connection get ready while he speaks",
     "ask_early": "C: Claude is asked at his first short pause; used only if the words held",
     "smart_end": "E: a shorter wait after a complete request, a longer one after half of one",

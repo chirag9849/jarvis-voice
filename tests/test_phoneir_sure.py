@@ -1,6 +1,11 @@
 """jarvis.phoneir "make sure" for the speaker (speaker_check). Fakes only: a fake Sinric
 request function, a fake speaker that toggles on each IR code that reaches it, a fake
-Windows output list and a fake clock. Never the network, his phone or his speaker."""
+Windows output list and a fake clock. Never the network, his phone or his speaker.
+
+The check runs in the background (2026-12-25): the fake world keeps it, and run_plan runs
+it right after the command, so `out` is the command's answer plus how the check ended."""
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -77,7 +82,9 @@ class FakeWorld(phoneir.World):
         self.busy = None
         self.unreadable = False
         self.stop_at = None
-        self.said = []
+        self.told = []
+        self.jobs = []
+        self.in_use = 0
         self.looks = 0
         self.paired = [NAME, TWIN, "Speakers (Realtek(R) Audio)"]   # every state
 
@@ -99,11 +106,32 @@ class FakeWorld(phoneir.World):
     def audio_busy(self):
         return self.busy
 
-    def cancelled(self):
+    def cancelled(self, job):
         return self.stop_at is not None and self.clock.t >= self.stop_at
 
-    def say(self, status, text):
-        self.said.append(text)
+    def heard_stop(self, job):
+        return False
+
+    def done(self, job):
+        pass
+
+    def spawn(self, fn):
+        self.jobs.append(fn)
+
+    def box_taken(self):
+        if self.in_use:
+            self.in_use -= 1
+            return True
+        return False
+
+    def tell(self, text):
+        self.told.append(text)
+
+    def run_checks(self):
+        ended = []
+        while self.jobs:
+            ended.append(self.jobs.pop(0)())
+        return " ".join(e for e in ended if e)
 
     def sleep(self, s):
         self.clock.t += s
@@ -135,8 +163,13 @@ class Base(unittest.TestCase):
             p.stop()
         phoneir.disable()
 
-    def run_plan(self, scene, state="On"):
+    def order(self, scene, state="On"):
+        """The command alone: its check waits in world.jobs."""
         return phoneir.plan("phone_scene", {"scene": scene, "state": state}).run()
+
+    def run_plan(self, scene, state="On"):
+        out = self.order(scene, state)
+        return f"{out} {self.world.run_checks()}".strip()
 
     def speaker_posts(self):
         return [c for c in self.api.calls if c == ("POST", f"/devices/{SPK}/action")]
@@ -177,10 +210,11 @@ class PresentTests(unittest.TestCase):
 class OnFirstTime(Base):
     def test_popcorn_comes_on_first_time(self):
         out = self.run_plan("popcorn")
-        self.assertEqual(out, "Told your phone to turn the projector on. Speaker is on.")
+        self.assertEqual(out, "Told your phone to turn the projector and speaker on. "
+                              "Speaker is on.")
         self.assertEqual(len(self.speaker_posts()), 1)
         self.assertTrue(self.speaker.on)
-        self.assertTrue(any("Checking the speaker" in t for t in self.world.said))
+        self.assertEqual(self.world.told, [])            # success: nothing more in the box
 
     def test_jukebox_comes_on_first_time(self):
         out = self.run_plan("speaker")
@@ -195,10 +229,10 @@ class OnSecondTry(Base):
 
     def test_popcorn_second_try(self):
         out = self.run_plan("popcorn")
-        self.assertEqual(out, "Told your phone to turn the projector on. Speaker is on.")
+        self.assertEqual(out, "Told your phone to turn the projector and speaker on. "
+                              "Speaker is on.")
         self.assertEqual(len(self.speaker_posts()), 2)
         self.assertTrue(self.speaker.on)
-        self.assertTrue(any("Sending again (2 of 3)" in t for t in self.world.said))
 
     def test_jukebox_second_try(self):
         out = self.run_plan("speaker")
@@ -212,9 +246,11 @@ class NeverOn(Base):
 
     def test_never_comes_on(self):
         out = self.run_plan("popcorn")
-        self.assertEqual(out, "Told your phone to turn the projector on. Speaker did not "
-                              "come on after 3 tries. The phone's signal may not be "
-                              "reaching it.")
+        failed = ("Speaker did not come on after 3 tries. The phone's signal may not be "
+                  "reaching it.")
+        self.assertEqual(out, f"Told your phone to turn the projector and speaker on. "
+                              f"{failed}")
+        self.assertEqual(self.world.told, [failed])
         self.assertEqual(len(self.speaker_posts()), 3)
         # The waits: 4.5 + 20 for the first send, 20 after each resend (+ 1.5 split gap).
         self.assertAlmostEqual(self.clock.t - 1000.0, 1.5 + 24.5 + 20 + 20, delta=1.0)
@@ -300,7 +336,8 @@ class OffTests(Base):
 
     def test_popcorn_off(self):
         out = self.run_plan("popcorn", "Off")
-        self.assertEqual(out, "Told your phone to turn the projector off. Speaker is off.")
+        self.assertEqual(out, "Told your phone to turn the projector and speaker off. "
+                              "Speaker is off.")
 
     def test_off_when_already_off_sends_nothing(self):
         self.speaker.on, self.speaker.listed_from = False, None
@@ -315,7 +352,7 @@ class CantTell(Base):
         self.assertEqual(self.run_plan("popcorn"),
                          "Told your phone to turn the projector and speaker on.")
         self.assertEqual(len(self.speaker_posts()), 1)
-        self.assertEqual(self.world.said, [])
+        self.assertEqual(self.world.told, [])
         self.assertEqual(self.run_plan("speaker"), "Told your phone to turn the speaker on.")
 
     def test_list_breaks_mid_wait_says_nothing_new(self):
@@ -337,7 +374,7 @@ class CantTell(Base):
         self.assertEqual(self.run_plan("popcorn"),
                          "Told your phone to turn the projector and speaker on.")
         self.assertEqual(len(self.speaker_posts()), 1)
-        self.assertEqual(self.world.said, [])
+        self.assertEqual(self.world.told, [])
 
 
 class StopWord(Base):
@@ -427,11 +464,11 @@ class ToggleRepress(Base):
     def test_popcorn_missed_first_press_comes_on_with_the_second(self):
         self.speaker.hits = [False, True]
         out = self.run_plan("popcorn")
-        self.assertEqual(out, "Told your phone to turn the projector on. Speaker is on.")
+        self.assertEqual(out, "Told your phone to turn the projector and speaker on. "
+                              "Speaker is on.")
         self.assertEqual(len(self.speaker_posts()), 2)
         self.assertEqual(len(self.proj_posts()), 1)          # projector never again
         self.assertTrue(self.speaker.on)
-        self.assertTrue(any("Sending again (2 of 3)" in t for t in self.world.said))
 
     def test_jukebox_two_misses_then_on(self):
         self.speaker.hits = [False, False, True]
@@ -575,7 +612,189 @@ class ToggleRepress(Base):
         self.assertEqual(out, "Told your phone to turn the projector on.")
         self.assertEqual(len(self.proj_posts()), 1)
         self.assertEqual(self.speaker_posts(), [])
-        self.assertEqual(self.world.said, [])
+        self.assertEqual(self.world.told, [])
+
+
+class Background(Base):
+    """2026-12-25: the command ends once the presses are sent; the check runs after."""
+    SPEAKER = {"hits": (False, True, True, True)}
+
+    def during(self, at, fn):
+        """Run fn once, `at` seconds in, from inside the check's own wait."""
+        orig, done = self.world.sleep, []
+
+        def sleep(s):
+            orig(s)
+            if not done and self.clock.t >= 1000.0 + at:
+                done.append(True)
+                fn()
+        self.world.sleep = sleep
+
+    def test_the_command_does_not_wait(self):
+        out = self.order("popcorn")
+        self.assertEqual(out, "Told your phone to turn the projector and speaker on.")
+        self.assertAlmostEqual(self.clock.t - 1000.0, 1.5)      # only the split gap
+        self.assertEqual(len(self.speaker_posts()), 1)
+        self.assertEqual(len(self.world.jobs), 1)
+
+    def test_a_repeat_never_toggles_a_press_still_on_its_way(self):
+        self.speaker.hits = [True, True]
+        self.order("popcorn")
+        for scene in ("popcorn", "speaker", "popcorn"):
+            self.assertIn("still checking", self.order(scene))
+        self.assertEqual(len(self.speaker_posts()), 1)
+        self.assertEqual(len(self.world.jobs), 1)               # one check, not four
+        self.assertEqual(self.world.run_checks(), "Speaker is on.")
+        self.assertTrue(self.speaker.on)
+
+    def test_a_newer_order_ends_the_older_checks_presses(self):
+        self.speaker.hits = [False] * 10
+        self.order("speaker")
+        self.during(5, lambda: self.order("speaker", "Off"))    # every press is missed
+        self.world.run_checks()
+        self.world.run_checks()
+        self.assertEqual(len(self.speaker_posts()), 1)
+        self.assertEqual(self.world.told, [])
+
+    def off_right_after_on(self, scene):
+        self.speaker.hits, self.speaker.connect_s = [True, True], 8.0
+        self.order(scene)
+        said = []
+        self.during(3, lambda: said.append(self.order(scene, "Off")))
+        self.world.run_checks()
+        self.world.run_checks()
+        self.assertIn("still switching", said[0])
+        self.assertEqual(len(self.speaker_posts()), 2)
+        self.assertFalse(self.speaker.on)
+        self.assertEqual(self.world.told, [])
+
+    def test_jukebox_off_right_after_on_presses_once_it_is_up(self):
+        self.off_right_after_on("speaker")
+
+    def test_popcorn_off_right_after_on_presses_once_it_is_up(self):
+        self.off_right_after_on("popcorn")
+
+    def test_on_off_on_while_connecting_sends_one_press(self):
+        self.speaker.hits, self.speaker.connect_s = [True, True], 8.0
+        self.order("speaker")
+        self.during(3, lambda: (self.order("speaker", "Off"), self.order("speaker")))
+        self.world.run_checks()
+        self.world.run_checks()
+        self.assertEqual(len(self.speaker_posts()), 1)
+        self.assertTrue(self.speaker.on)
+
+    def test_a_newer_unchecked_scene_ends_it_too(self):
+        self.speaker.hits = [False] * 10
+        self.order("speaker")
+        phoneir._new_order(None)
+        self.world.run_checks()
+        self.assertEqual(len(self.speaker_posts()), 1)
+
+    def test_the_projector_alone_leaves_the_check_running(self):
+        self.order("speaker")
+        self.order("projector", "Off")
+        self.assertEqual(self.world.run_checks(), "Speaker is on.")
+        self.assertEqual(len(self.speaker_posts()), 2)
+
+    def test_after_a_finished_check_a_new_order_sends_again(self):
+        self.speaker.hits = [False] * 10
+        self.run_plan("speaker")
+        self.order("speaker")
+        self.assertEqual(len(self.speaker_posts()), 4)
+
+    def test_shut_down_stops_it(self):
+        self.order("speaker")
+        self.during(5, phoneir.stop)
+        self.assertEqual(self.world.run_checks(), "")
+        self.assertEqual(len(self.speaker_posts()), 1)
+        self.assertLess(self.clock.t - 1000.0, 7.0)
+        self.assertEqual(self.world.told, [])
+
+    def test_failure_waits_for_the_box_and_is_dropped_after_a_newer_order(self):
+        phoneir.enable({"speaker_check": True, "speaker_retoggles": 0})
+        self.order("speaker")
+        self.world.in_use = 5
+        self.during(20.5, lambda: self.order("speaker", "Off"))
+        self.world.run_checks()
+        self.assertEqual(self.world.told, [])
+
+
+class StopSignals(unittest.TestCase):
+    """The real World's "terminate": app flags and listener, all fakes."""
+
+    def setUp(self):
+        self.hooks = mock.Mock()
+        self.hooks.cancelled.return_value = False
+        self.hooks.app._gen, self.hooks.app._cmd_gen = 3, None
+        self.lis = self.hooks.app.listener
+        self.lis.idle_stop, self.lis._partial, self.lis.stop_word = None, "", "terminate"
+        p = mock.patch.object(phoneir, "_hooks", self.hooks)
+        p.start()
+        self.addCleanup(p.stop)
+        self.job = phoneir._Check(True, 0.0)
+
+    def test_a_second_hey_jarvis_is_not_a_stop_even_after_its_command(self):
+        self.assertFalse(phoneir._gone(self.job))
+        self.hooks.app._gen = 8                       # restart_for_wake, then the flag
+        self.hooks.cancelled.return_value = True
+        for _ in range(3):                            # _cmd_gen is None, the flag stays
+            self.assertFalse(phoneir._gone(self.job))
+        self.hooks.cancelled.return_value = False     # the next command clears it
+        self.assertFalse(phoneir._gone(self.job))
+        self.hooks.cancelled.return_value = True      # "terminate"
+        self.assertTrue(phoneir._gone(self.job))
+
+    def test_replaced_while_sending_and_terminate_while_sending(self):
+        self.hooks.cancelled.return_value = True
+        self.hooks.app._gen, self.hooks.app._cmd_gen = 8, 7      # replaced
+        self.assertFalse(phoneir._gone(phoneir._Check(True, 0.0)))
+        self.hooks.app._gen, self.hooks.app._cmd_gen = 3, 7      # his own "terminate"
+        self.assertTrue(phoneir._gone(phoneir._Check(True, 0.0)))
+
+    def test_terminate_while_idle(self):
+        self.assertFalse(phoneir._gone(self.job))
+        self.lis.idle_stop()
+        self.assertTrue(phoneir._gone(self.job))
+
+    def test_hey_jarvis_terminate(self):
+        self.lis._partial = "open youtube"
+        self.assertFalse(phoneir._gone(self.job))
+        self.lis._partial = "hey jarvis terminate"
+        self.assertTrue(phoneir._gone(self.job))
+
+    def test_the_countdowns_slot_is_left_alone_and_ours_is_let_go(self):
+        other = object()
+        self.lis.idle_stop = other
+        phoneir._gone(self.job)
+        phoneir.WORLD.done(self.job)
+        self.assertIs(self.lis.idle_stop, other)
+        self.lis.idle_stop = None
+        phoneir._gone(self.job)
+        phoneir.WORLD.done(self.job)
+        self.assertIsNone(self.lis.idle_stop)
+
+
+class RealThreads(unittest.TestCase):
+    def test_never_two_checks_at_once(self):
+        running, most = [], []
+
+        def make_sure(job):
+            running.append(job)
+            most.append(len(running))
+            while not job.over and job.want:
+                time.sleep(0.005)
+            running.remove(job)
+            return ""
+        with mock.patch.object(phoneir, "_make_sure", side_effect=make_sure), \
+                mock.patch.object(phoneir, "_hooks", None):
+            phoneir._start_check(True)
+            phoneir._new_order(False)
+            phoneir._start_check(False)
+            for t in threading.enumerate():
+                if t.name == "jarvis-speaker-check":
+                    t.join(2.0)
+                    self.assertFalse(t.is_alive())
+        self.assertEqual(max(most), 1)
 
 
 class OffByDefault(unittest.TestCase):
@@ -636,9 +855,11 @@ class OffByDefault(unittest.TestCase):
         with mock.patch.object(phoneir, "_read_var", return_value=KEY), \
                 mock.patch.object(phoneir, "_request", side_effect=flaky), \
                 mock.patch.object(phoneir, "WORLD", world):
-            out = phoneir.plan("phone_scene", {"scene": "speaker", "state": "On"}).run()
+            phoneir.plan("phone_scene", {"scene": "speaker", "state": "On"}).run()
+            out = world.run_checks()
         phoneir.disable()
         self.assertIn("again failed", out)
+        self.assertEqual(world.told, [out])
         self.assertIsInstance(out, str)
         self.assertNotIsInstance(out, ToolError)
 

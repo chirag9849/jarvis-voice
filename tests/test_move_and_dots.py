@@ -46,7 +46,7 @@ class MovePanelTest(Base):
         with mock.patch.object(tb, "_open_windows", side_effect=OSError("no")):
             self.assertIsNone(tb.move_panel(screens=3)[1])
         with mock.patch.object(tb, "_open_windows", return_value=[win("Spotify", 2)]), \
-                mock.patch.object(tb, "_screen_count", return_value=2):
+                mock.patch.object(tb, "_screens", return_value=[1, 2]):
             _, kb = tb.move_panel()
         self.assertEqual([b["text"] for b in kb["inline_keyboard"][0]], ["Spotify to 1"])
 

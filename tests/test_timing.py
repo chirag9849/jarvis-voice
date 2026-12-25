@@ -40,6 +40,17 @@ class Base(unittest.TestCase):
         return speed_report.load(self.path) if self.path.exists() else []
 
 
+class SizeTest(Base):
+    def test_a_full_file_moves_to_1_so_it_cannot_grow_for_ever(self):
+        self.path.write_text("old\n" * 100, encoding="utf-8")
+        self.on()
+        with mock.patch("jarvis.voicelog.LOG_MAX_BYTES", 50):
+            timing._write({"v": 1})
+        self.assertEqual(self.path.read_text(encoding="utf-8"), '{"v":1}\n')
+        old = self.path.with_name("timing.jsonl.1")
+        self.assertEqual(old.read_text(encoding="utf-8"), "old\n" * 100)
+
+
 class OffTest(Base):
     def test_off_nothing_is_kept_and_the_call_is_the_plain_one(self):
         self.assertIsNone(timing.begin())
@@ -265,6 +276,7 @@ class HearingTest(Base):
         self.assertEqual((t.at["words_scribe"], t.at["choice_scribe"]), (1.75, 1.5))
         self.assertEqual((t.facts["misread_local"], t.facts["misread_scribe"]), (0, 1))
         self.assertAlmostEqual(t.at["scribe"], 2.3)
+        self.assertNotIn("commit", t.at)
         self.assertNotIn("ause", json.dumps(t.row({"outcome": "done"})))
         self.assertIsNone(t._audio)
 
@@ -480,6 +492,17 @@ class ReportTest(Base):
         self.assertIn("=== LIVE: 1 commands", out)
         self.assertIn("=== REPLAY: 30 commands", out)
         self.assertRegex(out, r"judged .* wrong +false act +missed")
+
+
+class EarlyCommitTest(unittest.TestCase):
+    def test_scribe_is_counted_from_its_own_commit(self):
+        now = [2.0]
+        t = timing.Times(clock=lambda: now[0])
+        t.mark("end")
+        t.hearing("Pause.", np.zeros(16000, np.float32), 16000,
+                  SimpleNamespace(ms=300, partials=[], asked_at=1.8), "id1")
+        self.assertAlmostEqual(t.at["commit"], 1.8)
+        self.assertAlmostEqual(t.at["scribe"], 2.1)
 
 
 if __name__ == "__main__":

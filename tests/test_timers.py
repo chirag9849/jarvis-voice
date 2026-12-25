@@ -110,6 +110,17 @@ class Phrases(Base):
                          ("timer", {"op": "left", "name": "pasta"}))
         self.assertIsNone(timers.match("how much time is left in the movie"))
 
+    def test_a_reminder_on_his_tasks_is_a_task(self):
+        """25 Dec 2026: it became a timer that kept the words "on my tasks"."""
+        self.assertEqual(timers.match("remind me on my tasks to call the plumber at 6 pm"),
+                         ("add_task", {"title": "Call the plumber", "when": "at 6 pm"}))
+        self.assertEqual(timers.match("set a reminder in my to-do list to pay rent on friday"),
+                         ("add_task", {"title": "Pay rent", "when": "on friday"}))
+        for said, text in (("remind me on the task force call at 5", "on the task force call"),
+                           ("remind me to work on my tasks at 5 pm", "work on my tasks")):
+            self.assertEqual(timers.match(said), ("timer", {"op": "remind", "at": "17:00",
+                                                            "text": text}))
+
     def test_reminders(self):
         self.assertEqual(timers.match("remind me at 6 to call mom"),
                          ("timer", {"op": "remind", "at": "18:00", "text": "call mom"}))

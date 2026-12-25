@@ -68,7 +68,8 @@ class PlaylistSongByVoice(unittest.TestCase):
 
     def test_song_by_number_goes_to_the_list_not_a_search(self):
         said = "Play the third song from my Hindi playlist."
-        self.assertIsNone(self.lane(said))            # not a song named "the third song"
+        # Not a song named "the third song" (decided with no model since 2026-12-25).
+        self.assertEqual(self.lane(said), ("pick_song", {"n": 3, "list": "hindi"}))
         # Whatever Claude picks, the after-check makes it song 3 of that list.
         for tool, args in (("spotify_play", {"query": "Hindi", "kind": "playlist"}),
                            ("spotify_resume", {}),

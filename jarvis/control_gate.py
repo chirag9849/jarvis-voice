@@ -94,9 +94,16 @@ TOOLS: dict = {
     # fixed phrases with a page or a list of their own
     **_all(HARMLESS, "spend guardian agents stocks local_progress"), "api_resume": UNDOABLE,
     # the feature modules
-    **_all(HARMLESS, "commands_page brief clock what_can_i_say summarize join_meeting song_id continue_watching "
-                     "memory_about recall find_file screenshot streaming fast_media new_tab tab_switch scroll"),
-    **_all(UNDOABLE, "hearing brightness headphones lock_pc monitor_input primary_monitor phone_scene clipboard_back"),
+    **_all(HARMLESS, "commands_page brief clock what_can_i_say summarize ask_page join_meeting song_id continue_watching "
+                     "chats download_watch what_is_this memory_about recall find_file screenshot streaming fast_media new_tab tab_switch scroll "
+                     "promises calendar_event"),
+    **_all(UNDOABLE, "hearing brightness headphones lock_pc monitor_input primary_monitor phone_scene clipboard_back ends_off "
+                     "move_windows dialog_folder show_claude rewrite_selected snippet applications page_watch price_alert"),
+    "move_file": UNDOABLE,                                           # filing: never overwrites
+    "call_mute": ("to", {"off": UNDOABLE, "on": RISKY}),             # jarvis.callmute: on lets others hear and see him
+    "half_windows": UNDOABLE,                                        # jarvis.stage: "undo" puts them back
+    "save_pdf": HARMLESS,                                            # jarvis.office: a new file, never over another
+    "check_file": HARMLESS,                                          # jarvis.filecheck: reads, writes its own report
     "stream_profile": ("op", _all(UNDOABLE, "set clear change show") | {"": HARMLESS}),
     "close_thing": Use("close"),                                     # Ctrl+W asks nobody what is typed in there
     "like": UNDOABLE,
@@ -106,8 +113,8 @@ TOOLS: dict = {
     "labels": ("op", {"show": HARMLESS, "hide": HARMLESS, "click": Use("click")}),
     "later": ("do", {"add": UNDOABLE, "remove": UNDOABLE, "list": HARMLESS, "play": HARMLESS, "": HARMLESS,
                      "clear": RISKY}),                               # the whole list, and no way back
-    "routine": ("op", {**_all(HARMLESS, "list show create"), **_all(UNDOABLE, "add_step remove_step leaving study "
-                       "study_stop goodnight"), "run": PER_STEP, "delete": PER_STEP,     # its steps ask; it asks
+    "routine": ("op", {**_all(HARMLESS, "list show create scheduled skip"), **_all(UNDOABLE, "add_step remove_step leaving study "
+                       "study_stop goodnight schedule unschedule"), "run": PER_STEP, "delete": PER_STEP,     # its steps ask; it asks
                        "answer": RISKY}),                            # the yes to its question is his to say
     "away": UNDOABLE,
     "telegram": ("op", {"status": HARMLESS, "unpair": UNDOABLE, "pair": RISKY}),       # lets a phone command the PC
@@ -696,6 +703,12 @@ _OPENS_UP = re.compile(r"^\W*(?:(?:make|set as|transfer to) (?:\w+ ){0,2}(?:owne
                        r"2fa|(?:two|2)[- ](?:step|factor)\w*(?: \w+)?|passcode|password)\W*$)", re.I)
 
 
+# It tells somebody, a site or an app where he is (2026-12-25: went at once as an ordinary "share"). Not a place on a map.
+_WHERE_HE_IS = re.compile(r"^\W*(?:always |also |yes,? )?(?:share|sharing|send|turn on|enable|allow|give|let)\b(?!.*\b(?:this|the|a) location)"
+                          r".{0,40}\blocation\b|^\W*(?:(?:meri|apni|live|laiv) ){0,2}lokeshan (?:sheyar|sajha|bhej)", re.I)
+_HIS_PLACE = re.compile(r"\b(?:location|lokeshan|where i am|whereabouts)\b", re.I)
+
+
 def _named_in(name: str, his: str) -> bool:
     """Did he speak of that very thing: every longer word of the button is in his words?"""
     told = set(_words(his))
@@ -705,6 +718,9 @@ def _named_in(name: str, his: str) -> bool:
 def lets_in(s: Step) -> Risk | None:
     """Does the text around this button say that somebody or an app asks to be let in? A cookie notice never does."""
     n = clean(s.name)
+    if s.role in agent.COMMAND_TYPES | SWITCHES and len(n.split()) <= 9 and _WHERE_HE_IS.match(n) and not any(
+            _HIS_PLACE.search(clean(h)) for h in s.his):
+        return Risk("B", "access", why=n[:80])
     if s.role in agent.COMMAND_TYPES and len(n.split()) <= 7 and (_LET_IN.search(n) or _OPENS_UP.match(n)) and not any(
             _named_in(n, h) for h in s.his):
         return Risk("B", "access", why=n[:80])

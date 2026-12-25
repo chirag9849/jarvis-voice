@@ -142,9 +142,13 @@ def elsewhere(said, target, front, sent=frozenset()) -> str:
     return f"his words point at what was in front of him when he spoke, {front[0]}" if here else ""
 
 
-def writes_here(said) -> bool:
+def writes_here(said, there: bool = False) -> bool:
     """Does he order that something is told or written to the chat or page in front of him ("tell this one ...", "isko likho", "tell
-    it yes")? Not when he sends Jarvis somewhere first, or tells somebody else. A wrong no costs one look at the page."""
+    it yes")? Not when he sends Jarvis somewhere first, or tells somebody else. A wrong no costs one look at the page.
+    there: it is where he sent it to, so what he has written is for that page. Telling somebody something isn't: who that is, the
+    page has to show first."""
+    if there:
+        return any(_HOLDS.isdisjoint(ws) and ws[0] in ("type", "write") for ws in _pieces(said))
     for ws in _pieces(said):
         if control_meant._GOES_TO.search(" ".join(ws)):
             return False

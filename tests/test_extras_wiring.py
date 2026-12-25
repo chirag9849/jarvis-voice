@@ -112,6 +112,17 @@ class RouterTest(unittest.TestCase):
             self.assertEqual(t.calls[-1], ("stop",))
             self.assertFalse(extras.enabled())
 
+    def test_his_browser_beats_a_modules_own_default(self):
+        # calevent opened Brave on a PC where another browser was chosen.
+        cal, own = fake_module("calevent", {"calendar_event"}), fake_module("summarize", {"summarize"})
+        cal.DEFAULTS = own.DEFAULTS = {"browser": "brave.exe"}
+        with Modules(cal, own, on=False):
+            extras.enable_all({"general": {"browser": "chrome.exe"},
+                               "summarize": {"browser": "edge.exe"}}, object(), start=False)
+            self.assertEqual(cal.calls[0][1]["browser"], "chrome.exe")
+            self.assertEqual(own.calls[0][1]["browser"], "edge.exe")
+            extras.stop_all()
+
 
 class DryRunModulesTest(unittest.TestCase):
     """--dry-run decides with the feature modules but starts none of their threads

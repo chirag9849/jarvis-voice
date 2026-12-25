@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -38,6 +39,7 @@ def fake_index(rows) -> files.FileIndex:
     fi = files.FileIndex.__new__(files.FileIndex)
     fi._lock = threading.Lock()
     fi.building = False
+    fi.there = lambda path: True     # these files are on no disk
     now = time.time()
     fi.entries = [(p, d, p.rsplit("\\", 1)[-1].lower(), now) for p, d in rows]
     return fi
@@ -271,7 +273,13 @@ class WebAppWindowTest(unittest.TestCase):
         sel.Select.assert_called_once()
 
     def test_move_gmail_to_screen_two(self):
+        from jarvis import stage
+        world = mock.Mock()
+        world.game.return_value = world.hung.return_value = False
+        world.row.return_value, world.screen_of.return_value = stage.Row(77, 1, "brave.exe", "", "Brave"), 1
+        world.rows.return_value = []
         with mock.patch.object(control, "find_window", return_value=77) as find, \
+                mock.patch.object(stage, "WORLD", world), \
                 mock.patch.object(control, "move_to_monitor", return_value=None) as move:
             self.assertIsNone(control.window("move", "Gmail", 2))
         find.assert_called_once_with("Gmail")
@@ -328,7 +336,7 @@ class OnAScreenTest(unittest.TestCase):
                 mock.patch.object(control, "window", return_value=None) as win, \
                 mock.patch.object(control, "move_front_to", return_value=None) as front:
             t.plan("open_app", {"name": "Spotify", "monitor": 3}).run()
-        win.assert_called_once_with("move", "Spotify", 3)
+        win.assert_called_once_with("move", "Spotify", 3, tabs=False)   # its own window only (2026-12-25)
         front.assert_not_called()
 
     def test_by_name_falls_back_to_the_front_window(self):
@@ -338,7 +346,7 @@ class OnAScreenTest(unittest.TestCase):
                 mock.patch.object(tools.time, "sleep"), \
                 mock.patch.object(control, "window", side_effect=RuntimeError("no")), \
                 mock.patch.object(control, "move_front_to", return_value=None) as front:
-            t.plan("open_app", {"name": "Some App", "monitor": 2}).run()
+            t.plan("open_app", {"name": "Reddit", "monitor": 2}).run()      # a site: its page is in front
         front.assert_called_once_with(2)
 
 
@@ -478,6 +486,8 @@ class FakeSessions:
 
     def act(self, cmd, s):
         self.done.append((cmd, s.label()))
+        now = {"pause": "Paused", "play": "Playing"}.get(cmd)      # Windows' list follows
+        self._s = [replace(x, status=now) if now and x == s else x for x in self._s]
         return True
 
     def pause(self, sessions):
@@ -495,6 +505,8 @@ class NextEpisodeTest(unittest.TestCase):
         t.memory.data["last_video"] = r"F:\TV\Show S01E01.mkv"
         with mock.patch.object(media, "shared", return_value=FakeSessions(sessions)), \
                 mock.patch.object(control, "netflix_in_front", return_value=front), \
+                mock.patch("jarvis.vlc.recents", return_value=([], 0.0)), \
+                mock.patch("jarvis.vlc.window_title", return_value=""), \
                 mock.patch.object(tools, "next_episode", return_value=r"F:\TV\Show S01E02.mkv"):
             return t.plan(name, args or {})
 
@@ -745,7 +757,10 @@ class PauseFallbackTest(unittest.TestCase):
         fake = FakeSessions([YOUTUBE_ON, SPOTIFY_PAUSED], fail_after=1)
         _, out, fake, _ = self.pause(None, "netflix", fake=fake)
         self.assertEqual(fake.done, [("pause", YOUTUBE_ON.label())])
-        self.assertEqual(fake.calls, 1)
+        # Once to choose; since 25 Dec 2026 once more after the pause, to see that it paused (that
+        # look fails here, and a look that fails claims nothing).
+        self.assertEqual(fake.calls, 2)
+        self.assertIsNone(out)
 
 
 if __name__ == "__main__":

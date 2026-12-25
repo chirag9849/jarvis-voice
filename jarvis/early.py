@@ -3,7 +3,8 @@ streaming partials for early preparation and starting the model sooner ... Commi
 for clearly reversible actions").
 
 A command runs in a row: 0.5 s of silence, ~0.33 s for Scribe's final text, then ~1.9 s for
-Claude. An `Early` belongs to one listen whose way (jarvis.realtime) has one of three parts.
+Claude. An `Early` belongs to one listen whose way (jarvis.realtime) has one of these parts
+(with "commit" alone only Whisper hears early; the lanes and Claude wait for the final words).
 When he has been quiet for ~0.25 s it works on what was heard so far, on its own thread:
 
 1. prepare: Whisper hears the audio now (the same pass _finish would run; reused there, so
@@ -229,7 +230,7 @@ def _unfinished_secret(text: str) -> bool:
 def begin(listener, app) -> "Early | None":
     """The early worker for a listen that just began, or None when it may not work."""
     way = getattr(listener, "_way", None)
-    if way is None or not way.parts & {"prepare", "ask_early", "act_early"}:
+    if way is None or not way.parts & {"commit", "prepare", "ask_early", "act_early"}:
         return None
     if listener._quiet is None or getattr(app, "dry_run", False):
         return None
@@ -287,6 +288,8 @@ class Early:
             t0 = time.monotonic()
             english = self._whisper(job, audio)
             job["done"].set()                # _finish may have it now
+            if not self.way.parts & {"prepare", "ask_early", "act_early"}:
+                return
             text, alt, guess = self._hearings(job, english, partial, live)
             if text and not self._stale(job):
                 self.ms["heard"] = round((time.monotonic() - t0) * 1000)
@@ -427,14 +430,17 @@ class Early:
             from . import tools
             before = tools.system_volume()
             plan = self.app.tools.plan(name, args)
+            if args.get("direction") not in ("set", "up", "down") or args.get("way"):
+                return None                      # "half", "double", "down to 30": on the final words
+            by = (args.get("level") or 10) / 100         # "down by 20" (2026-12-25)
             to = float(args.get("level") or 0) / 100 if args.get("direction") == "set" else \
-                before + 0.1 * (args.get("direction") == "up")
+                before + by * (args.get("direction") == "up")
             if to > max(before, 0.5) + 0.101:
                 return None                      # much louder: only on the final words
 
             def turn_it():
                 plan.run()
-                want = to if args.get("direction") != "down" else max(0.0, before - 0.1)
+                want = to if args.get("direction") != "down" else max(0.0, before - by)
                 return abs(tools.system_volume() - min(1.0, want)) < 0.02
             return turn_it, lambda: tools.system_volume(before), lambda: plan.label
         if name == "window":

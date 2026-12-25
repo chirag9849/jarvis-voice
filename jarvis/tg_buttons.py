@@ -349,13 +349,14 @@ MOVE_DATA = "b:mv"                          # fixed, like the remote's "b:rN"
 MOVE_ROWS = 8
 
 
-def _screen_count() -> int:
+def _screens() -> list[int]:
+    """The numbers of the screens that are on (2 and 3 while screen 1 is off, 2026-12-25)."""
     try:
         from . import control
-        return len(control.monitors()) or 3
+        return [m["number"] for m in control.monitors()] or [1, 2, 3]
     except Exception:
-        log.debug("tg_buttons: couldn't count the screens", exc_info=True)
-        return 3
+        log.debug("tg_buttons: couldn't list the screens", exc_info=True)
+        return [1, 2, 3]
 
 
 def _open_windows() -> list:
@@ -372,7 +373,7 @@ def move_panel(windows: list | None = None, screens: int | None = None) -> tuple
         except Exception:
             log.info("tg_buttons: couldn't list the windows", exc_info=True)
             windows = []
-    n = screens or _screen_count()
+    numbers = range(1, screens + 1) if screens else _screens()
     rows, lines, seen = [], [], set()
     for w in windows:
         name = _app(str(getattr(w, "app", "") or "").lower())
@@ -381,7 +382,7 @@ def move_panel(windows: list | None = None, screens: int | None = None) -> tuple
         seen.add(name)
         on = getattr(w, "screen", None)
         buttons = []
-        for s in range(1, n + 1):
+        for s in numbers:
             text = f"move {name} to screen {s}"
             if s != on and _ok_text(text):
                 buttons.append({"text": f"{name} to {s}", "callback_data": _token(text)})

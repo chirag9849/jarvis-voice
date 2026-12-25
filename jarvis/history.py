@@ -35,10 +35,11 @@ import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import quote, unquote, unquote_plus
 
 from jarvis.config import DATA_DIR
 
-from . import timing, titlemask, whichbrowser
+from . import livestate, timing, titlemask, whichbrowser
 
 log = logging.getLogger("jarvis")
 
@@ -123,6 +124,52 @@ _PRIVATE_RX = re.compile(
     r"\bjarvis\b", re.I)
 
 
+# Keys, tokens, codes, sessions and signatures in an address are never saved (2026-12-25).
+_SECRET_NAME = re.compile(
+    r"^(?:.*[_.-])?(?:key|sig|sid|jwt|otp|pwd|auth|hmac|ticket|sess|session|signature|credentials?|"
+    r"authorization|passw(?:or)?d|passcode)$|(?:token|secret|api_?key|access_?key|auth_?key|session_?id|sessid)$|"
+    r"^(?:(?:auth|oauth|oob|otp|verif\w+|security|login|reset|invite)[_-]?)?code$", re.I)
+_PLAIN_KEY = re.compile(r"^(?:sort|order|group|filter)[_.-]?key$", re.I)
+# What he searched for, or which video, file, page or place: needed to open it again. Only a
+# known kind of key (_KEY_SHAPE) is hidden in these.
+_PLAIN_NAME = re.compile(
+    r"^(?:.*id|v|list|p|q|k|s|wd|.*query|.*search|.*keywords?|_nkw|terms?|text|title|name|slug|sourcedoc|"
+    r"file(?:name)?|path|folder|rootfolder|asin|sku|place|origin|destination|[sd]addr|data|pb)$", re.I)
+_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
+_KEY_SHAPE = re.compile(
+    r"\b(?:sk-[\w-]{16,}|[spr]k_(?:live|test)_\w{10,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|AKIA[0-9A-Z]{16}|"
+    r"AIza[\w-]{30,}|xox[abprs]-[\w-]{10,}|eyJ[\w-]{8,}\.[\w-]{8,}(?:\.[\w-]*)?)")
+_MIXED = re.compile(r"(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])")
+HIDDEN = "hidden"
+
+
+def _random(raw: str) -> bool:
+    """A value that looks made by a machine: long, letters and digits mixed. Not words
+    ("rtx4070ti+vs+rx7800xt", "top-10-films"), not an address or a path."""
+    val = unquote_plus(raw)
+    if _UUID.search(val):
+        return True
+    if len(val) < 20 or re.search(r"\s|://|^/", val) or len(_MIXED.findall(val)) < 3:
+        return False
+    return bool(re.search(r"[A-Za-z0-9]{16}", val) or re.search(r"[a-z]", val) and re.search(r"[A-Z]", val))
+
+
+def safe_url(url: str) -> str:
+    """The address with its secrets hidden, by the parameter's name or the value's shape; the
+    rest stays as it was, so an ordinary page still opens again."""
+    def value(m: re.Match) -> str:
+        name, val = unquote(m[1]), unquote(m[2])
+        if not val:
+            return m[0]
+        if _SECRET_NAME.search(name) and not _PLAIN_KEY.match(name):
+            return f"{m[1]}={HIDDEN}"
+        if re.search(r"[?&#][^=]+=", val):                  # an address inside this one
+            inner = safe_url(val)
+            return m[0] if inner == val else f"{m[1]}={quote(inner, safe='')}"
+        return m[0] if _PLAIN_NAME.match(name) or not _random(m[2]) else f"{m[1]}={HIDDEN}"
+    return _KEY_SHAPE.sub(HIDDEN, re.sub(r"(?<=[?&;#])([^=&;#?]+)=([^&;#]*)", value, url))
+
+
 def private(app: str = "", title: str = "", url: str = "") -> bool:
     """True: nothing about this window or session is written."""
     if (app or "").lower() in PRIVATE_EXES:
@@ -164,6 +211,10 @@ def _real_front() -> dict | None:
             _exe_cache.clear()
         _exe_cache[pid.value] = exe
     return {"hwnd": int(hwnd), "pid": int(pid.value), "exe": exe, "title": buf.value}
+
+
+def _real_name(hwnd: int) -> str:
+    return livestate.WORLD.name_of(hwnd)
 
 
 def _real_url(hwnd: int) -> str:
@@ -254,13 +305,17 @@ class Recorder:
         self.last_win = key
         if title.strip().lower() in _SKIP_TITLES or private(exe, title):
             return
+        if exe in livestate.BROWSER_EXES:            # only when the window changed: about 2 ms
+            name = _src("name")(f.get("hwnd"))
+            if not name or livestate.private_mark(title, name):
+                return                               # private, or nobody can tell
         url = _src("url")(f.get("hwnd")) if exe in BROWSER_EXES else ""
         if private(exe, title, url):
             return
         path = _src("path")(f.get("pid"), title) if exe in FILE_APPS else ""
         row = {"kind": "window", "app": exe, "title": titlemask.shown(clean_title(title, exe), exe, url)}
         if url:
-            row["url"] = url
+            row["url"] = safe_url(url)
         if path:
             row["path"] = path
         _write(row, now)
@@ -493,6 +548,8 @@ def time_range(word: str, now: float) -> tuple[float, float] | None:
     n = datetime.fromtimestamp(now)
     today = n.replace(hour=0, minute=0, second=0, microsecond=0)
     yday = today - timedelta(days=1)
+    # "Tonight" or "today" said after midnight is still the day before (2026-12-25).
+    day = yday if n.hour < 5 else today
 
     def at(day, h):
         return (day + timedelta(hours=h)).timestamp()
@@ -510,17 +567,17 @@ def time_range(word: str, now: float) -> tuple[float, float] | None:
         d = yday - timedelta(days=1)
         return at(d, 0), at(yday, 3)
     if w in ("this morning", "aaj subah", "subah"):
-        return at(today, 5), min(at(today, 12), now)
+        return at(day, 5), min(at(day, 12), now)
     if w == "this afternoon":
-        return at(today, 12), min(at(today, 17), now)
+        return at(day, 12), min(at(day, 17), now)
     if w in ("this evening", "tonight"):
-        return at(today, 17), now
+        return at(day, 17), now
     if w in ("earlier today", "earlier", "today", "aaj"):
-        return at(today, 0), now
+        return at(day, 0), now
     if w == "before lunch":
-        return at(today, 5), min(at(today, 13), now)
+        return at(day, 5), min(at(day, 13), now)
     if w == "after lunch":
-        return at(today, 13), min(at(today, 18), now)
+        return at(day, 13), min(at(day, 18), now)
     if w == "just now":
         return now - 15 * 60, now
     if w in ("a while ago", "a little while ago", "recently"):

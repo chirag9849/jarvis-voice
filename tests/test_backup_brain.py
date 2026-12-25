@@ -18,7 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from jarvis import brain, cloud_brain, credit, spend
+from jarvis import brain, cloud_brain, credit, speed, spend
 from jarvis.brain import BackupBusy, GameRunning, LocalBackup
 from jarvis.config import DEFAULTS
 
@@ -240,6 +240,63 @@ class Base(unittest.TestCase):
         return box
 
 
+class NamesItTest(Base):
+    """2026-12-25: with Claude down the backup moved Brave for words that never named it."""
+
+    def ask(self, answer, text, claude=None, **kw):
+        b = self.claude_brain(claude or FakeClaude(error=RuntimeError("no network")))
+        with mock.patch.object(FakeLlama, "decide", lambda *a, **k: answer):
+            return b.decide(text, None, **kw), b
+
+    def test_an_app_he_never_named_is_not_touched(self):
+        move = {"action": "move", "app": "brave", "monitor": 3}
+        for text, answer in (
+                ("Shift everything to third monitor.", ("window", move)),
+                ("Shift Notion app to third monitor.", ("window", move)),
+                ("Turn speaker volume to 60.",
+                 ("volume", {"direction": "set", "level": 60, "app": "spotify"})),
+                ("Pause Netflix.", ("media", {"action": "pause", "app": "youtube"})),
+                ("Make", ("media", {"action": "play", "app": "youtube"}))):
+            with self.subTest(text=text):
+                out, b = self.ask(answer, text)
+                self.assertEqual(out, ("answer", {"text": cloud_brain.NOT_SURE}))
+                self.assertEqual(b.last_source, "none")
+                self.assertEqual(b.last_backup["backup_unsure"], list(answer))
+
+    def test_what_he_named_is_done(self):
+        move = {"action": "move", "app": "brave", "monitor": 3}
+        for text, answer, kw in (
+                ("Shift Brave to third monitor.", ("window", move), {}),
+                ("Shift Brain to third monitor.", ("window", move),
+                 {"alt": "Shift Brave to third monitor."}),
+                ("That's it. Pause.", ("media", {"action": "pause", "app": "netflix"}), {}),
+                ("The second one", ("audio_output", {"device": "TV"}),
+                 {"answering": True, "context": 'You asked: "Which speaker: Desk, TV?"'}),
+                ("Say hi", ("ask", {"question": "To whom?"}), {})):
+            with self.subTest(text=text):
+                out, b = self.ask(answer, text, **kw)
+                self.assertEqual(out, answer)
+                self.assertEqual(b.last_source, "local")
+
+    def test_the_answer_got_ready_while_claude_was_slow_is_checked_too(self):
+        gate, asked = threading.Event(), threading.Event()
+
+        def decide(*a, **k):
+            asked.set()
+            return "window", {"action": "move", "app": "brave", "monitor": 3}
+
+        c = FakeClaude(error=TimeoutError("4 s"), gate=gate)
+        b = self.claude_brain(c)
+        with mock.patch.object(FakeLlama, "decide", decide):
+            box = self.decide_in_thread(b, "shift everything to third monitor")
+            until(c.started.is_set, "Claude's call")
+            self.at(4.0)
+            until(asked.is_set, "the backup's answer")
+            gate.set()
+            until(lambda: box.get("done"), "the decision")
+        self.assertEqual(box["out"], ("answer", {"text": cloud_brain.NOT_SURE}))
+
+
 class OnDemandTest(Base):
     def test_nothing_local_at_start_when_claude_works(self):
         b = self.claude_brain(FakeClaude(), start=True)
@@ -432,6 +489,14 @@ class PausedTest(Base):
         self.assertEqual(self.w.gpu_mb, 0)
 
 
+class Conn(Exception):
+    pass
+
+
+class Timeo(Conn):
+    pass
+
+
 class GameRuleTest(Base):
     """Rule 31 (design note, a hard rule): no backup brain while a game runs."""
 
@@ -454,6 +519,53 @@ class GameRuleTest(Base):
         self.assertEqual(b.decide("pause", None), ("answer", {"text": cloud_brain.GAME_DOWN}))
         self.assertEqual(self.w.events, [])
         self.assertEqual(b.last_backup["backup_skipped"], "game: Fortnite")
+
+    def flaky(self, *errors):
+        """A Claude that fails with these, then answers; and the limit of each call."""
+        sys.modules["anthropic"].APIConnectionError = Conn
+        sys.modules["anthropic"].APITimeoutError = Timeo
+        c, left, c.limits, plain = FakeClaude(), list(errors), [], FakeClaude.create
+
+        def create(**req):
+            c.limits.append(req.get("timeout"))
+            c.error = left.pop(0) if left else None
+            return plain(c, **req)
+        c.create = create
+        return c
+
+    @mock.patch.dict(speed.DEFAULTS, {"keepalive_s": 0.0})     # counts this retry only, not keep-alive's fresh try
+    def test_no_connection_during_a_game_is_tried_once_more(self):
+        # 18 Dec 2026 21:23: "Pause." was lost to one timeout during a game.
+        self.game = "Fortnite"
+        for err in (Conn("refused"), Timeo("slow")):
+            b = self.claude_brain(self.flaky(err))
+            self.assertEqual(b.decide("play netflix", None)[0], "media")
+            self.assertEqual((b.last_source, b.client.limits), ("claude", [None, b.RETRY_S]))
+        b = self.claude_brain(self.flaky(Conn("a"), Conn("b"), Conn("c")))
+        self.assertEqual(b.decide("pause", None), ("answer", {"text": cloud_brain.GAME_DOWN}))
+        self.assertEqual((b.last_source, b.client.calls), ("none", 2))   # "none": the app's own lanes
+        self.assertEqual(self.w.events, [])
+
+    @mock.patch.dict(speed.DEFAULTS, {"keepalive_s": 0.0})     # counts this retry only, not keep-alive's fresh try
+    def test_no_second_try_for_other_errors_a_stop_or_with_a_backup(self):
+        self.game = "Fortnite"
+        b = self.claude_brain(self.flaky(ValueError("a bug")))
+        b.decide("pause", None)
+        self.assertEqual(b.client.calls, 1)
+        b = self.claude_brain(self.flaky(Conn("refused")))
+        b.cancel = threading.Event()
+        plain = b.client.create
+
+        def stopped(**req):
+            b.cancel.set()
+            return plain(**req)
+        b.client.create = stopped
+        self.assertEqual(b.decide("pause", None), ("ignore", {}))
+        self.assertEqual(b.client.calls, 1)
+        self.game = None
+        b = self.claude_brain(self.flaky(Conn("refused")))
+        b.decide("play netflix", None)
+        self.assertEqual((b.client.calls, b.last_source), (1, "local"))
 
     def test_paused_during_a_game_says_so(self):
         self.game = "EA SPORTS FC"

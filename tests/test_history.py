@@ -89,7 +89,8 @@ class Base(unittest.TestCase):
         self.client = FakeClient()
         self.paused = False
         self.memory = Memory(path=Path(self.tmp.name) / "memory.json")
-        h.enable({}, memory=self.memory, front=self.world.front, url=self.world.url,
+        self.named, self.asked = None, []        # the window's accessibility name; None: its title
+        h.enable({}, memory=self.memory, name=self.name, front=self.world.front, url=self.world.url,
                  media=self.world.media, path=self.world.path, clock=self.clock,
                  client=self.client,
                  charge=lambda u, model, purpose: self.charges.append((model, purpose)),
@@ -97,6 +98,10 @@ class Base(unittest.TestCase):
                  open_url=lambda url, title: self.opened.append((url, title)),
                  open_file=lambda path: self.files.append(path))
         self.addCleanup(h.disable)
+
+    def name(self, hwnd):
+        self.asked.append(hwnd)
+        return self.world.front()["title"] if self.named is None else self.named
 
     def lines(self):
         if not h.FILE.exists():
@@ -111,6 +116,48 @@ class Base(unittest.TestCase):
 
 
 class RecorderTest(Base):
+    def test_secrets_in_an_address_are_not_saved(self):
+        # Made-up values; key-shaped ones are split so secret scanners never flag this file.
+        mixed = "a1B2c3D4e5F6g7H8" + "i9J0k1L2"
+        key = "AI" + "zaSyA" + "x1" * 17
+        for url, want in (
+                ("a.com/p?id=7&token=abc&x=1#top", "a.com/p?id=7&token=hidden&x=1#top"),
+                ("a.com/cb?code=99&state=ok", "a.com/cb?code=hidden&state=ok"),
+                ("a.com/f?X-Amz-Signature=beef&part=2", "a.com/f?X-Amz-Signature=hidden&part=2"),
+                ("a.com/?sessionId=5&PHPSESSID=6", "a.com/?sessionId=hidden&PHPSESSID=hidden"),
+                ("a.com/#access_token=q&type=b", "a.com/#access_token=hidden&type=b"),
+                (f"a.com/?blob={mixed}&page=2", "a.com/?blob=hidden&page=2"),
+                (f"a.com/?q={key}", "a.com/?q=hidden"), (f"a.com/k/{key}/x", "a.com/k/hidden/x"),
+                ("a.com/go?next=https%3A%2F%2Fb.com%2F%3Ftoken%3Dabc",
+                 "a.com/go?next=https%3A%2F%2Fb.com%2F%3Ftoken%3Dhidden")):
+            with self.subTest(url=url):
+                self.assertEqual(h.safe_url(url), want)
+        made_up = "sk-" + "madeupmadeup" + "1a2b3c4d"
+        uid = "0a1b2c3d-1111-4222-8333-0a1b2c3d4e5f"
+        for url, want in ((f"google.com/search?q={made_up}", "google.com/search?q=hidden"),
+                          (f"onedrive.live.com/?resid=1A2B%21106&authkey=%21{mixed}",
+                           "onedrive.live.com/?resid=1A2B%21106&authkey=hidden"),
+                          (f"a.com/join?invite={uid}", "a.com/join?invite=hidden")):
+            with self.subTest(url=url):
+                self.assertEqual(h.safe_url(url), want)
+        for url in ("google.com/search?q=rtx4070ti+vs+rx7800xt+16gb", "google.com/search?q=rtx4070ti%20vs%20rx7800xt",
+                    "google.com/search?q=wh1000xm4vswh1000xm5vsqc45", "amazon.in/s?k=rtx4070ti-rx7800xt-16gb-ddr5",
+                    "youtube.com/results?search_query=rtx4070ti+vs+rx7800xt", "yelp.com/s?find_desc=mp3+mp4+h264+x265+4k60",
+                    f"x.sharepoint.com/_layouts/15/Doc.aspx?sourcedoc=%7B{uid.upper()}%7D&file=Q3report2026v2final4.xlsx",
+                    f"onedrive.live.com/edit?resid=1A2B3C4D5E6F7A8B%21106&cid=1a2b3c4d5e6f7a8b9c0d",
+                    f"notion.so/Notes?p=1a2b3c4d5e6f7a8b9c0d1a2b3c4d5e6f&v=9c8b7a6d5e4f3a2b1c0d9e8f7a6b5c4d",
+                    "google.com/maps/search/?api=1&query=12.97,77.59&query_place_id=ChIJ1a2B3c4D5e6F7g8H9",
+                    "flipkart.com/x/p/itm1?pid=MOB1A2B3C4D5E6F7G8H9", "docs.google.com/spreadsheets/d/x/edit?gid=0#gid=0",
+                    "youtube.com/watch?v=dQw4w9WgXcQ&list=PL" + mixed + "&t=42s",
+                    "drive.google.com/open?id=" + mixed, "google.com/search?q=best+10+films+of+2026+and+5+more",
+                    "shop.in/s?sort_key=price&country_code=IN&keyword=tea&author=me", "doc.rust-lang.org/book/ch04",
+                    "a.com/go?next=https%3A%2F%2Fb.com%2F%3Fpage%3D2", "a.com/?slug=top-10-films-2026-and-5-more"):
+            with self.subTest(url=url):
+                self.assertEqual(h.safe_url(url), url)
+        self.world.show("brave.exe", "A page - Brave", "a.com/p?id=7&api_key=abc")
+        h.Recorder().step()
+        self.assertEqual(self.lines()[-1]["url"], "a.com/p?id=7&api_key=hidden")
+
     def test_writes_only_on_change(self):
         r = h.Recorder()
         self.world.show("brave.exe", "Cats compilation - YouTube - Brave",
@@ -151,6 +198,21 @@ class RecorderTest(Base):
             self.clock.t += 2
         self.assertEqual(self.lines(), [])
         self.assertFalse(h.FILE.exists() and h.FILE.read_text())
+
+    def test_private_by_its_accessibility_name_only(self):
+        r = h.Recorder()
+        for self.named in ("Clinic - Google Chrome (Incognito)", "Clinic - Brave (Private)", "Clinic - Chrome (Inkognito)", ""):
+            for exe in ("chrome.exe", "vivaldi.exe"):
+                self.world.show(exe, f"Clinic {self.named and len(self.named)} - Google Chrome", "https://clinic.example/a")
+                r.step()
+        self.assertEqual(self.lines(), [])
+        self.named = None
+        self.world.show("chrome.exe", "Clinic - Google Chrome", "https://clinic.example/a")
+        self.asked.clear()
+        for _ in range(5):
+            r.step()
+        self.assertEqual(len(self.lines()), 1)
+        self.assertEqual(len(self.asked), 1)             # read when the window changed, not at every look
 
     def test_private_page_read_after_address(self):
         # The title looks harmless; the address says bank: nothing written.

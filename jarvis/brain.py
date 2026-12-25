@@ -6,10 +6,13 @@ list, so the model can only ever name a real tool with valid arguments.
 """
 from __future__ import annotations
 
+import functools
 import importlib
 import json
 import logging
+import os
 import re
+import secrets
 import subprocess
 import threading
 import time
@@ -19,9 +22,11 @@ from pathlib import Path
 import requests
 
 from . import timing, vocab, whichbrowser
+from .commands import _WORDNUM, _word_number, normalize
 from .config import ROOT
 from .control import ACTION_NAMES
 from .memory import Memory
+from .names import name_words
 from .tools import SPECS
 
 log = logging.getLogger("jarvis")
@@ -275,6 +280,8 @@ def _schema() -> dict:
             continue                    # cloud_only: live-state ids only Claude sees
         props = {}
         for key, rule in spec["parameters"].items():
+            if rule.get("hidden"):
+                continue                # filled in by Jarvis, as in cloud_brain
             p = {"type": rule["type"]}
             if "enum" in rule:
                 p["enum"] = rule["enum"]
@@ -300,7 +307,7 @@ def _tool_list() -> str:
         params = ", ".join(
             f"{k}{'' if k in s['required'] else '?'}: "
             f"{'|'.join(v['enum']) if 'enum' in v else v['type']}"
-            for k, v in s["parameters"].items())
+            for k, v in s["parameters"].items() if not v.get("hidden"))
         lines.append(f"- {s['name']}({params}): {whichbrowser.named(s['description'])}")
     return "\n".join(lines)
 
@@ -334,6 +341,17 @@ def names_line(memory: Memory | None, cfg: dict) -> str:
     return (NAMES_LINE + ", ".join(out) + ".") if out else ""
 
 
+# Address -> the key of the llama-server this process started there. Without one, any web page in
+# his browser could use the server: it lets every origin in (25 Dec 2026). Never log a key.
+_KEYS: dict[str, str] = {}
+
+
+def auth(url: str) -> dict:
+    """The header a request to our llama-server at this address needs."""
+    key = _KEYS.get(url)
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
 class Brain:
     def __init__(self, cfg: dict):
         self.cfg = cfg
@@ -365,8 +383,11 @@ class Brain:
         shutting down while this waits (the process is killed by whoever sets it)."""
         args = self.server_args()
         log.info("starting llama-server: %s", " ".join(args))
+        # A new key each start, in its environment: a command line can be read and is logged.
+        key = _KEYS[self.url] = secrets.token_hex(32)
         self.proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                     creationflags=subprocess.CREATE_NO_WINDOW)
+                                     creationflags=subprocess.CREATE_NO_WINDOW,
+                                     env={**os.environ, "LLAMA_API_KEY": key})
         _kill_with_parent(self.proc)
         deadline = time.time() + self.cfg.get("start_s", 90)
         while time.time() < deadline:
@@ -375,8 +396,15 @@ class Brain:
             if self.proc.poll() is not None:
                 raise RuntimeError("llama-server exited during startup")
             try:
-                if requests.get(self.url + "/health", timeout=1).status_code == 200:
+                # /props, not /health: that one answers without the key, so a server left
+                # over on this port would pass for ours.
+                code = requests.get(self.url + "/props", headers=auth(self.url),
+                                    timeout=1).status_code
+                if code == 200:
                     break
+                if code == 401:
+                    raise RuntimeError(f"another llama-server already answers at {self.url} "
+                                       "(left over from an earlier start?); end it first")
             except requests.RequestException:
                 pass
             # 50 ms, not 300: the light backup is ready in ~1.1 s, and a command waits.
@@ -393,7 +421,7 @@ class Brain:
         """Put the fixed system prompt (and the start of every request, "Memory:") into
         llama-server's cache with one token out, so the next command only reads its own
         part (2026-11-18, light backup: ~0.6 s of prompt per command saved)."""
-        r = requests.post(self.url + "/v1/chat/completions", timeout=30, json={
+        r = requests.post(self.url + "/v1/chat/completions", timeout=30, headers=auth(self.url), json={
             "messages": [{"role": "system", "content": self.system},
                          {"role": "user", "content": "Memory:\n"}],
             "temperature": 0.0, "max_tokens": 1,
@@ -517,7 +545,7 @@ class Brain:
         # A cut-off answer is broken JSON and the command fails (2026-11-18: the 4B backup
         # wrote 160 tokens on a bench case). Room for long answers; one retry with more.
         for budget in ANSWER_TOKENS:
-            r = requests.post(self.url + "/v1/chat/completions", timeout=15, json={
+            r = requests.post(self.url + "/v1/chat/completions", timeout=15, headers=auth(self.url), json={
                 "messages": messages,
                 # 0: the same words always get the same action (at 0.1 a few vague
                 # requests flipped between runs, 2026-11-17).
@@ -1443,7 +1471,7 @@ def _vague_video(low: str):
 def _clauses(low: str) -> list[list[str]]:
     out = []
     for part in _CLAUSE_SPLIT.split(low):
-        words = re.findall(r"[a-z0-9']+", part)
+        words = name_words(part, "'")
         if words:
             out.append(words)
     return out
@@ -1547,7 +1575,7 @@ def _misheard_play_rest(said: str) -> str:
     """What follows a misheard "play" that starts a sentence ("Place Kesariya" ->
     "kesariya"), or ""."""
     for part in re.split(r"[.!?]+", _clean(said)):
-        w = _strip_lead(re.findall(r"[a-z0-9']+", part), _SOFT | _MODAL)
+        w = _strip_lead(name_words(part, "'"), _SOFT | _MODAL)
         if len(w) >= 2 and w[0] in _MISHEARD_PLAY:
             return " ".join(w[1:])
     return ""
@@ -1583,19 +1611,23 @@ def taught_phrases(rules: list[str] | None = None) -> set[str]:
     if rules is None:
         from . import memory as _memory
         rules = _memory.TAUGHT
+    return set().union(*(_rule_phrases(str(rule)) for rule in rules or []))
+
+
+@functools.lru_cache(512)       # every command reads every rule several times (1.3 ms)
+def _rule_phrases(rule: str) -> frozenset[str]:
     out: set[str] = set()
-    for rule in rules or []:
-        low = " ".join(str(rule).lower().split())
-        found = [m.group("p") for m in _RULE_SAYS.finditer(low)]
-        m = _RULE_MEANS.match(low)
-        if m:
-            found.append(m.group("p"))
-        found += _RULE_QUOTED.findall(low)
-        for p in found:
-            words = [w for w in re.findall(r"[a-z0-9']+", p) if w not in _TAUGHT_FILLER]
-            if 1 <= len(words) <= 5:
-                out.add(" ".join(words))
-    return out
+    low = " ".join(rule.lower().split())
+    found = [m.group("p") for m in _RULE_SAYS.finditer(low)]
+    m = _RULE_MEANS.match(low)
+    if m:
+        found.append(m.group("p"))
+    found += _RULE_QUOTED.findall(low)
+    for p in found:
+        words = [w for w in re.findall(r"[a-z0-9']+", p) if w not in _TAUGHT_FILLER]
+        if 1 <= len(words) <= 5:
+            out.add(" ".join(words))
+    return frozenset(out)
 
 
 def taught_says(said: str, rules: list[str] | None = None) -> bool:
@@ -2368,6 +2400,239 @@ def _fix_monitor(said: str, tool: str, args: dict, context: str | None) -> dict:
     return args
 
 
+# ---- amounts Claude left out (2026-12-25: "volume down by 20" came back as "down", which
+# moves 10). Read from his own words after Claude, so its tool text (paid on every call)
+# stays as it is.
+_AMT = rf"(\d{{1,3}}|{_WORDNUM})(?: ?(?:percent|%|points?))?"
+_AMT_END = r"(?= (?:on|in|for|of|please|now|more|karo|kar do)\b|$)"
+_VOL_CLAUSE = re.compile(r"\b(?:volume|sound|awaa?z|louder|quieter|softer)\b|"
+                         r"\bturn (?:[\w']+ ){0,4}(?:up|down)\b|"
+                         # 2026-12-25: "decrease it by 30", "isko 30 kam karo" moved 10.
+                         r"\b(?:increase|decrease|reduce|raise|lower|boost) (?:it|this|that)\b|"
+                         r"\b(?:bring|take) (?:it|this|that) (?:up|down)\b|"
+                         r"\b(?:turn|put|set) (?:it|this|that) (?:up |down )?(?:to|at)\b|"
+                         r"\b(?:kam|zyada|badha\w*|ghata\w*) (?:kar\w*|do|de)\b")
+# Never "at 7" (a time) or "to full screen".
+_VOL_TO = re.compile(rf"\b(?:to|till) {_AMT}{_AMT_END}")
+# A level by name: "to max", "full volume", "awaaz aadhi kar do", "volume zero".
+_VOL_NAMED = r"(max|maximum|full|poora|poori|half|aadha|aadhi|zero)"
+_NAMED_END = (r"(?= (?:on|in|for|of|please|now|more|karo|kar|kardo|karde|kijiye|rakho|pe|par)\b|"
+              r"$)")
+_NAMED_LEVELS = {"half": 50, "aadha": 50, "aadhi": 50, "zero": 0, "down": 0}      # else 100
+_VOL_ENDS = re.compile(rf"\bto (?:the )?{_VOL_NAMED}(?: volume)?{_NAMED_END}|"
+                       r"\ball the way (up|down)\b")
+_VOL_LEVEL = re.compile(rf"\b(?:volume|sound|awaa?z)(?: (?:ko|on|at|up|down))? {_VOL_NAMED}"
+                        rf"{_NAMED_END}|\b{_VOL_NAMED} (?:volume|sound|awaa?z)\b")
+_VOL_NOT = re.compile(r"\b(?:not|never|don't|dont|too|mat|nahi|nahin|is|it's|already|was|no|"
+                      r"almost|nearly|close|near|under|below|less|from|lagbhag|kareeb|karib|"
+                      r"kam|band|bandh|off|mute|stop|neeche|niche|dheer\w*|dheem\w*|"
+                      r"should|shouldn't|limit|cap)\b")
+# With a way word a level's name may be a person, an app or a song ("turn up the volume on
+# Max", "turn up the song Full Volume"): only these say the level.
+_VOL_LEVEL_WAY = re.compile(rf"\b(?:volume|sound|awaa?z)(?: (?:ko|at|up|down))? (?!max (?:pe|par)\b)"
+                            rf"{_VOL_NAMED}{_NAMED_END}|\b(?:it|this|that) (?:up|down|louder|quieter|"
+                            rf"softer) {_VOL_NAMED} (?:volume|sound|awaa?z)\b")
+_VOL_WAY_TOO = re.compile(r"\b(?:crank|bump|pump|tez)\b")
+# "Close to max", "not all the way up", "don't turn it up to max": just before the level.
+_ENDS_NOT = re.compile(r"\b(?:not|almost|nearly|close|closer|near|nearer|half ?way)(?: (?:up|down))? $|"
+                       r"\b(?:don't|dont|do not|never) (?:[\w']+ ){1,4}$")
+# An amount said as one, in words none of the patterns below read ("20 percent less").
+_VOL_SAID = re.compile(rf"\b(\d{{1,3}}|{_WORDNUM})(?: ?(?:percent|points?)\b| ?%| less\b)")
+_ANY_NUM = re.compile(rf"\b(\d{{1,3}}|{_WORDNUM})\b")
+_VOL_TIMES = re.compile(rf"\b(?:up|down|louder|quieter|softer|volume) (?:(twice)|({_WORDNUM}|\d) times)\b")
+_VOL_HALF = re.compile(r"\b(?:by|in) half\b|\bhalve\b|\bhalf as loud\b")
+_VOL_DOUBLE = re.compile(r"\bdouble (?:the |its |[\w']+(?:'s)? )*(?:volume|sound)\b|"
+                         r"\b(?:double|twice|two times) as loud\b|\btwo times louder\b")
+_VOL_BY = re.compile(rf"\bby {_AMT}{_AMT_END}|"
+                     rf"\b(?:up|down|louder|quieter|softer|volume) (?!one more){_AMT}{_AMT_END}|"
+                     rf"\b{_AMT} (?:up|down|louder|quieter|softer|kam|zyada|badha\w*|ghata\w*)\b")
+_VOL_LOT = re.compile(r"\b(?:up|down|volume|louder|quieter|softer) (?:by )?a lot\b|"
+                      r"\b(?:a lot|much|way|far) (?:louder|quieter|softer|higher|lower)\b|"
+                      r"\bbahut (?:kam|zyada|tez)\b")
+# Bare "volume 80" is a level, not 80 more; "increase volume 80" may be either.
+_VOL_BARE = re.compile(rf"\bvolume {_AMT}{_AMT_END}")
+_VOL_WAY = re.compile(r"\b(?:up|down|louder|quieter|softer|higher|lower|increase|decrease|reduce|raise|"
+                      r"boost|kam|zyada|badha\w*|ghata\w*)\b")
+_VOL_TOLD = re.compile(r"\b(?:went|goes|gone|was|were|is|it's|got|gets|had)(?: [\w']+){0,2} (?:to|by)\b")
+_VOL_OTHER = re.compile(r"\b(?:bright\w*|screens?|monitors?|speed|seconds?|minutes?|timer|alarm|episode|"
+                        r"season|page|tab)\b")
+VOL_LOT = 30                                  # "a lot"; no amount and "a little" stay 10
+
+
+def _volume_amount(said: str, args: dict) -> dict:
+    """volume up / down with the amount his words give: "by 20", "to 30", "twice", "a lot",
+    "by half", "double", "full", "zero". No amount in them: none is passed on (the step stays
+    10), except Claude's own when his words say that number. A set with no level gets the
+    level he named."""
+    setting = args.get("direction") == "set" and args.get("level") is None
+    if args.get("direction") not in ("up", "down") and not setting:
+        return args
+    base = {k: v for k, v in args.items() if k != "level"}
+    level = args.get("level")
+    agreed = level and (args["direction"] == "down" or level <= VOL_LOT) and \
+        level in [_word_number(n) for n in _VOL_SAID.findall(normalize(said))]
+    plain = args if agreed else base
+    # "Turn it down. By 20." is one part; "turn it down, move this to 2" is two.
+    low = re.sub(r"[,.;]\s*(?=(?:by|to) )", " ", said.lower())
+    parts = [normalize(p) for p in _PIECE_SPLIT.split(low)]
+    parts = [p for p in parts if _VOL_CLAUSE.search(p)]
+    if len(parts) > 1:                        # "Spotify down by 20 and the PC up by 5"
+        app = str(args.get("app") or "").lower()
+        named = {p for p in parts for ws in _APP_WORDS.values() for w in ws if w in p.split()}
+        parts = [p for p in parts if (app in p if app else p not in named)]
+    if len(parts) != 1:
+        return base if parts else plain
+    low, up = parts[0], args["direction"] == "up"
+    if _VOL_TOLD.search(low) or up and _VOL_OTHER.search(low):
+        return base                           # "it went up to 100": not what he asks for
+    # A level never moves it the other way.
+    way = {} if setting else {"way": args["direction"]}
+    no_way = not _VOL_WAY.search(low)
+    bare = _VOL_BARE.search(low) if no_way else None
+    ends, to, times, by = (rx.search(low) for rx in (_VOL_ENDS, _VOL_TO, _VOL_TIMES, _VOL_BY))
+    if ends and _ENDS_NOT.search(low[:ends.start()]):
+        ends = None
+    level_rx = _VOL_LEVEL if no_way and not _VOL_WAY_TOO.search(low) else _VOL_LEVEL_WAY
+    named = None if by or _VOL_NOT.search(low) else level_rx.search(low)
+    if named and any((_word_number(n) or 0) >= 10 for n in _ANY_NUM.findall(low)):
+        named = None                          # "keep the max volume at 50"
+    if ends or named and not (to or bare):
+        word = next(g for g in (ends or named).groups() if g)
+        if named and not ends and no_way and up:
+            way = {}                          # "half volume" from 90 is 50
+        new = dict(base, direction="set", level=_NAMED_LEVELS.get(word, 100), **way)
+    elif to or bare:
+        n = _word_number((to or bare)[1]) or 0
+        if bare and up:
+            way = {}                          # no way in his words: 90 to 80 is right too
+        new = dict(base, direction="set", level=n, **way) if n <= 100 else base
+    elif setting:
+        new = base
+    elif _VOL_HALF.search(low):
+        new = dict(base, direction="half") if args["direction"] == "down" else base
+    elif _VOL_DOUBLE.search(low):
+        new = dict(base, direction="double") if args["direction"] == "up" else base
+    elif times:
+        n = 2 if times[1] else _word_number(times[2]) or 1
+        new = dict(base, level=min(VOL_LOT if up else 100, 10 * n))
+    elif by:
+        n = _word_number(next(g for g in by.groups() if g)) or 0
+        # "Up 80" with no "by" may be "up to 80": in doubt the plain step.
+        doubt = up and not by[1] and (n > VOL_LOT or _VOL_BARE.search(low))
+        new = dict(base, level=n) if 0 < n <= 100 and not doubt else base
+    else:
+        new = dict(base, level=VOL_LOT) if _VOL_LOT.search(low) else plain
+    if new != args:
+        log.info("volume %s: his words say %s", args, new)
+    return new
+
+
+def _quieter(a: dict, b: dict) -> dict:
+    """Two hearings of one volume up / down (_volume_amount): the quieter; up in two
+    different ways is the plain step."""
+    if a == b:
+        return a
+    for x, other in ((a, b), (b, a)):
+        if x["direction"] == "set" and x.get("level") is None:
+            return other                      # only one hearing names the level
+    sets = [x for x in (a, b) if x["direction"] == "set"]
+    if len(sets) == 2:
+        return min(sets, key=lambda x: (x["level"], bool(x.get("way"))))
+    steps = [x for x in (a, b) if x["direction"] in ("up", "down")]
+    if "down" in [x["direction"] for x in (a, b)] + [x.get("way") for x in (a, b)]:
+        half = [x for x in (a, b) if x["direction"] == "half"]
+        return (sets or half or [max(steps, key=lambda x: x.get("level", 10))])[0]
+    if len(steps) == 2:
+        return min(steps, key=lambda x: x.get("level", 10))
+    return dict({k: v for k, v in a.items() if k not in ("level", "way")}, direction="up")
+
+
+_SONGS = rf"(?:(?P<n>\d{{1,2}}|{_WORDNUM}|a couple of|a few) (?:more )?(?:songs?|tracks?|gaan[ae]))"
+_SKIP_SONGS = re.compile(rf"\b(?:skip|next|previous|forward|back|ahead)(?: (?:by|the|next|last|previous))* {_SONGS}\b|"
+                         rf"\b(?:next|previous) (?:song|track) (?:(?P<two>twice)|(?P<x>\d|{_WORDNUM}) times)\b")
+
+
+def _song_count(said: str, tool: str, args: dict) -> tuple[str, dict]:
+    """"Skip two songs" / "next song three times": media next has no place for a number, so
+    Claude's one skip dropped it (2026-12-25)."""
+    if args.get("action") not in ("next", "previous") or tool == "app_control" and args.get("app") != "spotify":
+        return tool, args
+    hits = list(_SKIP_SONGS.finditer(normalize(said)))
+    if len(hits) != 1:
+        return tool, args
+    m = hits[0]
+    n = 2 if m["two"] else _word_number(m["n"] or m["x"]) or 1
+    if n < 2:
+        return tool, args
+    log.info("%s %s: his words say %d songs", tool, args, n)
+    app = {"app": args["app"]} if args.get("app") else {}
+    return "media", dict(app, action=args["action"], times=min(10, n))
+
+
+_HOW_LONG = re.compile(rf"(?<![\d.])\b(?P<n>\d{{1,3}}(?:\.\d+)?|{_WORDNUM}|half a|an?|a couple of|a few) "
+                       r"(?P<u>seconds?|secs?|minutes?|mins?)\b")
+_HOW_OFTEN = re.compile(rf"\b(?:(twice)|(\d|{_WORDNUM}) times)\b")
+_SPEED_SAID = re.compile(r"\b(?:(?:double|half|normal) (?:the )?speed|speed (?:to |of |at )?(?:double|half|normal)|"
+                         r"\d+(?:\.\d+)? ?x\b|\d+(?:\.\d+)? times (?:the |normal )*speed\b|"
+                         r"\bat \d+(?:\.\d+)? times$|speed (?:to |of |at )?\d+(?:\.\d+)?)")
+
+
+# "do minute peeche", "dedh guna speed" (only beside aage / peeche, or for a speed).
+_HI_SPAN = re.compile(r"\b(ek|do|teen|chaar|char|paanch|panch|das|bees|tees|aadha)"
+                      r"(?= (?:seconds?|secs?|minutes?|mins?)\b)")
+_HI_COUNT = {"ek": "1", "do": "2", "teen": "3", "chaar": "4", "char": "4", "paanch": "5",
+             "panch": "5", "das": "10", "bees": "20", "tees": "30", "aadha": "half a"}
+_HI_WAY = re.compile(r"\b(?:aage|peeche|piche|pichhe)\b")
+# "Ek minute, aage karo", "one second, go back", "wait a minute go back": a wait, no length.
+_UNIT = r"(?:seconds?|secs?|minutes?|mins?)\b"
+# (Not "one minute, thirty seconds back": one length.)
+_NO_MORE = rf"(?!\W+(?:(?:and|aur) )?(?:\d+|{_WORDNUM}|{'|'.join(_HI_COUNT)}) {_UNIT})"
+_WAIT = re.compile(rf"^\W*(?:(?:just|only|hey|ok|okay|achha|accha)\W+)*(?:an?|one|1) {_UNIT}{_NO_MORE}\s*[,.;!?]+(?=\s*\w)|"
+                   rf"\b(?:wait|hold on|hang on|give me|ruko|ruk|ruk jao)\W+(?:just )?(?:an?|one|1|ek|do) {_UNIT}{_NO_MORE}|"
+                   rf"\bek (?={_UNIT}{_NO_MORE}(?!\s+(?:aage|peeche|piche|pichhe)\b))|"
+                   rf"\bdo {_UNIT}{_NO_MORE}\s*[,.;!?]+(?=.*\b(?:aage|peeche|piche|pichhe)\b)")
+# "Do guna kam", "2x slower": less, so never that speed.
+_SLOW = r"(?:kam|slow\w*|dheer\w*|dheem\w*|ghat\w*|less|mat|nahi|nahin)\b"
+_TIMES_SLOWER = re.compile(rf"(?:\d ?x|\btimes|\bguna|\btwice)(?: (?:the|speed|as|se))* {_SLOW}")
+
+
+def _control_amount(said: str, tool: str, args: dict) -> dict:
+    """How far, how fast or how often, when Claude's action came without it (2026-12-25):
+    a seek went 10 s, "double speed" one step, a key once. What Claude did fill in stays."""
+    low = normalize(re.sub(r"(?<=\d)\.(?=\d)", "·", said)).replace("·", ".")
+    if tool == "keys" and not args.get("times"):
+        hits = _HOW_OFTEN.findall(low)
+        n = (2 if hits[0][0] else _word_number(hits[0][1]) or 1) if len(hits) == 1 else 1
+        return dict(args, times=min(10, n)) if n > 1 else args
+    if tool != "app_control":
+        return args
+    action = args.get("action")
+    if action in ("forward", "back") and not args.get("seconds"):
+        low = normalize(re.sub(r"(?<=\d)\.(?=\d)", "·", _WAIT.sub(" ", said.lower()))).replace("·", ".")
+        if _HI_WAY.search(low):
+            low = _HI_SPAN.sub(lambda m: _HI_COUNT[m[1]], low)
+        hits = list(_HOW_LONG.finditer(low))
+        total = 0
+        for m in hits:
+            n = float(m["n"]) if "." in m["n"] else 0.5 if m["n"] == "half a" else 1 if m["n"] in ("a", "an") else _word_number(m["n"]) or 0
+            total += int(n * (60 if m["u"].startswith("m") else 1))
+        # One length, or "1 minute 30 seconds"; anything else is not one seek.
+        if total and (len(hits) == 1 or len(hits) == 2 and
+                      hits[0]["u"][0] == "m" and hits[1]["u"][0] == "s" and
+                      low[hits[0].end():hits[1].start()].strip() in ("", "and")):
+            log.info("app_control %s: his words say %d s", action, total)
+            return dict(args, seconds=total)
+    if action in ("faster", "slower", "speed") and args.get("app") in ("youtube", "netflix") \
+            and not args.get("keys") and not _TIMES_SLOWER.search(low):
+        if action != "slower" and not re.search(rf"\b{_SLOW}", low):
+            low = re.sub(r"\bdedh guna\b", "1.5x", re.sub(r"\bdo guna\b", "2x", low))
+        hits = _SPEED_SAID.findall(low)
+        if len(hits) == 1:
+            log.info("app_control %s: his words say %r", action, hits[0])
+            return dict(args, action="speed", keys=hits[0])
+    return args
+
+
 # ---- parts Claude left out (design note: "when I give Jarvis tasks that have
 # multiple steps, it almost always doesn't do the second part"; 12:48 "Play Netflix on
 # the third monitor" -> media play only: media has no monitor slot, so the screen was
@@ -2836,6 +3101,13 @@ def sanity_check(text: str, tool: str, args: dict, context: str | None = None,
     tool, args = _sanity(use, tool, args, context, heard_all=heard_all,
                          answering=answering, multi=multi)
     args = _fix_monitor(use, tool, args, context)
+    if tool == "volume":
+        heard = [_volume_amount(h, args) for h in (text, second) if h]
+        args = _quieter(*heard) if len(heard) == 2 else (heard or [args])[0]
+    elif tool in ("media", "app_control"):
+        tool, args = _song_count(use, tool, args)
+    if tool in ("app_control", "keys"):
+        args = _control_amount(use, tool, args)
     args = _snap(tool, args, list(history or []), known)
     if tool in ("youtube_play", "video") and last and             float(last.get("age", 1e9)) <= FOLLOW_S and             last.get("tool") in ("youtube_search", "youtube_open", "pick_video"):
         # "Play the second one" right after a YouTube list: that list's second video,
@@ -2969,7 +3241,7 @@ def sanity_check(text: str, tool: str, args: dict, context: str | None = None,
         m = _NAMED_VIDEO.match(whichbrowser.spoken(
             " ".join(re.sub(r"[\"!?.,;:]+", " ", text.lower()).split())))
         what = m.group("what").strip() if m else ""
-        words = [w for w in re.findall(r"[a-z0-9]+", what) if w not in _VIDEO_FILLER]
+        words = [w for w in name_words(what) if w not in _VIDEO_FILLER]
         # What "play" would resume: the playing / paused sessions' titles only (an open
         # tab that matches is the video lane's to find).
         ctx = " ".join(re.findall(r"(?:playing|paused): [^(]*\(([^)]*)\)",
@@ -3839,7 +4111,7 @@ def _class_fixes(text: str, said: str, tool: str, args: dict, question: str,
             # "Place Kesariya" / "Place admin video" = "play ...", not a place (bench:
             # open_place). No folder, file or drive word, nothing of that name on the
             # drives: a video when the words say video, else a song.
-            words = content_words(rest)
+            words = [w for w in name_words(rest, "'") if w not in GENERIC]
             if words:
                 if _VIDEO_NOUN.search(rest):
                     log.info("open_place for a misheard 'play %s': a video", rest)

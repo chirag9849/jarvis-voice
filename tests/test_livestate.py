@@ -42,6 +42,7 @@ class FakeLS(livestate._World):
         self.ex = {}
         self.owners = {}
         self.mini = set()
+        self.names, self.asked = {}, []          # what the accessibility name says; else the title
         self.scr = {}
         self.delay = 0.0
         self.did = []
@@ -57,6 +58,10 @@ class FakeLS(livestate._World):
 
     def exe_of(self, pid):
         return self.wc.exes.get(pid, "")
+
+    def name_of(self, hwnd):
+        self.asked.append(hwnd)
+        return self.names.get(hwnd, next((t for h, _, t in self.wc.wins if h == hwnd), ""))
 
     def class_name(self, hwnd):
         return self.wc.classes.get(hwnd, "Chrome_WidgetWin_1")
@@ -176,6 +181,25 @@ class SnapshotTest(Base):
             self.assertNotIn(h, hwnds, h)
         self.assertNotIn("Private", s.text())
         self.assertNotIn("Bank", s.text())
+
+    def test_a_window_whose_accessibility_name_says_private(self):
+        wc, ls = self.wc, self.ls
+        for hwnd, name in ((801, "Clinic - Brave (Private)"), (802, "Clinic - Google Chrome (Incognito)"),
+                           (803, "Clinic - Google Chrome (Inkognito)"), (804, ""), (805, "Private lessons - Google Chrome")):
+            wc.add_app(hwnd, 40, "chrome.exe", "Clinic - Google Chrome")
+            ls.names[hwnd] = name
+        s = livestate.build(ls)
+        got = {w.hwnd: w.title for w in s.windows}
+        self.assertFalse({801, 802, 803} & set(got))
+        self.assertEqual((got[804], got[805]), ("(title hidden)", "Clinic - Google Chrome"))    # can't be read: no title
+        ls.asked.clear()
+        livestate.build(ls)
+        self.assertEqual(ls.asked, [804])                # each window is asked once
+
+    def test_the_tabs_of_a_window_named_private_are_never_read(self):
+        self.ls.names[self.wc.wins[0][0]] = "x - Brave (Private)"
+        brave = [h for h, _ in livestate.brave_windows(self.ls)]
+        self.assertNotIn(self.wc.wins[0][0], brave)
 
     def test_a_brave_window_whose_tabs_say_private_is_dropped_whole(self):
         w9 = FakeWin(990, "Some page - Brave")
@@ -524,6 +548,27 @@ class CloudStateTest(Base):
         self.assertEqual(args, {"op": "switch", "tab_id": "t2", "snap": snap.id})
         out = livestate.browser_op(args["op"], args["tab_id"], snap=args["snap"])
         self.assertIn("Jiyein Kyun", out)
+
+    def test_what_was_read_ahead_is_used_once_and_only_while_fresh(self):
+        reads = []
+
+        def begin(world=None, budget_s=0.15):
+            reads.append(budget_s)
+            return livestate.Pending(self.ls, 1.0)
+        b, c = self.brain([tool_use("media", {"action": "pause"})])
+        self.assertIsNone(b.look())                     # off: nothing is read
+        b.live_state = True
+        with mock.patch.object(livestate, "begin", begin):
+            b.looked = b.look()
+            b.decide("pause the video", None)
+            self.assertEqual(reads, [b.LOOK_BUDGET_S])
+            self.assertIn(livestate.HEADER, c.calls[0]["messages"][0]["content"])
+            b.decide("pause the video", None)           # the next one reads again
+            self.assertEqual(len(reads), 2)
+            at, pending = b.look()
+            b.looked = (at - b.LOOK_MAX_AGE_S - 0.1, pending)
+            b.decide("pause the video", None)           # too old: read again
+            self.assertEqual(len(reads), 4)
 
     def test_window_close_from_claude(self):
         b, c = self.brain([tool_use("window_ctl", {"op": "close", "window_id": "w2"})])

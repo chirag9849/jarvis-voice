@@ -129,7 +129,9 @@ def reads_as_request(words: str) -> bool:
         return len(t) >= 2
     if first in VERBS:
         return len(t) >= 2 or first in SINGLE
-    return False
+    # His word for moving every window (jarvis.stage, 2026-12-25). "Shift Brave to the third
+    # screen and full screen" stays whole: "full screen" alone is the window in front.
+    return first == "shift" and ("everything" in t or "all" in t)
 
 
 def is_question(words: str) -> bool:
@@ -168,8 +170,17 @@ def _title_goes_on(prev: str, words: str) -> bool:
     if _HINDI_END.search(words or "") or _HINDI_ASK.search(words or ""):
         return False
     if t[0] in CLEAR:
-        return False
+        # "Search how to open and close a file": the first verb still waits for what it is
+        # about (2026-12-25: it searched "how to open" and closed something).
+        return tp[-3:-1] == ["how", "to"] and tp[-1] in VERBS
     return not (len(t) >= 2 and t[1] in _ACTS_ON)
+
+
+def _another_volume(prev: str, words: str) -> bool:
+    """ "Set Spotify volume to 10% and PC volume to 20%": two volumes (25 Dec 2026)."""
+    from .fastlane import parse
+    a, b = parse(prev), parse(words)
+    return bool(a and b and a.lane == b.lane == "volume")
 
 
 def _trim(text: str, start: int, end: int) -> tuple[str, int, int]:
@@ -207,7 +218,9 @@ def find(text: str | None) -> list[Part] | None:
             parts.append(Part(words, s, e))
             continue
         prev = parts[-1]
-        if words and not _absorbs(prev.words) and reads_as_request(words) and                 not _title_goes_on(prev.words, words):
+        if words and not _absorbs(prev.words) and (
+                reads_as_request(words) and not _title_goes_on(prev.words, words)
+                or _another_volume(prev.words, words)):
             parts.append(Part(words, s, e, then=joined_then))
         else:
             # Part of the one before ("play Tom and Jerry", "type salt and pepper").
@@ -247,6 +260,17 @@ def _two_apps(a: Part, b: Part) -> bool:
     return all((quicklane._decide_one(p.words) or ("",))[0] == "open_app" for p in (a, b))
 
 
+def _is_browser(place: str) -> bool:
+    """Any browser: "open Chrome and search X" searched "X on Chrome" (2026-12-25)."""
+    from . import quicklane, whichbrowser
+    return quicklane._app(place.lower()) == whichbrowser.name() or any(
+        re.fullmatch(k.said, place.lower()) for k in (*whichbrowser.KINDS, whichbrowser.FIREFOX))
+
+
+_ON_SCREEN = re.compile(r"\s+(?:on|in|to)\s+(?:the\s+|my\s+)?(?:\w+\s+(?:screen|monitor|display)|"
+                        r"(?:screen|monitor|display)\s+\w+|projector)$", re.I)
+
+
 def _carry_place(parts: list[Part]) -> list[Part]:
     out: list[Part] = []
     for p in parts:
@@ -260,8 +284,15 @@ def _carry_place(parts: list[Part]) -> list[Part]:
                 t[0] not in ABSORB and len(t) >= 2 and \
                 not _OWN_PLACE.search(p.words.strip(" .,!?")) and not _two_apps(prev, p):
             place = m.group("place").strip(" .,!?")
+            if t[0] in ("search", "find", "look") and _is_browser(_ON_SCREEN.sub("", place)) and \
+                    _ON_SCREEN.search(place):
+                out.append(p)             # "open Brave on screen 3 and search X": open it there first
+                continue
             if place and len(place.split()) <= 4 and not _NOT_PLACE.search(place):
-                prev.said = f"{p.words.strip(' .,!?')} on {place}"
+                prev.said = p.words.strip(" .,!?")
+                if not (t[0] in ("search", "find", "look") and _is_browser(place)):
+                    # (25 Dec 2026: "open Brave and search X" searched "X on Brave")
+                    prev.said += f" on {place}"
                 prev.words = prev.said
                 prev.end = p.end
                 continue
@@ -300,8 +331,11 @@ def _local(app, words: str, alt: str | None, snap, typed: bool):
         if other and other[0] == "jarvis_shutdown":
             return _ABORT
     if got is None and app._extras_on():
-        from . import extras
+        from . import extras, stage
         got, lane = extras.match(words, alt), "feature"
+        if got and (stage.whole_only(got, words) or got[0] in ("rewrite_selected", "what_is_this",
+                                                                   "ask_page", "page_watch", "price_alert")):
+            got = None                   # 2026-12-25: "... and put it back", "make this shorter and send it"
     if got is None:
         if typed:
             got, lane = app._local_lanes(words), "fast/habit"
@@ -408,6 +442,28 @@ def _after_claude(app, words: str, decided, sub: dict):
     return decided
 
 
+# "When the credits roll. Close popcorn.": a part of its own that is only the condition.
+_CONDITION = frozenset("""when once after until till if unless while before as jab agar
+in""".split())
+_ASKS = frozenset("is are was were do does did will can could should would has have".split())
+_DATED = re.compile(r"\b(?:timer|alarm|remind\w*|reminder|calendar|event|meeting)\b", re.I)
+
+
+def _put_off(text: str) -> bool:
+    """Does one part put off the others too ("X and Y in ten minutes", 2026-12-25)? Which
+    ones he means can't be told from the parts: they stay together."""
+    from .turn import delayed, waits
+    parts = find(text) or []
+    for p in parts if len(parts) > 1 else ():
+        t = _tokens(p.words)
+        if t[:1] == ["when"] and t[1:2] and t[1] in _ASKS or t[0] in QUESTION and \
+                t[0] != "when" or t[0] in ABSORB or _DATED.search(p.words):
+            continue                  # a question ("when is the match"), or its own content
+        if t[0] in _CONDITION or delayed(p.words) or p is parts[-1] and waits(p.words):
+            return True
+    return False
+
+
 def _gates(app, text: str) -> bool:
     if not enabled(getattr(app, "cfg", None)) or not text or not text.strip():
         return False
@@ -417,6 +473,9 @@ def _gates(app, text: str) -> bool:
             return False              # a feature module waits for his answer
     from .agent import hard_request
     from .brain import talks_to_others
+    from .whenends import holds, last_waits
+    if holds(text) or _put_off(text) and not last_waits(text):
+        return False                  # "when this ends, X and Y": neither X nor Y now
     if hard_request(text) or talks_to_others(text):
         return False                  # the usual way, whole (its own checks and refusal)
     return True
@@ -426,8 +485,10 @@ class _Think:
     """Claude's decision for one part (or the whole request), on its own thread."""
 
     def __init__(self, app, words: str, alt: str | None, note: str, context_box: dict,
-                 whole: str = ""):
+                 whole: str = "", meta: dict | None = None):
         self.app, self.words, self.alt, self.note = app, words, alt, note
+        self.meta = meta or {}
+        self.down = False                      # Claude wasn't there to ask
         self.whole = whole or words
         self.box = context_box
         self.done = threading.Event()
@@ -454,11 +515,22 @@ class _Think:
     def _run(self) -> None:
         self.started = time.monotonic()
         try:
-            now = self._context()
-            self.context = "\n".join(x for x in (now, self.note) if x) or None
-            decided = self.app._ask_brain(self.words, {"alt": self.alt}, None, self.context,
-                                          self.sub, time.monotonic())
-            decided = _after_claude(self.app, self.words, decided, self.sub)
+            try:
+                if not self.app._brain_up():   # no model, or no internet at the start
+                    raise RuntimeError("no brain to ask")
+                now = self._context()
+                self.context = "\n".join(x for x in (now, self.note) if x) or None
+                decided = self.app._ask_brain(self.words, {"alt": self.alt}, None, self.context,
+                                              self.sub, time.monotonic())
+            except Exception:
+                self.down = True
+                decided = self._without_claude()
+                if decided is None:
+                    raise
+            else:
+                if self.sub.get("brain") == "none":       # a game holds the backup brain
+                    decided = self._without_claude() or decided
+                decided = _after_claude(self.app, self.words, decided, self.sub)
             self.decided = _right_site(self.whole, decided)
         except Exception as e:
             log.exception("split: deciding %r failed", self.words)
@@ -466,6 +538,18 @@ class _Think:
         finally:
             self.finished = time.monotonic()
             self.done.set()
+
+    def _without_claude(self):
+        """The part as the lanes on this PC know it, as for a whole request (2026-12-25:
+        "pause the video and open notepad" with no brain lost its first half)."""
+        got = self.app._when_down(self.words, dict(self.meta, alt=self.alt), None, self.sub)
+        return got if got and _evidence(got[0], got[1], self.words, self.alt) else None
+
+    def failed(self) -> str:
+        if self.down:
+            road = getattr(self.app, "road", None)        # control mode says its own reason
+            return f'I couldn\'t do "{self.words}". ' + (road and road() or "Claude isn't answering.")
+        return f'I couldn\'t work out "{self.words}".'
 
 
 def _right_site(whole: str, decided):
@@ -487,7 +571,8 @@ def _right_site(whole: str, decided):
         return decided
 
 
-def _start_thinks(app, text: str, parts, alt, alt_parts, groups, box: dict) -> dict:
+def _start_thinks(app, text: str, parts, alt, alt_parts, groups, box: dict,
+                  meta: dict | None = None) -> dict:
     """Every Claude part's call, started at once (at most MAX_PARTS)."""
     thinks = {}
     for i, g in enumerate(groups):
@@ -495,7 +580,8 @@ def _start_thinks(app, text: str, parts, alt, alt_parts, groups, box: dict) -> d
             continue
         p = g["part"]
         a = alt_parts[parts.index(p)].words if alt_parts else None
-        thinks[i] = _Think(app, p.words, a, note_for(parts, p), box, whole=text).start()
+        thinks[i] = _Think(app, p.words, a, note_for(parts, p), box, whole=text,
+                           meta=meta).start()
     return thinks
 
 
@@ -540,7 +626,11 @@ def _one_said(app, text: str, part: Part, alt_parts, snap, entry: dict | None, i
 
 def _decide_voice(app, text: str, entry: dict, meta: dict, snap):
     """None, ("steps", ...) when every part is local, or (parts, alt_parts, groups)."""
-    if meta.get("unsure") or not _gates(app, text):
+    from .turn import one_sided
+    from .whenends import holds, last_waits
+    alt = meta.get("alt")
+    if meta.get("unsure") or not _gates(app, text) or holds(alt) or \
+            one_sided(text, alt, later=not (last_waits(text) or last_waits(alt))):
         return None
     t0 = time.perf_counter()
     info: dict = {}
@@ -628,7 +718,7 @@ class _Mixed:
         # Every Claude part starts at once, before anything runs.
         t0 = time.monotonic()
         thinks = _start_thinks(app, self.text, self.parts, self.meta.get("alt"),
-                               self.alt_parts, self.groups, self.box)
+                               self.alt_parts, self.groups, self.box, self.meta)
         local_steps = [{"tool": g["decided"][0], "args": g["decided"][1]}
                        for g in self.groups if g["local"]]
         entry.update(tool="steps", args={"steps": self.ran}, source="split")
@@ -662,7 +752,7 @@ class _Mixed:
         while not th.done.wait(0.1):
             if self.app._cancel.is_set():
                 return False
-        return True
+        return not self.app._cancel.is_set()
 
     def _chain(self, plans: dict, thinks: dict, t0: float, before: float, shown: float,
                linger: float) -> None:
@@ -685,7 +775,8 @@ class _Mixed:
                     self.failed += 1
                     continue
                 name, args = g["decided"]
-                if self._step(name, args, plans[i], g["part"].words, rest) == _STOP:
+                heard2 = self.alt_parts[self.parts.index(g["part"])].words if self.alt_parts else None
+                if self._step(name, args, plans[i], g["part"].words, rest, heard2) == _STOP:
                     return
                 continue
             th = thinks[i]
@@ -706,10 +797,11 @@ class _Mixed:
                          "args": self.groups[j]["decided"][1]}
                         for j in order[n + 1:] if self.groups[j]["local"]])
             if th.error is not None or not decided:
-                self.notes.append(f'I couldn\'t work out "{th.words}".')
+                self.notes.append(th.failed())
                 self.failed += 1
                 continue
-            for name, args in _expand(decided):
+            steps = _expand(decided)
+            for k, (name, args) in enumerate(steps):
                 if name == "ignore":
                     log.info("split: Claude ignored %r", words)
                     continue
@@ -719,7 +811,7 @@ class _Mixed:
                     self.notes.append(str(e))
                     self.failed += 1
                     continue
-                if self._step(name, args, plan, words, rest) == _STOP:
+                if self._step(name, args, plan, words, rest, th.alt, steps[k + 1:]) == _STOP:
                     return
         self._finish(shown, linger)
 
@@ -735,7 +827,7 @@ class _Mixed:
         here = self.groups[order[n]]["part"].words
         log.info("split: %r alone got %s; asking about the whole request", here, why)
         th = _Think(self.app, self.text, self.meta.get("alt"), note_whole(done, later),
-                    self.box).start()
+                    self.box, meta=self.meta).start()
         if not self._wait(th):
             return None
         self._log_think(th, t0, fallback=True)
@@ -773,8 +865,11 @@ class _Mixed:
         log.info("split: stopping before %s", rest)
         return f"{question} (Not done: {'; '.join(rest)}.)"
 
-    def _step(self, name: str, args: dict, plan, words: str, rest: list[str]):
-        """Run one action of the chain. _STOP when the chain ends here."""
+    def _step(self, name: str, args: dict, plan, words: str, rest: list[str],
+              alt: str | None = None, later=()):
+        """Run one action of the chain. _STOP when the chain ends here. alt: the second
+        hearing of `words`; later: the actions still to come from the same words."""
+        from . import second_try
         from .tools import Confirm, Failed, Question
         app, entry = self.app, self.entry
         if app._give_way(name):                  # control mode: he used the PC
@@ -800,11 +895,19 @@ class _Mixed:
         elif name == "screen_task":
             app._before_screen_task(args, entry)
         log.info("split step: %s %s (%r)", name, args, words)
+        app._undo_starts(name, args)
         result = app._run_plan(plan, words, hide=False)
         app._take_agent_report(entry)
-        if isinstance(result, Failed):
-            name, args, plan, result = app._second_try(words, name, args, plan, result,
-                                                       entry, self.meta, hide=False)
+        # A "don't" in another part may be about this one's other way too: then no second try.
+        if isinstance(result, Failed) and \
+                not second_try.says_not_to(self.text, (self.meta or {}).get("alt"), args):
+            # Judged by this part's words, in both hearings, and never another part's action.
+            others = [(s["tool"], s["args"]) for s in self.ran[:-1]] + list(later) + \
+                [s for s in (g["decided"] for g in self.groups if g["local"])
+                 if {"tool": s[0], "args": s[1]} not in self.ran]
+            name, args, plan, result = app._second_try(words, name, args, plan, result, entry,
+                                                       dict(self.meta or {}, alt=alt), hide=False,
+                                                       others=others)
             if app._cancel.is_set():
                 app._stopped(self.text, entry)
                 return _STOP
@@ -900,8 +1003,6 @@ def words(app, text: str):
         local.append(d)
     from .tools import ToolError
     groups = _groups(parts, local)
-    if any(not g["local"] for g in groups) and app.brain is None:
-        raise ToolError("The brain isn't ready yet.")
     # No live context for typed words (as _decide_words): the box is filled already.
     box = {"lock": threading.Lock(), "text": None}
     # A stop word from before this command doesn't count (Telegram, a later routine).
@@ -918,6 +1019,8 @@ def words(app, text: str):
         th = thinks[i]
         if not _wait_typed(app, th, stale):
             raise ToolError("That took too long, so I stopped. Try it again.")
+        if th.down and th.error is not None:     # typed parts are all decided before any runs
+            raise ToolError(f"So I did nothing. {th.failed()}")
         if th.error is not None:
             raise th.error
         decided = th.decided

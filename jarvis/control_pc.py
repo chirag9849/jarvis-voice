@@ -293,19 +293,17 @@ class PC:
 
     def ask_whole(self) -> None:
         """One tab read in the background, if the reader is idle."""
-        from . import livestate, whichbrowser
-        brave = [(h, t) for h, pid, t in self.ls.windows() if livestate._listed(self.ls, h, pid, t, -1) == (
-            True, whichbrowser.exe())]
+        from . import livestate
+        brave = livestate.brave_windows(self.ls)
         livestate._READER.ask(lambda: self.ls.read_tabs([h for h, _ in brave]), id(self.ls), dict(brave))
 
     def try_cached(self) -> None:
         """At the start of control mode, in the background: one trial of the cached tab read (jarvis/tab_cached)."""
-        from . import livestate, tab_cached, whichbrowser
+        from . import livestate, tab_cached
         self.ls.fast = None
         if not (self.cfg.get("control_mode") or {}).get("cached_tabs"):
             return
-        brave = {h: t for h, pid, t in self.ls.windows()
-                 if livestate._listed(self.ls, h, pid, t, -1) == (True, whichbrowser.exe())}
+        brave = dict(livestate.brave_windows(self.ls))
         if brave:
             livestate._READER.ask(lambda: tab_cached.trial(self.ls, list(brave)), id(self.ls), brave)
 
@@ -762,7 +760,7 @@ class PC:
         if site is None and new:
             app = self.tools.find_app(name)
             if app is not None and called().lower() not in app["Name"].lower():
-                self._start(app["AppID"])
+                self._start(app["AppID"], app.get("extra", False))
                 return ""
         if site is None and is_claude(name) and self.tools.claude_tab():      # a page then, no window to wait for
             self._go(lambda: self.tools._open_app(name))
@@ -771,12 +769,12 @@ class PC:
         return "page" if site and site[0] not in CHAT_WEB else ""
 
     @staticmethod
-    def _start(app_id: str) -> None:
+    def _start(app_id: str, extra: bool = False) -> None:
         """Another window of an app (the plain "open" brings the open one up instead)."""
         import subprocess
         from . import timing
         timing.effect()
-        if re.match(r"^[a-zA-Z]:\\", app_id):
+        if extra or re.match(r"^[a-zA-Z]:\\", app_id):      # extra: tools.installed_apps
             os.startfile(app_id)
         else:
             subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"])

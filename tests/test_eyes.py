@@ -120,6 +120,38 @@ class EyesTest(unittest.TestCase):
         self.assertEqual(results[0]["content"][1]["type"], "image")
         self.u.SetCursorPos.assert_called()           # cursor put back at the end
 
+    def test_a_window_that_moved_is_not_clicked_where_it_was(self):
+        # Seen at one place, then moved while Claude was thinking.
+        seen = [(100, 50, 2020, 1130)]
+        look = block("tool_use", id="s", name="screenshot", toolset_name="computer", input={})
+        turns = [[click(640, 360)], [look], [click(640, 360)], [block("text", text="**DONE:**")]]
+        client = FakeClient(turns)
+        create = client.create
+
+        def moving(**req):
+            if len(client.sent) == 0:
+                seen[0] = (500, 50, 2420, 1130)
+            return create(**req)
+        client.create = moving
+        with mock.patch.object(eyes, "window_rect", side_effect=lambda hwnd: seen[0]):
+            res = eyes.Eyes(client, "claude-haiku-5-5").run("play Dark", HWND)
+        self.assertTrue(client.sent[1]["messages"][2]["content"][0]["is_error"])
+        self.assertEqual(self.clicks, [(500 + 960, 50 + 540)])       # from the new picture only
+        self.assertEqual(res.said, "DONE")
+
+    def test_a_cut_off_answer_is_not_acted_on(self):
+        client = FakeClient([[click(640, 360)]])
+        create = client.create
+
+        def cut(**req):
+            r = create(**req)
+            r.stop_reason = "max_tokens"
+            return r
+        client.create = cut
+        res = eyes.Eyes(client, "claude-haiku-5-5").run("play Dark", HWND)
+        self.assertFalse(res.ok)
+        self.assertEqual(self.clicks, [])
+
     def test_enter_and_typing_are_refused(self):
         key = block("tool_use", id="k", name="key", toolset_name="computer",
                     input={"text": "Return"})
@@ -280,7 +312,7 @@ class NetflixWithEyesTest(unittest.TestCase):
         t.memory = SimpleNamespace(show=lambda title: None)
         for res, want in ((eyes.Result(ok=False, said="PROFILE"), "who's watching"),
                           (eyes.Result(ok=False, said="NOT_FOUND"), "couldn't find"),
-                          (eyes.Result(ok=False, stopped="took too long"), "took too long")):
+                          (eyes.Result(ok=False, stopped="took too long"), "results are open")):
             fake = mock.Mock()
             fake.run.return_value = res
             fake.cost_usd.return_value = 0.0
@@ -290,7 +322,7 @@ class NetflixWithEyesTest(unittest.TestCase):
                     mock.patch.object(browser, "netflix_window", return_value=HWND), \
                     mock.patch.object(browser, "netflix_playing", return_value=False):
                 out = t.plan("netflix_open", {"title": "Dark"}).run()
-            self.assertIn(want, out)
+            self.assertIn(want, getattr(out, "text", out))   # a Question past 12 s
 
     def test_page_rules(self):
         from jarvis import browser

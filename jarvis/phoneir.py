@@ -32,6 +32,16 @@ Works with the phone locked; the phone must be in the room pointing at them.
   `speaker_tries`. A `speaker_device` name Windows doesn't know at all
   (`pcaudio.speaker_known`, any state) says so and sends nothing to the speaker. The
   projector is never pressed again by this check.
+- The check runs in the background (2026-12-25, his log: scenes took 3.1 s median, 39.2 s
+  worst, all in the check; a new "Hey Jarvis" cancelled them and he repeated 5 times in a
+  minute). The command ends once the presses are sent. One check at a time. A newer
+  speaker order ends it (no more presses); one asking for the same state while it still
+  runs sends nothing to the speaker (a second toggle would switch it back): the running
+  check presses again if needed. "terminate" and shut-down stop it; a second "Hey Jarvis"
+  alone doesn't. Success is silent; a failure is said in the box.
+  An order while an earlier press is still on its way (the list not there yet, inside
+  `speaker_boot_s`) presses nothing at once: its check waits for that press, then presses
+  once if the speaker isn't as he last asked.
 - Off until enable() (app startup) and until the key is set.
 """
 from __future__ import annotations
@@ -114,7 +124,9 @@ _hooks = None
 
 
 def enable(cfg: dict | None = None, hooks=None) -> None:
-    global _cfg, _on, _hooks
+    global _cfg, _on, _hooks, _job
+    stop()
+    _job = None
     _cfg = dict(DEFAULTS, **(cfg or {}))
     _on = bool(_cfg.get("enabled", True))
     _hooks = hooks
@@ -122,7 +134,9 @@ def enable(cfg: dict | None = None, hooks=None) -> None:
 
 
 def disable() -> None:
-    global _cfg, _on, _hooks
+    global _cfg, _on, _hooks, _job
+    stop()
+    _job = None
     _cfg, _on, _hooks = dict(DEFAULTS), False, None
     _ids.clear()
 
@@ -186,7 +200,8 @@ def _first_sentence(text: str) -> str:
 
 
 def match(text: str, alt: str | None = None) -> tuple[str, dict] | None:
-    if not _on:
+    from .turn import one_sided
+    if not _on or one_sided(text, alt):     # "close popcorn" / "... when this ends"
         return None
     t = _norm(text)
     if not t:
@@ -199,6 +214,8 @@ def match(text: str, alt: str | None = None) -> tuple[str, dict] | None:
         first = _norm(_first_sentence(text))
         one = _match_one(first) if first and first != t else None
         if one is not None:
+            if one_sided(first, text):         # "Close popcorn. No, don't."
+                return None
             if not (alt and alt.strip()):
                 return one
             a = _norm(alt)
@@ -269,7 +286,8 @@ def _device_id(scene: str, key: str) -> str:
             raise ToolError("Sinric Pro refused the API key. Check JARVIS_SINRIC_API_KEY.")
         devices = (data or {}).get("devices") if isinstance(data, dict) else None
         if not isinstance(devices, list):
-            raise ToolError(f"Sinric Pro didn't list your devices (HTTP {status}).")
+            log.info("sinric: no device list, HTTP %s", status)
+            raise ToolError("Sinric Pro didn't list your devices.")
         by_name = {}
         for d in devices:
             if isinstance(d, dict):
@@ -315,7 +333,7 @@ def run_scene(scene: str, state: str = "On") -> str:
     if status in (401, 403):
         raise ToolError("Sinric Pro refused the API key. Check JARVIS_SINRIC_API_KEY.")
     if not ok:
-        raise ToolError(f"Sinric Pro didn't take it (HTTP {status}).")
+        raise ToolError("Sinric Pro didn't take it.")      # the HTTP number is in the log
     word = "on" if state == "On" else "off"
     return f"Told your phone to turn {SAID[scene]} {word}."
 
@@ -355,16 +373,54 @@ class World:
                 return str(got)
         return None
 
-    def cancelled(self) -> bool:
-        """"terminate" (or his click) stopped the command."""
+    def cancelled(self, job) -> bool:
+        """"terminate" (or his click) stopped a command. restart_for_wake (a second "Hey
+        Jarvis") sets the same flag, after raising app._gen, and it can stay set long
+        after: a flag that came with a new generation is the wake's until it clears."""
         try:
-            return bool(_hooks is not None and _hooks.cancelled())
+            if _hooks is None:
+                return False
+            flag = _hooks.cancelled()          # before the generation: it is raised first
+            gen = getattr(getattr(_hooks, "app", None), "_gen", None)
+            if not flag:
+                job.gen, job.not_stop = gen, False
+            elif gen != job.gen:
+                job.gen, job.not_stop = gen, True
+            return bool(flag) and not job.not_stop
         except Exception:
             return False
 
-    def say(self, status: str, text: str) -> None:
-        from . import progress
-        progress.say(status, text)
+    def heard_stop(self, job) -> bool:
+        """"terminate" with no command running to carry it. While Jarvis is idle the
+        listener hears it only through idle_stop (one slot: a switch-off countdown keeps
+        it); "Hey Jarvis, terminate" only shows in the words it is hearing."""
+        lis = getattr(getattr(_hooks, "app", None), "listener", None)
+        if lis is None:
+            return False
+        if getattr(lis, "idle_stop", None) is None:
+            lis.idle_stop = job.terminate
+        said = getattr(lis, "_partial", "") or ""
+        if said == job.words:
+            return False
+        job.words = said
+        from .commands import stop_in_request
+        return stop_in_request(said, getattr(lis, "stop_word", "terminate"))
+
+    def done(self, job) -> None:
+        lis = getattr(getattr(_hooks, "app", None), "listener", None)
+        if lis is not None and getattr(lis, "idle_stop", None) == job.terminate:
+            lis.idle_stop = None
+
+    def spawn(self, fn) -> None:
+        threading.Thread(target=fn, daemon=True, name="jarvis-speaker-check").start()
+
+    def box_taken(self) -> bool:
+        """Is a command in progress (its box is on screen)?"""
+        return bool(_hooks is not None and _hooks.busy())
+
+    def tell(self, text: str) -> None:
+        if _hooks is not None:
+            _hooks.show(text, status="Phone", error=True)
 
     def sleep(self, s: float) -> None:
         time.sleep(s)
@@ -375,9 +431,117 @@ class World:
 
 WORLD = World()
 
+
+class _Check:
+    """One background look at the speaker after a press."""
+
+    def __init__(self, want: bool, hold_s: float):
+        self.want, self.hold_s = want, max(0.0, hold_s)
+        self.fired_at = WORLD.now() + self.hold_s    # when the phone fires that press
+        self.words = ""            # the listener's words at the last look
+        self.over = False          # a newer order or shut-down: nothing more
+        self.stopped = False       # "terminate"
+        self.done = False
+        self.press = want          # where the last press sent takes the speaker
+        self.held = False          # no press of its own yet: an earlier one is on its way
+        app = getattr(_hooks, "app", None)
+        gen, cmd = getattr(app, "_gen", None), getattr(app, "_cmd_gen", None)
+        # a command already replaced by a second "Hey Jarvis" keeps its older generation
+        self.gen = min(cmd, gen) if isinstance(cmd, int) and isinstance(gen, int) else gen
+        # outside a command, a flag already up is left over, not a stop for this check
+        self.not_stop = cmd is None and bool(app is not None and _hooks.cancelled())
+
+    def terminate(self) -> None:
+        self.stopped = True
+
+
+_job: _Check | None = None            # the latest check
+_press_lock = threading.Lock()        # a resend and a newer order never cross
+_run_lock = threading.Lock()          # never two checks at once
+
+
+def _new_order(want: bool | None) -> bool:
+    """He gave an order that reaches the speaker (want None: sent without a check). True:
+    a check for this very state is still running, so leave the speaker to it. Else any
+    earlier check presses nothing more."""
+    with _press_lock:
+        job = _job
+        if job is None:
+            return False
+        if job.want == want and not (job.done or job.over or job.stopped):
+            return True
+        job.over = True
+        return False
+
+
+def _gone(job: _Check) -> bool:
+    """No more looks or presses for this check."""
+    if not (job.over or job.stopped):
+        try:
+            if WORLD.heard_stop(job) or WORLD.cancelled(job):
+                job.stopped = True
+        except Exception:
+            log.debug("speaker check: stop word unreadable", exc_info=True)
+    return job.over or job.stopped
+
+
+def _coming(before: bool | None) -> _Check | None:
+    """The check whose press is still on its way (Windows' list `before` isn't there yet,
+    inside the speaker's boot time): another toggle now could undo it."""
+    job = _job
+    if job is None or before is None or before == job.press or \
+            str(_cfg.get("speaker_code", "toggle")).lower() == "discrete":
+        return None
+    boot = float(_cfg.get("speaker_boot_s", 15.0))
+    return job if WORLD.now() < job.fired_at + boot else None
+
+
+def _start_check(want: bool, hold_s: float = 0.0, after: _Check | None = None) -> None:
+    """after: no press was sent for this order; `after`'s is still on its way."""
+    global _job
+    job = _Check(want, hold_s)
+    if after is not None:
+        job.press, job.fired_at, job.held = after.press, after.fired_at, True
+    lis = getattr(getattr(_hooks, "app", None), "listener", None)
+    job.words = getattr(lis, "_partial", "") or ""
+    with _press_lock:
+        stop()
+        _job = job
+    WORLD.spawn(lambda: _run_check(job))
+
+
+def _run_check(job: _Check) -> str:
+    """The background check; the box only hears about a failure or a "terminate"."""
+    with _run_lock:                    # an older one leaves within one poll
+        try:
+            said = "" if job.over else _make_sure(job)
+        except Exception:
+            log.exception("speaker check failed")
+            said = "Checking the speaker failed."
+        finally:
+            job.done = True
+            try:
+                WORLD.done(job)
+            except Exception:
+                log.debug("speaker check: couldn't let go", exc_info=True)
+    if said and said not in (ON_TEXT, OFF_TEXT):
+        while WORLD.box_taken() and not job.over:     # never a stale line over a newer order
+            WORLD.sleep(0.3)
+        if not job.over:
+            WORLD.tell(said)
+    return said
+
+
+def stop() -> None:
+    """Shut-down (or a newer check): the running check presses nothing more."""
+    if _job is not None:
+        _job.over = True
+
+
 ON_TEXT = "Speaker is on."
 OFF_TEXT = "Speaker is off."
 STOPPED = "Stopped checking the speaker."
+SWITCHING = "The speaker is still switching; I'll press it once more if it needs it."
 
 
 def _checking() -> bool:
@@ -423,20 +587,20 @@ def _speaker_now() -> bool | None:
         return None
 
 
-def _watch(want: bool, seconds: float) -> bool | None:
-    """Wait up to `seconds` for the speaker to reach `want`. True = it did, False = it
-    didn't, None = can't tell any more (list unreadable, a call started) or stopped
-    ("stop" is told apart by WORLD.cancelled())."""
+def _watch(job: _Check, seconds: float, want: bool | None = None) -> bool | None:
+    """Wait up to `seconds` for the speaker to reach job.want. True = it did, False = it
+    didn't, None = can't tell any more (list unreadable, a call started) or the check is
+    over (_gone)."""
     w = WORLD
     step = max(0.05, float(_cfg.get("speaker_poll_s", 0.5)))
     end = w.now() + max(0.0, seconds)
     while True:
-        if w.cancelled():
+        if _gone(job):
             return None
         now = _speaker_now()
         if now is None:
             return None
-        if now == want:
+        if now == (job.want if want is None else want):
             return True
         if w.now() >= end:
             return False
@@ -453,9 +617,9 @@ def _known_for_sure() -> bool:
         return False
 
 
-def _make_sure(want: bool, hold_s: float = 0.0) -> str:
+def _make_sure(job: _Check) -> str:
     """After the first speaker command: watch, send again while it didn't switch.
-    Returns the sentence for the box ("" = can't tell: say nothing new).
+    Returns how it ended ("" = can't tell, or a newer order took over).
 
     A toggle code is pressed again only when that press cannot switch a working
     speaker the wrong way (see the module notes): Windows knows the device, every look
@@ -463,6 +627,7 @@ def _make_sure(want: bool, hold_s: float = 0.0) -> str:
     fired the last press. Never the projector."""
     from .tools import ToolError
     w = WORLD
+    want, hold_s = job.want, job.hold_s
     state = "On" if want else "Off"
     word = "on" if want else "off"
     toggle = str(_cfg.get("speaker_code", "toggle")).lower() != "discrete"
@@ -472,23 +637,40 @@ def _make_sure(want: bool, hold_s: float = 0.0) -> str:
         tries = max(1, int(_cfg.get("speaker_tries", 3)))
     wait = max(0.0, float(_cfg.get("speaker_wait_s", 20.0)))
     boot = max(0.0, float(_cfg.get("speaker_boot_s", 15.0))) if toggle else 0.0
-    # When the phone fired the last press (Home IR holds the first one in popcorn).
-    fired_at = w.now() + max(0.0, hold_s)
     sent = 1
+    if job.held:
+        # Let the earlier press land (or be clearly missed), then look, then press once.
+        _watch(job, max(0.0, job.fired_at + max(wait, boot) - w.now()), want=job.press)
+        while not _gone(job) and w.now() < job.fired_at + boot:
+            w.sleep(max(0.05, min(0.5, job.fired_at + boot - w.now())))
+        now = None if _gone(job) else _speaker_now()
+        if now is None:
+            return STOPPED if job.stopped else ""
+        if now == want:
+            return ON_TEXT if want else OFF_TEXT
+        with _press_lock:
+            if _gone(job):
+                return STOPPED if job.stopped else ""
+            try:
+                run_scene("speaker", state)
+            except ToolError as e:
+                return f"Sending to the speaker again failed: {e}"
+            job.press, job.fired_at, hold_s = want, w.now(), 0.0
+    # When the phone fired the last press (Home IR holds the first one in popcorn).
+    fired_at = job.fired_at
     while True:
-        w.say("Phone", f"Checking the speaker came {word}" if want
-              else "Checking the speaker went off")
         # Watch the full wait, and never less than the speaker's boot time.
-        until = max(w.now() + (wait + max(0.0, hold_s) if sent == 1 else wait),
+        until = max(w.now() + (wait + hold_s if sent == 1 else wait),
                     fired_at + boot)
-        got = _watch(want, max(0.0, until - w.now()))
+        got = _watch(job, max(0.0, until - w.now()))
         if got is True:
             log.info("speaker %s after %d send(s)", word, sent)
             return ON_TEXT if want else OFF_TEXT
         if got is None:
-            if w.cancelled():
-                log.info("speaker check stopped after %d send(s)", sent)
-                return STOPPED
+            if _gone(job):
+                log.info("speaker check stopped after %d send(s) (%s)", sent,
+                         "terminate" if job.stopped else "newer order or shut-down")
+                return STOPPED if job.stopped else ""
             log.info("speaker check: can't tell any more after %d send(s)", sent)
             return ""
         if sent >= tries:
@@ -516,40 +698,49 @@ def _make_sure(want: bool, hold_s: float = 0.0) -> str:
         # One more look right before a resend: a toggle must never undo a slow switch.
         last = _speaker_now()
         if last is None:
-            return STOPPED if w.cancelled() else ""
+            return STOPPED if _gone(job) and job.stopped else ""
         if last == want:
             return ON_TEXT if want else OFF_TEXT
         if w.now() < fired_at + boot:        # never sooner than the boot time
             continue
-        sent += 1
-        w.say("Phone", f"Speaker didn't come {word}. Sending again ({sent} of {tries})"
-              if want else f"Speaker is still on. Sending again ({sent} of {tries})")
-        log.info("speaker %s: press %d of %d (%s code)", word, sent, tries,
-                 "toggle" if toggle else "discrete")
-        try:
-            run_scene("speaker", state)
-        except ToolError as e:
-            return f"Sending to the speaker again failed: {e}"
-        fired_at = w.now()
+        with _press_lock:
+            if _gone(job):
+                return STOPPED if job.stopped else ""
+            sent += 1
+            log.info("speaker %s: press %d of %d (%s code)", word, sent, tries,
+                     "toggle" if toggle else "discrete")
+            try:
+                run_scene("speaker", state)
+            except ToolError as e:
+                return f"Sending to the speaker again failed: {e}"
+        fired_at = job.fired_at = w.now()
 
 
 def _speaker_alone(state: str) -> str:
     """Jukebox (the speaker on its own) with the check on."""
     want = state == "On"
+    pending = _new_order(want)
     missing = _not_found()
     if missing:
         return missing
     before = _speaker_now()
+    old = _coming(before)
+    if pending and (old or before != want):
+        log.info("speaker %s already being checked: nothing sent", state.lower())
+        return (f"I already told your phone to turn the speaker {state.lower()}; I'm "
+                f"still checking it.")
+    if old:
+        _start_check(want, after=old)
+        return SWITCHING
     if before is not None and before == want:
         # Already there: the code toggles, so sending would switch it back.
         log.info("speaker already %s: nothing sent (Windows: %s)", "on" if want else "off",
                  _report())
         return "Speaker is already on." if want else "Speaker is already off."
     out = run_scene("speaker", state)
-    if before is None:
-        return out                      # can't tell: exactly as before
-    sure = _make_sure(want)
-    return f"{out} {sure}".strip() if sure else out
+    if before is not None:              # can't tell: exactly as before, no check
+        _start_check(want)
+    return out
 
 
 def plan(name: str, args: dict | None = None):
@@ -562,17 +753,28 @@ def plan(name: str, args: dict | None = None):
     if scene not in NAMES:
         raise ToolError("I don't know that phone scene.")
     label = f"Phone  ·  {SAID[scene]} {'on' if state == 'On' else 'off'}"
-    if scene == "popcorn" and _cfg.get("popcorn_split", True):
-        return Plan(label, lambda: run_popcorn(state))
-    if scene == "speaker" and _checking():
-        return Plan(label, lambda: _speaker_alone(state))
-    return Plan(label, lambda: run_scene(scene, state))
+
+    def run():
+        if scene == "popcorn" and _cfg.get("popcorn_split", True):
+            said = run_popcorn(state)
+        elif scene == "speaker" and _checking():
+            said = _speaker_alone(state)
+        else:
+            if scene != "projector":
+                _new_order(None)        # sent unchecked: an older check stays out of it
+            said = run_scene(scene, state)
+        from . import whenends
+        note = whenends.switched_off(scene) if state == "Off" else whenends.switched_on(scene)
+        return f"{said}{note}" if note else said
+    return Plan(label, run)
 
 
 def run_popcorn(state: str = "On", sleep=None) -> str:
     """The projector, then the speaker, as two commands (DEFAULTS["popcorn_split"])."""
     from .tools import ToolError
     word = "on" if str(state).lower() != "off" else "off"
+    want = word == "on"
+    pending = _new_order(want)          # before anything: no old resend after this order
     # Read before anything is sent: a speaker already on must not get the toggle.
     before = _speaker_now() if _checking() else None
     missing = _not_found() if _checking() else None
@@ -580,7 +782,14 @@ def run_popcorn(state: str = "On", sleep=None) -> str:
     if missing:
         return f"{first} {missing}"
     (sleep or time.sleep)(float(_cfg.get("split_gap_s", 1.5)))
-    want = word == "on"
+    old = _coming(before)
+    if pending and (old or before != want):
+        log.info("popcorn: speaker %s already being checked, nothing sent to it", word)
+        return (f"{first} I had already told the speaker to turn {word}; I'm still "
+                f"checking it.")
+    if old:
+        _start_check(want, after=old)
+        return f"{first} {SWITCHING}"
     if before is not None and before == want:
         log.info("popcorn: speaker already %s, nothing sent to it (Windows: %s)", word,
                  _report())
@@ -589,12 +798,9 @@ def run_popcorn(state: str = "On", sleep=None) -> str:
         run_scene("speaker", state)
     except ToolError as e:
         return f"{first} The speaker didn't take it: {e}"
-    if before is None:
-        return f"Told your phone to turn the projector and speaker {word}."
-    sure = _make_sure(want, hold_s=float(_cfg.get("phone_hold_s", 4.5)))
-    if not sure:
-        return f"Told your phone to turn the projector and speaker {word}."
-    return f"{first} {sure}"
+    if before is not None:
+        _start_check(want, hold_s=float(_cfg.get("phone_hold_s", 4.5)))
+    return f"Told your phone to turn the projector and speaker {word}."
 
 
 COMMANDS = [

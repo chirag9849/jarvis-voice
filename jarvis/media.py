@@ -21,7 +21,7 @@ import re
 import subprocess
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import timing, whichbrowser
@@ -49,6 +49,10 @@ class Session:
     status: str       # Playing, Paused, Stopped, ...
     title: str
     artist: str = ""
+    # Seconds into the item and its length, 0 when the app doesn't say (2026-12-25,
+    # jarvis.whenends); not part of which session it is.
+    pos: float = field(default=0.0, compare=False)
+    length: float = field(default=0.0, compare=False)
 
     @property
     def playing(self) -> bool:
@@ -183,7 +187,8 @@ class MediaSessions:
         out = []
         for d in items:
             s = Session(str(d.get("app", "")), str(d.get("status", "")),
-                        str(d.get("title", "") or ""), str(d.get("artist", "") or ""))
+                        str(d.get("title", "") or ""), str(d.get("artist", "") or ""),
+                        float(d.get("pos") or 0), float(d.get("len") or 0))
             if any(m in s.app.lower() for m in MEDIA_IDS + (whichbrowser.media_id(),)):
                 out.append(s)
         return out
@@ -236,8 +241,10 @@ class MediaSessions:
         now = {(s.app, s.title): s for s in self.sessions()}
         n = 0
         for s in paused:
-            cur = now.get((s.app, s.title)) or next(
-                (x for x in now.values() if x.app == s.app), None)
+            cur = now.get((s.app, s.title))
+            if cur is None:                    # another title now: only when it can't be another video
+                same = [x for x in now.values() if x.app == s.app]
+                cur = same[0] if len(same) == 1 else None
             if cur is not None and cur.status == "Paused" and self.act("play", cur):
                 n += 1
         return n
@@ -246,6 +253,78 @@ class MediaSessions:
 _shared: MediaSessions | None = None
 _paused_by_jarvis: tuple[float, set] = (0.0, set())
 REMEMBER_PAUSED_S = 30 * 60
+
+
+def _sounds(s: Session) -> bool | None:
+    """Is that program making sound over the next second? None: can't tell (a browser's sound
+    can be any other tab's)."""
+    from .control import PLAYING
+    from .pcaudio import process_peak
+    app = s.app.lower()
+    exe = "" if s.browser else "spotify.exe" if "spotify" in app else app if app.endswith(".exe") else ""
+    try:
+        return process_peak((exe,), 1.0) > PLAYING if exe else None
+    except Exception:
+        log.debug("media: couldn't hear %s", exe, exc_info=True)
+        return None
+
+
+def _not_yet(ms, status: str, sessions: list[Session], stop=None) -> list[Session]:
+    """Which of these still aren't "Playing" / "Paused" some 2 s after they were told to
+    (2026-12-25: Windows' yes only means the app got the message). One that is no longer
+    listed, or a list that can't be read, isn't called a failure. The list can also be late
+    (Netflix's is), and a wrong complaint is worse than none: only a program that is still
+    heard is told. Silence proves nothing (a quiet song, Spotify waking up)."""
+    left = {(s.app, s.title): s for s in sessions}
+    other = {"Paused": "Playing", "Playing": "Paused"}[status]
+    # A browser is never complained about, so the next command doesn't wait for its late list.
+    end = time.monotonic() + (0.5 if all(s.browser for s in sessions) else 2.0)
+    for i in range(20):
+        if stop is not None and stop.is_set():      # "terminate": nothing looked at, nothing said
+            timing.saw(None)
+            return []
+        if i:
+            if time.monotonic() > end:
+                break
+            time.sleep(0.1)
+        try:
+            now = {(s.app, s.title, s.status) for s in ms.sessions()}
+        except Exception:
+            log.info("media: couldn't look whether it worked", exc_info=True)
+            return []
+        left = {k: s for k, s in left.items() if (*k, other) in now}
+        if not left:
+            # 2026-12-25: one that is gone from the list wasn't seen to obey.
+            timing.saw(True if all((s.app, s.title, status) in now for s in sessions) else None)
+            return []
+    sure = []
+    if other == "Playing":
+        heard = {k for k, s in left.items() if _sounds(s)}
+        try:
+            every = [(s.app, s.title) for s in ms.sessions() if s.status == other]
+        except Exception:
+            every = []
+        # Two of one program play: the sound can be the other one's.
+        sure = [s for k, s in left.items() if k in heard and [e for e in every if e[0] == k[0]] == [k]]
+    timing.saw(False if sure else None)
+    return sure
+
+
+def pause_checked(ms, sessions: list[Session], stop=None) -> str | None:
+    """Pause these and look whether they did: the line for the box when not."""
+    if ms.pause(sessions) != len(sessions):
+        return "Couldn't pause it."
+    on = _not_yet(ms, "Paused", sessions, stop)
+    return f"{', '.join(s.label() for s in on)} didn't pause." if on else None
+
+
+def play_checked(ms, s: Session, stop=None) -> str | None:
+    """Play this one (not a browser's: browser.play_session looks itself). Whether it did goes
+    to the timing log only: that it did not can't be told from a late list."""
+    if not ms.act("play", s):
+        return "Couldn't start it."
+    _not_yet(ms, "Playing", [s], stop)
+    return None
 
 
 def recently_paused() -> set:

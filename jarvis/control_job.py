@@ -63,6 +63,7 @@ class Job:
         self.steps = None                        # control_brain._turn, which yields where it may stand still
         self.asked, self.began, self.since = 0, time.monotonic(), 0.0
         self.halted = self.over = False
+        self.fixed = False                       # something was sent, bought or deleted, or can't be taken back
         self.kept: tuple = (None, None, None, None, False)
         self.home, self.acts = "", 0             # its own window, while another one may be in front
         self.tell = ""                           # one line for Claude when it goes on

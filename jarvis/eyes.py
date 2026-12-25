@@ -383,10 +383,12 @@ class Eyes:
                     cache_control={"type": "ephemeral"}, messages=messages)
                 self._count(resp.usage)
                 res.steps = turn + 1
+                if getattr(resp, "stop_reason", "") == "max_tokens":
+                    raise Stop("Claude's answer was cut off")    # its last call may be half
                 calls = [b for b in resp.content if b.type == "tool_use"]
                 text = " ".join(b.text for b in resp.content if b.type == "text").strip()
                 if not calls:
-                    res.said = (text.split() or ["STUCK"])[-1].strip(".").upper()
+                    res.said = (text.split() or ["STUCK"])[-1].strip(".*:").upper()
                     res.ok = res.said == "DONE"
                     log.info("eyes: finished after %d turn(s): %s (%r)", turn + 1, res.said,
                              text[:120])
@@ -514,6 +516,8 @@ class Eyes:
             raise ValueError("no modifier keys")
         if name in ("left_click", "double_click"):
             x, y = self._point(inp.get("coordinate"))
+            if window_rect(hwnd) != self._rect:
+                raise ValueError("the window moved: take a new screenshot first")
             _click(x, y, double=name == "double_click")
             log.info("eyes: %s at %d,%d", name, x, y)
         elif name == "mouse_move":
@@ -535,6 +539,7 @@ class Eyes:
 # ---- shared instance ------------------------------------------------------------------------
 
 _eyes: Eyes | None = None
+starting: threading.Thread | None = None   # gets Claude, and so the eyes, ready at a start
 
 
 def configure(client, model: str, cancel: threading.Event | None = None) -> None:
@@ -545,6 +550,13 @@ def configure(client, model: str, cancel: threading.Event | None = None) -> None
 
 def get() -> Eyes | None:
     return _eyes
+
+
+def ready() -> bool:
+    """They are on. In the first seconds after a start they still come up (2026-12-25)."""
+    if get() is None and starting is not None and starting is not threading.current_thread():
+        starting.join(10)
+    return get() is not None
 
 
 def fallback(job: str, hwnd: int, check=None, page_ok=None,

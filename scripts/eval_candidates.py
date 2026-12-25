@@ -19,7 +19,7 @@ import sherpa_onnx
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-from jarvis.config import load_config  # noqa: E402
+from jarvis.config import final_dirs, load_config  # noqa: E402
 from jarvis.enroll import COMMANDS, WAKE_TIPS  # noqa: E402
 from jarvis.testaudio import read_wav  # noqa: E402
 
@@ -72,7 +72,7 @@ def wav_bytes(a: np.ndarray) -> bytes:
 
 # ---------------------------------------------------------------- speech models
 def parakeet():
-    fd = ROOT / cfg["stt"]["final_dir"]
+    fd = final_dirs(cfg["stt"])[0]
     rec = sherpa_onnx.OfflineRecognizer.from_transducer(
         encoder=str(fd / "encoder.int8.onnx"), decoder=str(fd / "decoder.int8.onnx"),
         joiner=str(fd / "joiner.int8.onnx"), tokens=str(fd / "tokens.txt"),
@@ -111,7 +111,10 @@ class WhisperServer:
             creationflags=subprocess.CREATE_NO_WINDOW)
         for _ in range(120):
             try:
-                requests.get("http://127.0.0.1:8766/", timeout=1)
+                if requests.get("http://127.0.0.1:8766/", timeout=1).status_code == 404:
+                    self.stop()
+                    raise SystemExit("Jarvis's own whisper-server holds port 8766: "
+                                     "shut Jarvis down first")
                 break
             except requests.RequestException:
                 time.sleep(0.5)

@@ -425,5 +425,17 @@ class BeginTest(unittest.TestCase):
             cfg={}, _pending={"confirm": 1}, dry_run=False)))
 
 
+class CommitOnlyTest(Base):
+    way = realtime.Way({"commit"})
+
+    def test_only_whisper_hears_early(self):
+        e = self.begin()
+        self.pause_for_breath(e, "Pause the video.", "pause the video")
+        self.assertTrue(e._hear["done"].is_set())
+        e.talking()
+        self.pause_for_breath(e, "What a lovely sunset poem.", "what a lovely sunset poem")
+        self.assertEqual((self.player.did, self.brain.early, self.ran), ([], [], []))
+
+
 if __name__ == "__main__":
     unittest.main()
