@@ -641,7 +641,7 @@ class RealWorld(World):
     def _http_once(self, method, url, body, headers, timeout, max_bytes):
         request = urllib.request.Request(url, data=body, method=method, headers=dict(headers or {}))
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as reply:
+            with _open(request, timeout) as reply:
                 body = reply.read(max_bytes + 1)
                 if len(body) <= max_bytes and _cut_short(reply):
                     raise NetworkError("the connection was cut half way")
@@ -715,7 +715,7 @@ class RealWorld(World):
     def _download(self, url, path, max_bytes):
         """Save one file (redirects followed) to path, at most max_bytes."""
         try:
-            with urllib.request.urlopen(urllib.request.Request(url), timeout=60) as reply, open(path, "wb") as out:
+            with _open(urllib.request.Request(url), 60) as reply, open(path, "wb") as out:
                 got = 0
                 while True:
                     chunk = reply.read(1 << 20)
@@ -737,6 +737,14 @@ class RealWorld(World):
 
     def sleep(self, seconds):
         time.sleep(seconds)
+
+
+def _open(request, timeout):
+    """urlopen with the certificates Windows holds right now. Without a context of its own urlopen keeps the list from
+    its first call for as long as the program runs, so a root that _fetch_root just brought in was never seen (clean PC
+    practice, 2026-12-25)."""
+    import ssl
+    return urllib.request.urlopen(request, timeout=timeout, context=ssl.create_default_context())
 
 
 def _cut_short(reply) -> bool:

@@ -64,6 +64,17 @@ class CertRetryTests(unittest.TestCase):
         self.assertTrue(err.cert_failed)
         self.assertEqual(calls, 2)
 
+    def test_the_retry_reads_the_certificates_again(self):
+        # urlopen without a context keeps its first list for good, so the root Windows just fetched was never seen
+        w = FakeWorld()
+        with mock.patch.object(W.urllib.request, "urlopen", side_effect=[cert_error(), Reply()]) as opened:
+            w.http("POST", self.URL, b"{}")
+        first, second = (c.kwargs["context"] for c in opened.call_args_list)
+        self.assertIsNot(first, second)
+        for context in (first, second):
+            self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+            self.assertTrue(context.check_hostname)
+
     def test_not_on_mac_or_linux(self):
         for plat in ("mac", "linux"):
             w = FakeWorld(plat=plat)

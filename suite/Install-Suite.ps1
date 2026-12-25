@@ -442,7 +442,8 @@ function Install-FromWeb {
             return 42
         }
         # for this person only, so no administrator; it goes where Find-Python looks (AppData\Local\Programs\Python\Python312)
-        $run = Run-Program $file @("/quiet", "InstallAllUsers=0", "PrependPath=0", "Include_launcher=0")
+        # without its tests, manuals and developer files: on a clean PC each part took two minutes (25 Dec 2026)
+        $run = Run-Program $file @("/quiet", "InstallAllUsers=0", "PrependPath=0", "Include_launcher=0", "Include_test=0", "Include_doc=0", "Include_dev=0")
         Write-Log ("Python's installer ended with code " + $run.code + ". " + $run.err)
         return $run.code
     } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }

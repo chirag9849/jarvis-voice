@@ -882,7 +882,7 @@ foreach ($case in @(@("Valid", "Python Software Foundation"), @("Valid", "Python
 ConvertTo-Json @($out) -Depth 4
 """, {"Install-Suite.ps1": ["Install-FromWeb", "Signer-Of"]})
         self.assertEqual([g["code"] for g in got], [0, 42, 42, 42, 42, 42, 41])
-        self.assertEqual(got[0]["ran"], ["/quiet InstallAllUsers=0 PrependPath=0 Include_launcher=0"])
+        self.assertEqual(got[0]["ran"], ["/quiet InstallAllUsers=0 PrependPath=0 Include_launcher=0 Include_test=0 Include_doc=0 Include_dev=0"])
         self.assertEqual([len(g["ran"]) for g in got[1:]], [0] * 6)
         self.assertEqual([g["left"] for g in got], [0] * 7)                 # its folder is gone each time
         text = window_text("Install-Suite.ps1")
