@@ -7,7 +7,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from jarvis import callmute as C, catalog, commands, control_gate, extras, learnlocal, selflearn
+from jarvis import callmute as C, catalog, commands, control_gate, extras
 from jarvis.tools import ToolError
 
 MEET_URL = "meet.google.com/abc-defg-hij"
@@ -182,8 +182,6 @@ class Words(Base):
             self.assertEqual(extras.match("mute me")[0], "call_mute")
         self.assertIsNone(control_gate.tool("call_mute", {"to": "off"}, feature=True))
         self.assertIsNotNone(control_gate.tool("call_mute", {"to": "on"}, feature=True))
-        self.assertIn("call_mute", learnlocal.NEVER_LOCAL)
-        self.assertIn("call_mute", selflearn.NEVER)
         with self.assertRaises(ToolError):
             C.plan("call_mute", {"what": "speaker", "to": "off"})
 

@@ -416,7 +416,7 @@ class VoiceNotePasswordTests(VoiceNoteOkTests):
             self.assertIn(self.apphooks.VOICE_PW, text)
             self.assertNotIn(secret.lower(), "\n".join(cm.output).lower(), words)
             self.assertEqual(self.seen, [], words)             # and nothing ran
-            self.assertFalse(self.redact.in_run())
+            self.assertEqual(self.redact._depth, 0)
 
     def test_the_refusals_before_the_hooks_never_echo_it_either(self):
         self.voice("my password is Zebra9!x " + "and so on " * 40)       # too long
@@ -445,7 +445,7 @@ class VoiceNotePasswordTests(VoiceNoteOkTests):
         (_, text), = self.drained()
         self.assertEqual(text, f"Typed {self.redact.DOTS}.")
         self.assertIsNone(self.b.after_calls[-1][2])           # no "last command" to offer
-        self.assertFalse(self.redact.in_run())
+        self.assertEqual(self.redact._depth, 0)
         self.assertFalse(self.redact.held("open spotify"))
         self.app._decide_words.return_value = ("open_app", {"app": "spotify"})
         self.app._run_decided.side_effect = lambda *a, **k: "Opened Spotify."

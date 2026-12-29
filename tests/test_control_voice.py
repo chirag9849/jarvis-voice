@@ -19,6 +19,11 @@ def talk(seconds, level=0.1, before=0.0, after=0.0):
                            quiet(after)]).astype(np.float32)
 
 
+def forget():
+    """No model and no voiceprint loaded."""
+    cv._voice = cv._loading = None
+
+
 class FakeVoice:
     def __init__(self, score=0.9, enrolled=True, slow=0.0, error=None):
         self.score, self.enrolled, self.slow, self.error = score, enrolled, slow, error
@@ -35,13 +40,13 @@ class FakeVoice:
 class Base(unittest.TestCase):
     def setUp(self):
         with cv._scoring:           # a slow one of the test before has ended
-            cv.forget()
-        self.addCleanup(cv.forget)
+            forget()
+        self.addCleanup(forget)
 
     def ask(self, voice, audio=None, seconds=None):
         audio = talk(3.0) if audio is None else audio
         seconds = len(audio) / RATE if seconds is None else seconds
-        cv.forget()
+        forget()
         with mock.patch.object(cv, "_load", lambda: voice):
             cv.warm(wait=True)
             return cv.his_voice(audio, seconds)
@@ -103,7 +108,7 @@ class FailClosedTest(Base):
         for a in (None, [], np.zeros(0, np.float32), "abc", bad, np.zeros((RATE, 2)),
                   np.zeros(3 * RATE, np.float32)):
             v = FakeVoice(0.99)
-            cv.forget()
+            forget()
             with mock.patch.object(cv, "_load", lambda v=v: v):
                 cv.warm(wait=True)
                 self.assertEqual(cv.his_voice(a, 3.0), "unsure")
@@ -112,7 +117,7 @@ class FailClosedTest(Base):
     def test_bad_seconds(self):
         for s in (None, 0, -1, float("nan"), "x"):
             v = FakeVoice(0.99)
-            cv.forget()
+            forget()
             with mock.patch.object(cv, "_load", lambda v=v: v):
                 cv.warm(wait=True)
                 self.assertEqual(cv.his_voice(talk(3), s), "unsure", s)

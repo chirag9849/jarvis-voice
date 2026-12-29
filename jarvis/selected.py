@@ -19,6 +19,7 @@ import time
 from difflib import SequenceMatcher
 
 from . import showclaude
+from .extras import cancelled
 
 log = logging.getLogger("jarvis.selected")
 
@@ -368,13 +369,6 @@ _LOOKS = re.compile(r"<(?:b|strong|i|em|u|s|mark|h[1-6]|ul|ol|li)\b|font-weight:
                     r"font-style:\s*italic|text-decoration[^;\"]*underline", re.I)
 
 
-def _cancelled() -> bool:
-    try:
-        return bool(_hooks is not None and _hooks.cancelled())
-    except Exception:
-        return False
-
-
 # Only programs known to hold his own text: no list of what is private is ever complete (review 2026-12-25).
 _EDITORS = re.compile(
     r"^(?:winword|excel|powerpnt|onenote|onenotem|mspub|wordpad|write|notepad|notepad\+\+|soffice|swriter|wps|wpp|et|"
@@ -538,7 +532,7 @@ def _same(w, hwnd: int, i: dict, f: dict) -> bool:
 
 def _leave(clip: _Clip, new: str, why: str) -> str:
     """The new text stays on the clipboard, unless something lies there he would lose."""
-    if _cancelled():
+    if cancelled(_hooks):
         return ""
     if not clip.ours() and not clip.keep():
         return OTHER_COPY
@@ -595,7 +589,7 @@ def _run(w, ops: list, to: str):
     clip, out = _Clip(w), FAILED
     if not clip.keep():
         return CANT_KEEP
-    if _cancelled():
+    if cancelled(_hooks):
         return ""
     try:
         out = _rewrite(clip, hwnd, i, f, ops, to)
@@ -630,10 +624,10 @@ def _rewrite(clip: _Clip, hwnd: int, i: dict, f: dict, ops: list, to: str):
     try:
         new = _claude(body.replace("\r\n", "\n"), ops, to)
     except summarize.ClaudeDown as e:
-        if _cancelled():
+        if cancelled(_hooks):
             return ""
         return PAUSED if str(e) == summarize.PAUSED else NO_CLAUDE
-    if _cancelled():
+    if cancelled(_hooks):
         return ""
     if not new:
         return NO_ANSWER
@@ -663,7 +657,7 @@ def _rewrite(clip: _Clip, hwnd: int, i: dict, f: dict, ops: list, to: str):
         return _leave(clip, alone, CHANGED + ON_CLIPBOARD)
     if not clip.put(new):
         return NO_CLIPBOARD
-    if _cancelled():
+    if cancelled(_hooks):
         return ""
     if not _same(w, hwnd, i, f):
         return _leave(clip, alone, CHANGED + ON_CLIPBOARD)

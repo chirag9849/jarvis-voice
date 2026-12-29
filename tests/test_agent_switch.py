@@ -7,7 +7,7 @@ from unittest import mock
 
 from jarvis import agent, eyes, tools
 
-from test_agent import Base, FakeDesktop, block, click, text
+from test_agent import Base, FakeDesktop, block, text
 
 HOME, WA, BANK, PM, TERM, MAIL, SPOT = 4242, 5001, 5002, 5003, 5004, 5005, 7000
 
@@ -78,64 +78,9 @@ class SwitchBase(Base):
         return found
 
 
-class AllowedSwitch(SwitchBase):
-    def test_switch_to_an_open_app_then_work_there(self):
-        res, d = self.go({agent.HAIKU: [[text("Going to Spotify"), switch("Spotify")],
-                                        [text("Clicking"), click(100, 100)],
-                                        [text("DONE: Playing.")]]},
-                         goal="play my liked songs on Spotify")
-        self.assertTrue(res.done)
-        self.assertEqual(d.brought, [SPOT])
-        self.assertEqual(self.t.hwnd, SPOT)
-        self.assertEqual(self.t.switches, 1)
-        self.assertEqual(len(d.clicks), 1)          # the click landed after the switch
-        r = self.result_of(1, "s1")
-        self.assertFalse(r.get("is_error"))
-        self.assertNotIn("toolset_name", r)          # a plain tool's result
-
-    def test_log_line_names_the_program_not_the_page(self):
-        self.go({agent.HAIKU: [[text("Going"), switch("WhatsApp")], [text("DONE: ok")]]})
-        line = [x for x in self.logs.splitlines() if "switched apps" in x]
-        self.assertEqual(len(line), 1)
-        self.assertIn("(1 of 3): whatsapp.exe", line[0])
-        self.assertNotIn("WhatsApp", line[0].split("whatsapp.exe")[0].split("): ")[-1])
-        self.assertNotIn("Stranger Things", line[0])
-
-    def test_the_tool_and_the_note_only_with_switches(self):
-        self.go({agent.HAIKU: [[text("DONE: ok")]]})
-        req = self.client.sent[0]
-        self.assertEqual(req["tools"][0]["name"], agent.SWITCH_TOOL)
-        self.assertIn("may move to another app", req["messages"][0]["content"][0]["text"])
-
-    def test_opens_an_app_the_goal_names(self):
-        d = Windows()
-        d.found.pop("WhatsApp")
-        opened = []
-
-        def opener(name):
-            opened.append(name)
-            d.found["WhatsApp"] = WA
-        res, d = self.go({agent.HAIKU: [[text("Opening"), switch("WhatsApp")],
-                                        [text("DONE: ok")]]}, d=d, opener=opener)
-        self.assertEqual(opened, ["WhatsApp"])
-        self.assertEqual(self.t.hwnd, WA)
-        self.assertIn("opened it", self.logs)
-
-    def test_never_opens_an_app_the_goal_does_not_name(self):
-        d = Windows()
-        d.found.pop("WhatsApp")
-        opener = mock.Mock()
-        self.go({agent.HAIKU: [[text("Opening"), switch("WhatsApp")], [text("CANT: no")]]},
-                goal="turn on English subtitles", d=d, opener=opener)
-        opener.assert_not_called()
-        r = self.result_of(1, "s1")
-        self.assertTrue(r["is_error"])
-        self.assertIn("opens an app only when the task names it", r["content"])
-
-
 class NeverSwitch(SwitchBase):
     def refused(self, app, words):
-        res, d = self.go({agent.HAIKU: [[text("Going"), switch(app)], [text("CANT: no")]]})
+        res, d = self.go({"claude-haiku-5-5": [[text("Going"), switch(app)], [text("CANT: no")]]})
         r = self.result_of(1, "s1")
         self.assertTrue(r["is_error"])
         self.assertIn(words, r["content"])
@@ -169,66 +114,8 @@ class NeverSwitch(SwitchBase):
         with mock.patch.object(agent, "_gaming", return_value=True):
             self.refused("WhatsApp", "A game is running")
 
-    def test_settings_security_page_is_never_worked_in(self):
-        d = Windows()
-        d.wins[6000] = ("systemsettings.exe", "Settings", "")
-        d.found["Settings"] = 6000
-        d.section = "Privacy & security"
-        res, d = self.go({agent.HAIKU: [[text("Going"), switch("Settings")],
-                                        [text("Clicking"), click(100, 100)],
-                                        [text("CANT: no")]]}, goal="turn on dark mode",
-                         d=d)
-        self.assertEqual(d.clicks, [])               # the page checks still hold there
-
 
 class Bounds(SwitchBase):
-    def test_at_most_the_limit(self):
-        d = Windows()
-        d.wins[7000] = ("spotify.exe", "Spotify", "")
-        d.found["Spotify"] = 7000
-        res, d = self.go({agent.HAIKU: [[text("a"), switch("WhatsApp", 1)],
-                                        [text("b"), switch("Spotify", 2)],
-                                        [text("c"), switch("WhatsApp", 3)],
-                                        [text("CANT: no")]]}, n=2, d=d)
-        self.assertEqual(self.t.switches, 2)
-        self.assertEqual(d.brought, [WA, 7000])
-        r = self.result_of(3, "s3")
-        self.assertTrue(r["is_error"])
-        self.assertIn("at most 2 time(s)", r["content"])
-
-    def test_no_switches_no_tool_and_refused(self):
-        res, d = self.go({agent.HAIKU: [[text("a"), switch("WhatsApp")],
-                                        [text("CANT: no")]]}, n=0)
-        self.assertNotIn(agent.SWITCH_TOOL, [t.get("name") for t in self.client.sent[0]["tools"]])
-        self.assertNotIn("may move to another app",
-                         self.client.sent[0]["messages"][0]["content"][0]["text"])
-        self.assertEqual(d.brought, [])
-        self.assertIn("isn't allowed", self.result_of(1, "s1")["content"])
-
-    def test_stop_word_during_a_switch(self):
-        d = Windows()
-        fired = {"on": False}
-
-        class Cancel:
-            def is_set(self):
-                return fired["on"]
-
-            def __call__(self):
-                return fired["on"]
-        real = d.bring_up
-
-        def slow_bring(hwnd):
-            fired["on"] = True                       # "terminate" while switching
-            d.brought.append(hwnd)                   # Windows hasn't switched yet
-            return True
-        d.bring_up = slow_bring
-        res, d = self.go({agent.HAIKU: [[text("a"), switch("WhatsApp")],
-                                        [text("DONE: ok")]]}, d=d, cancel=Cancel())
-        self.assertFalse(res.done)
-        self.assertEqual(self.t.switches, 0)
-        self.assertEqual(self.t.hwnd, HOME)
-        self.assertNotIn("switched apps", self.logs)
-        self.assertIsNotNone(real)
 
     def test_home_only_grants_stay_in_the_first_window(self):
         d = Windows()

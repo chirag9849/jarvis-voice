@@ -166,30 +166,6 @@ def _mixed(t: str) -> tuple[str, dict] | None:
                       f"'run {name} every day at 9', then the rest.")
 
 
-def claude_ran_now(decided: tuple, *hearings: str | None) -> tuple[str, dict] | None:
-    """Claude can't schedule: "kindly run work setup at 9" came back as "run it now". The line to
-    say instead, when one hearing holds a time that isn't another order's own ("remind me at 9")."""
-    name, args = decided
-    steps = [(s.get("tool"), s.get("args") or {}) for s in args.get("steps", [])] if name == "steps" else [decided]
-    run = next((a for n, a in steps if n == "routine" and a.get("op") == "run"), None)
-    if run is None:
-        return None
-    for text in hearings:
-        t = _SPOKEN.sub(lambda m: f"{m[1]} {timers._HOURS[m[2]]}", timers._spoken_clock(timers._norm(text or "")))
-        for seg in split._JOIN.split(t)[::3]:
-            seg = split._LEAD.sub("", seg)
-            if split._absorbs(seg):
-                break
-            if split.is_question(seg) or split._DATED.search(seg):
-                continue
-            reps, times, _days, _core = _peel(seg)
-            if reps or times or delayed(seg):
-                who = str(run.get("name") or "it")
-                return _say(who, f"I did nothing. Say the routine with its time by itself, like "
-                                 f"'run {who} every day at 9'.")
-    return None
-
-
 def _schedule(reps, times, days, core) -> tuple[str, dict] | None:
     known = routines.names()
     if known:                  # "every 2 hours", "until friday": said, never run now instead

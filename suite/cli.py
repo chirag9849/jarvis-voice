@@ -14,7 +14,7 @@ import sys
 import traceback
 from pathlib import Path
 
-from . import addagent, friend, guard, keys, keytest, manage, site, status, updates, usage
+from . import addagent, friend, guard, keys, keytest, manage, notice, site, status, updates, usage
 from .context import make_ctx
 from .contract import ContractError, no_parts_hint
 from .layout import Layout, ModeError, install_lock, install_working
@@ -66,6 +66,7 @@ def _parser() -> argparse.ArgumentParser:
     add("activate", flags=("--json",), kw={"help": "with --json: the PIN is one line on standard input, the answer "
                                                     "is JSON (the window)"})
     add("check", flags=("--quiet",))
+    add("notice", kw={"help": "show a Windows notification when a newer version is here (start and open run this)"})
     s = add("usage", flags=("--json",), kw={"help": "the daily use counts sent to the person who invited you: "
                                                     "status (what would be sent), on or off"})
     s.add_argument("way", nargs="?", default="status", choices=("status", "on", "off"))
@@ -98,8 +99,8 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--desktop", default="", help="also make the shortcuts: the Desktop folder")
     s.add_argument("--programs", default="", help="also make the shortcuts: the Start menu Programs folder")
     add("dashboard", flags=("--json", "--quick"))
-    s = add("option", flags=("--plan", "--json"), kw={"help": "add or remove an app's optional add-on (the backup "
-                                                           "brain): python -m suite option jarvis backup_brain add"})
+    s = add("option", flags=("--plan", "--json"), kw={"help": "add or remove an app's optional add-on (control "
+                                                           "mode): python -m suite option jarvis control_mode add"})
     s.add_argument("part")
     s.add_argument("option")
     s.add_argument("way", choices=("add", "remove"))
@@ -439,7 +440,13 @@ def _run(args, ctx, world, io) -> int:
             ctx.access.refresh_if_lapsed()
         ok, words = (status.start_part if cmd == "start" else status.stop_part)(ctx, part)
         say(words)
+        if cmd == "start":
+            notice.later(ctx)
         return 0 if ok else 1
+
+    if cmd == "notice":
+        notice.run(ctx)
+        return 0
 
     if cmd == "activate" and args.json:
         return _activate_json(ctx, io)
@@ -664,7 +671,9 @@ def _window_command(args, ctx, world, io) -> int:
     if cmd == "todo":
         return manage.run_todo(ctx, args.part, args.item, say)
     if cmd == "open":
-        return manage.open_part(ctx, args.part, say)
+        code = manage.open_part(ctx, args.part, say)
+        notice.later(ctx)
+        return code
     if cmd == "icons":
         made = manage.icons.write_icons(ctx.parts, Path(args.out)) if args.out else manage.make_icons(ctx)
         print(js(made) if args.json else f"{len(made)} icons made.")
@@ -802,14 +811,22 @@ def _update(args, ctx, world, say) -> int:
     if not todo:
         say(updates.BY_HAND)
         return 1
-    code = 0
+    code, updated = 0, False
     for p in todo:
         try:
             tag = updates.update_part_open(world, p, say, again=args.again,
                                            have=ctx.state.part(p.id).get("release") or p.version)
             if tag:
+                updated = True
                 ctx.state.set_part(p.id, release=tag)
         except updates.UpdateError as err:
             say(str(err))
             code = 1
+    installed = [p.id for p in ctx.selected()]
+    if updated and installed:
+        # what the pack update runs after its copy: the new release's setup steps and packages, done ones skipped
+        def apply(*_):
+            return main(["apply", "--select", ",".join(installed)], world, root=str(ctx.layout.root),
+                        suite_dir=ctx.layout.suite_dir)
+        code = _install_over(ctx, say, installer=apply)(world, None, None) or code
     return code

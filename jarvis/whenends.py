@@ -465,9 +465,7 @@ class World:
 
     def _last_steps(self) -> list:
         last = getattr(getattr(_hooks, "app", None), "_last_cmd", None) or {}
-        if last.get("tool") != "steps":
-            return [last]
-        return (last.get("args") or {}).get("steps") or []
+        return (last.get("args") or {}).get("steps") or [last]       # the small agent's screen_task has them too
 
     def say(self, text: str, error: bool = False) -> None:
         if _hooks is None:

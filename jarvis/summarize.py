@@ -32,7 +32,6 @@ Off until `enable()` (app._startup); tests pass fakes and temp folders.
 from __future__ import annotations
 
 import html
-import json
 import logging
 import math
 import re

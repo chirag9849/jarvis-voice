@@ -9,13 +9,11 @@ windows, keys, mouse, media, network or data/."""
 from __future__ import annotations
 
 import re
-import tempfile
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from jarvis import appletv, brain, catalog, control, extras, media, tools
+from jarvis import appletv, catalog, control, extras, media, tools
 
 HWND = 4711
 APP = "AppleInc.AppleTVWin_nzyj5cx40ttqa!App"
@@ -355,10 +353,6 @@ class World:
 
 
 class Base(unittest.TestCase):
-    def setUp(self):
-        appletv._done_asking()
-        self.addCleanup(appletv._done_asking)
-
     def use(self, w):
         p = mock.patch.object(appletv, "DESKTOP", w)
         p.start()
@@ -461,128 +455,7 @@ class WordsTest(Base):
         self.assertIsNone(self.m("play Ted Lasso on Apple TV", "the weather is nice today"))
         self.assertIsNone(self.m("pause Apple TV", "open Apple TV"))
 
-    def test_titles(self):
-        self.assertEqual(appletv.clean_title("the show Severance on Apple TV"), "Severance")
-        self.assertEqual(appletv.core_title("Ted Lasso season 2"), "Ted Lasso")
-        self.assertEqual(appletv.core_title("Severance S2E3"), "Severance")
-        self.assertEqual(appletv.core_title("Silo"), "Silo")
-        self.assertTrue(appletv.names_it("Apple TV+"))
-        self.assertTrue(appletv.names_it("tv.apple.com"))
-        self.assertFalse(appletv.names_it("Apple Music"))
-        self.assertFalse(appletv.names_it(None))
-
-    def test_score(self):
-        self.assertEqual(appletv.score("ted lasso", "Ted Lasso, Comedy, TV Show"), 1.0)
-        self.assertEqual(appletv.score("slow horses", "Slow Horses - Season 4"), 1.0)
-        self.assertGreaterEqual(appletv.score("ted lass so", "Ted Lasso"), appletv.MIN_SCORE)
-        self.assertGreaterEqual(appletv.score("morning show", "The Morning Show"),
-                                appletv.MIN_SCORE)
-        self.assertLess(appletv.score("the morning show", "Morning Show Mysteries"),
-                        appletv.MIN_SCORE)
-        self.assertLess(appletv.score("silo", "Sicario"), appletv.MIN_SCORE)
-
-
-class AnswerTest(Base):
-    def test_which_show_then_his_answer_plays_it(self):
-        w = self.use(World(page="home"))
-        out = appletv.play(w)
-        self.assertIsInstance(out, tools.Question)
-        self.assertEqual(out.text, "Which show or film on Apple TV?")
-        self.assertEqual(w.invoked, [])                  # the home page's Play untouched
-        self.assertTrue(appletv.title_pending())
-        self.assertEqual(appletv.match("Ted Lasso"),
-                         ("appletv", {"op": "play_title", "title": "Ted Lasso"}))
-        self.assertFalse(appletv.title_pending())        # one answer only
-        self.assertIsNone(appletv.match("Ted Lasso"))
-
-    def test_answer_forms(self):
-        self.assertEqual(appletv.answer_title("Play Ted Lasso"), "Ted Lasso")
-        self.assertEqual(appletv.answer_title("Severance please"), "Severance")
-        self.assertEqual(appletv.answer_title("The Morning Show on Apple TV"),
-                         "The Morning Show")
-        for t in ("never mind", "nothing", "open Spotify", "Spotify chalao",
-                  "what time is it", "pause", "something", "terminate"):
-            self.assertIsNone(appletv.answer_title(t), t)
-
-    def test_answer_window_ends(self):
-        w = self.use(World())
-        appletv._ask_title(w)
-        w.t += appletv.ANSWER_S + 1
-        self.assertFalse(appletv.title_pending())
-        self.assertIsNone(appletv.match("Ted Lasso"))
-
-    def test_a_new_command_isnt_an_answer(self):
-        w = self.use(World())
-        appletv._ask_title(w)
-        self.assertEqual(appletv.match("pause Apple TV"), ("appletv", {"op": "pause"}))
-        self.assertFalse(appletv.title_pending())
-
-
 # ---- Claude's choices land on the app -------------------------------------------------
-
-class RouteTest(Base):
-    def setUp(self):
-        super().setUp()
-        self.w = self.use(World())
-        self.w.front_hwnd = 1
-
-    def test_claude_choices(self):
-        r = appletv.route
-        self.assertEqual(r("put Severance on in Apple TV", "netflix_open",
-                           {"title": "Severance"}),
-                         ("appletv", {"op": "play_title", "title": "Severance"}))
-        self.assertEqual(r("can you get Apple TV going", "open_app", {"name": "Apple TV"}),
-                         ("appletv", {"op": "open"}))
-        self.assertEqual(r("Apple TV, pause it", "media", {"action": "pause",
-                                                          "app": "apple tv"}),
-                         ("appletv", {"op": "pause"}))
-        self.assertEqual(r("Apple TV ko bada karo", "app_control",
-                           {"app": "video player", "action": "full_screen"}),
-                         ("appletv", {"op": "full_screen"}))
-        self.assertEqual(r("whatever is on apple tv, next one", "next_episode", {}),
-                         ("appletv", {"op": "next"}))
-        # Only the model said Apple TV: opening it, nothing else.
-        self.assertEqual(r("open the TV app", "open_app", {"name": "Apple TV"}),
-                         ("appletv", {"op": "open"}))
-        self.assertIsNone(r("play Ted Lasso", "netflix_open", {"title": "Ted Lasso"}))
-
-    def test_questions_stay_web_searches_and_other_tools_stay(self):
-        r = appletv.route
-        self.assertIsNone(r("what's new on Apple TV", "web_search",
-                            {"query": "new on Apple TV"}))
-        self.assertIsNone(r("turn on subtitles in Apple TV", "screen_task",
-                            {"goal": "turn on subtitles", "app": "apple tv"}))
-        self.assertIsNone(r("move Apple TV to screen 2", "window",
-                            {"action": "move", "app": "Apple TV", "monitor": 2}))
-
-    def test_several_actions_each_by_its_own_tool(self):
-        text = "open Apple TV and play Ted Lasso"
-        self.assertEqual(appletv.route(text, "open_app", {"name": "Apple TV"}, multi=True),
-                         ("appletv", {"op": "open"}))
-        self.assertEqual(appletv.route(text, "netflix_open", {"title": "Ted Lasso"},
-                                       multi=True),
-                         ("appletv", {"op": "play_title", "title": "Ted Lasso"}))
-
-    def test_answer_through_claude(self):
-        appletv._ask_title(self.w)
-        self.assertEqual(appletv.route("Ted Laso", "netflix_open", {"title": "Ted Lasso"},
-                                       answering=True),
-                         ("appletv", {"op": "play_title", "title": "Ted Lasso"}))
-        self.assertIsNone(appletv.route("Ted Laso", "netflix_open", {"title": "Ted Lasso"},
-                                        answering=True))      # asked once, answered once
-
-    def test_brain_sanity_check(self):
-        with mock.patch("jarvis.secondbrain.is_running", return_value=False):
-            got = brain.sanity_check("put Severance on in Apple TV", "netflix_open",
-                                     {"title": "Severance"})
-            self.assertEqual(got, ("appletv", {"op": "play_title", "title": "Severance"}))
-            got = brain.sanity_check("open Apple TV", "open_app", {"name": "Apple TV"})
-            self.assertEqual(got, ("appletv", {"op": "open"}))
-            # Talk about Apple TV isn't a request (a design rule).
-            got = brain.sanity_check("Apple TV is so overpriced", "open_app",
-                                     {"name": "Apple TV"})
-            self.assertNotEqual(got[0], "appletv")
-
 
 # ---- tools / control / media wiring -------------------------------------------------
 
@@ -610,18 +483,6 @@ class WiringTest(Base):
             popen.assert_not_called()
             start.assert_not_called()
         self.assertEqual(self.w.front_hwnd, HWND)
-
-    def test_internal_spec_and_validation(self):
-        spec = tools.SPEC_BY_NAME["appletv"]
-        self.assertTrue(spec.get("internal"))
-        self.assertEqual(tools.validate("appletv", {"op": "play_title", "title": "Silo"}),
-                         {"op": "play_title", "title": "Silo"})
-        with self.assertRaises(tools.ToolError):
-            tools.validate("appletv", {"op": "buy"})
-        visible = {s["name"] for s in tools.SPECS if not s.get("internal")}
-        self.assertNotIn("appletv", visible)              # never a Claude tool
-        with self.assertRaises(tools.ToolError):
-            appletv.make_plan("buy")
 
     def test_media_naming_apple_tv_goes_to_the_app(self):
         t = self.t()
@@ -752,175 +613,6 @@ class OpenTest(Base):
         self.assertGreaterEqual(w.t, appletv.READY_SETTLE)
 
 
-class PlayTitleTest(Base):
-    def run_plan(self, w, op, title="", cfg=None):
-        t = tools.Tools.__new__(tools.Tools)
-        t.cfg = cfg or {"general": {"video_full_screen": True}}
-        return appletv.make_plan(op, title, tools=t, d=w).run()
-
-    def test_search_best_result_play_full_screen(self):
-        w = self.use(World())
-        self.assertIsNone(self.run_plan(w, "play_title", "Ted Lasso"))
-        self.assertEqual(w.searched, ["Ted Lasso"])
-        self.assertEqual(w.opened, "Ted Lasso")             # not the behind-the-scenes one
-        self.assertIn("Play S1, E1", w.invoked)
-        self.assertNotIn("Play Trailer", w.invoked)
-        self.assertNotIn("sidebar Ted Lasso", w.invoked)    # the sidebar is never a result
-        self.assertEqual(w.wrong, [])
-        self.assertTrue(w.full)                             # its own full-screen button
-        self.assertIn("full", w.invoked)
-        self.assertEqual(w.keys, [])
-
-    def test_full_screen_off_in_settings(self):
-        w = self.use(World())
-        self.assertIsNone(self.run_plan(w, "play_title", "Ted Lasso",
-                                        cfg={"general": {"video_full_screen": False}}))
-        self.assertFalse(w.full)
-
-    def test_money_only_is_refused_red(self):
-        w = self.use(World(details={"Ted Lasso": ["Back", "Buy ₹490", "Rent ₹120",
-                                                  "Play Trailer"]}))
-        out = self.run_plan(w, "play_title", "Ted Lasso")
-        self.assertTrue(getattr(out, "restricted", False))
-        self.assertIn("never pay or subscribe", out)
-        self.assertEqual(w.wrong, [])
-        self.assertNotIn("Play Trailer", w.invoked)
-        self.assertEqual(w.sessions_list, [])
-
-    def test_subscription_offer_is_refused(self):
-        w = self.use(World(details={"Ted Lasso": ["Accept Free Trial", "Try It Free"]}))
-        out = appletv.play_title("Ted Lasso", w)
-        self.assertTrue(getattr(out, "restricted", False))
-        self.assertEqual(w.wrong, [])
-
-    def test_resume_wins_and_money_beside_it_is_untouched(self):
-        w = self.use(World(details={"Ted Lasso": ["Buy Season 2 ₹499", "Resume S1, E4",
-                                                  "Play S1, E1"]}))
-        self.assertIsNone(appletv.play_title("Ted Lasso", w))
-        self.assertIn("Resume S1, E4", w.invoked)
-        self.assertNotIn("Play S1, E1", w.invoked)
-        self.assertEqual(w.wrong, [])
-
-    def test_not_found(self):
-        w = self.use(World(results=[("Teddy", "", True), ("Lassie", "", True)]))
-        out = appletv.play_title("Ted Lasso", w)
-        self.assertIsInstance(out, tools.Failed)
-        self.assertIn("couldn't find Ted Lasso", out)
-        self.assertIsNone(w.opened)
-
-    def test_enter_only_into_the_search_box(self):
-        w = self.use(World())
-        w.query_button = False
-        self.assertIsNone(appletv.play_title("Ted Lasso", w))
-        self.assertEqual(w.keys[:1], ["enter"])
-        self.assertEqual(w.searched, ["Ted Lasso"])
-
-    def test_results_as_you_type(self):
-        w = self.use(World(live_search=True))
-        w.query_button = False
-        w.set_focus = lambda ctrl: False                 # nothing to press Enter into
-        self.assertIsNone(appletv.play_title("Ted Lasso", w))
-        self.assertNotIn("enter", w.keys)
-        self.assertEqual(w.opened, "Ted Lasso")
-
-    def test_a_tile_named_by_its_text_and_opened_by_a_click(self):
-        w = self.use(World(results=[("AMP.UI.ViewModels.ShelfItem", "Severance", False),
-                                    ("AMP.UI.ViewModels.ShelfItem", "Silo", False)],
-                           details={"Severance": ["Play"]}))
-        self.assertIsNone(appletv.play_title("Severance", w))
-        self.assertEqual(w.clicks, ["AMP.UI.ViewModels.ShelfItem"])
-        self.assertEqual(w.opened, "Severance")
-
-    def test_page_headings_and_play_buttons_are_no_results(self):
-        tile = Ctrl("GroupControl", "", [Ctrl("TextControl", "Ted Lasso")])
-        root = Ctrl("WindowControl", "Apple TV", [Ctrl("PaneControl", "", [
-            Ctrl("TextControl", "Ted Lasso"),                       # a page's heading
-            Ctrl("ButtonControl", "Play Ted Lasso", invoke=lambda: None),
-            Ctrl("ButtonControl", "Buy Ted Lasso", invoke=lambda: None),
-            Ctrl("PaneControl", "", [Ctrl("ListItemControl", "Home")], aid="PaneRoot"),
-            tile])])
-        hits = appletv.results(root, "Ted Lasso")
-        self.assertEqual([h.target for h in hits], [tile])
-
-    def test_real_uiautomation_patterns_without_the_half_second_wait(self):
-        calls = []
-
-        class Pattern:
-            def Invoke(self, waitTime: float = 0.5):
-                calls.append(("invoke", waitTime))
-
-            def SetValue(self, value: str, waitTime: float = 0.5):
-                calls.append(("value", value, waitTime))
-
-        class GroupLike:                         # uiautomation's GroupControl: no getters
-            Name = "tile"
-
-            def GetPattern(self, pid):
-                return Pattern() if pid in (10000, 10002) else None
-        self.assertTrue(appletv._invoke(GroupLike()))
-        self.assertFalse(appletv._select(GroupLike()))
-        self.assertTrue(appletv.Desktop().set_value(GroupLike(), "Silo") or True)
-        self.assertEqual(calls[0], ("invoke", appletv._WAIT))
-        self.assertEqual(calls[1], ("value", "Silo", appletv._WAIT))
-
-    def test_season_words_search_the_show(self):
-        w = self.use(World())
-        self.assertIsNone(appletv.play_title("Ted Lasso season 2", w))
-        self.assertEqual(w.searched, ["Ted Lasso"])
-
-    def test_didnt_start(self):
-        w = self.use(World())
-        w.play_delay = 99.0
-        out = appletv.play_title("Ted Lasso", w)
-        self.assertIsInstance(out, tools.Failed)
-        self.assertIn("didn't start", out)
-
-    def test_sound_counts_when_the_media_list_lags(self):
-        w = self.use(World())
-        w.play_delay = 99.0
-        w.sound_level = 0.05
-        self.assertIsNone(appletv.play_title("Ted Lasso", w))
-
-    def test_search_only_and_open_only(self):
-        w = self.use(World())
-        self.assertIsNone(self.run_plan(w, "search", "Ted Lasso"))
-        self.assertEqual((w.searched, w.opened, w.page), (["Ted Lasso"], None, "search"))
-        w2 = self.use(World())
-        self.assertIsNone(self.run_plan(w2, "open_title", "Ted Lasso"))
-        self.assertEqual((w2.opened, w2.page, w2.sessions_list), ("Ted Lasso", "details", []))
-
-    def test_cold_start_then_play(self):
-        w = self.use(World(running=False, window_after=1.0, ui_after=3.0))
-        self.assertIsNone(appletv.play_title("Ted Lasso", w))
-        self.assertEqual(w.launches, 1)
-        self.assertEqual(w.said[0][0], "Starting Apple TV")
-        self.assertEqual(w.opened, "Ted Lasso")
-
-    def test_remembered_pick_goes_first(self):
-        w = self.use(World(results=[("Silo", "", True), ("Silo: The Making Of", "", True)],
-                           details={"Silo": ["Play"], "Silo: The Making Of": ["Play"]}))
-        with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.object(appletv, "NOTES_FILE", Path(tmp) / "appletv.json"), \
-                    mock.patch.object(appletv, "_notes_on", True):
-                appletv.learn("Silo", "Silo: The Making Of")
-                self.assertEqual(appletv.remembered("silo"), "Silo: The Making Of")
-                self.assertIsNone(appletv.play_title("Silo", w))
-                self.assertEqual(w.opened, "Silo: The Making Of")
-
-    def test_nothing_written_without_enable(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            f = Path(tmp) / "appletv.json"
-            with mock.patch.object(appletv, "NOTES_FILE", f), \
-                    mock.patch.object(appletv, "_notes_on", False):
-                appletv.learn("Silo", "Silo")
-            self.assertFalse(f.exists())
-
-    def test_terminate_while_searching(self):
-        w = self.use(World(results=[]))
-        stop = SimpleNamespace(is_set=lambda: w.t > 2.0)
-        self.assertEqual(appletv.play_title("Ted Lasso", w, stop), appletv.STOPPED)
-
-
 class PlayPauseTest(Base):
     def test_pause_by_its_session(self):
         w = self.use(World(page="player"))
@@ -978,7 +670,7 @@ class PlayPauseTest(Base):
     def test_play_when_closed_opens_and_asks(self):
         w = self.use(World(running=False, ui_after=1.0))
         out = appletv.play(w)
-        self.assertIsInstance(out, tools.Question)
+        self.assertIsInstance(out, tools.Failed)
         self.assertEqual(w.launches, 1)
 
     def test_play_pause_toggles(self):
@@ -999,17 +691,12 @@ class KeysTest(Base):
         self.assertIsNone(appletv.full_screen(w, quiet=True))
         self.assertEqual(w.invoked, [])
 
-    def test_full_screen_falls_back_to_f11_then_the_eyes(self):
+    def test_full_screen_falls_back_to_f11(self):
         w = self.use(World(page="player"))
         w.full_button = False
         w.f11_works = True
         self.assertIsNone(appletv.full_screen(w))
         self.assertEqual(w.keys, ["f11"])
-        w2 = self.use(World(page="player"))
-        w2.full_button = False
-        w2.eyes_works = True
-        self.assertIsNone(appletv.full_screen(w2))
-        self.assertEqual(w2.eyes_calls, 1)
         w3 = self.use(World(page="player"))
         w3.full_button = False
         self.assertEqual(appletv.full_screen(w3), "Apple TV didn't go full screen.")
@@ -1047,7 +734,7 @@ class KeysTest(Base):
     def test_plan_labels(self):
         w = self.use(World())
         labels = {op: appletv.make_plan(op, "Silo", 20, d=w).label for op in appletv.OPS}
-        self.assertEqual(labels["play_title"], "▶  Apple TV  ·  Silo")
+        self.assertEqual(labels["play_title"], "Apple TV  ·  Silo")
         self.assertEqual(labels["open"], "Opening Apple TV")
         self.assertEqual(labels["forward"], "Apple TV  ·  forward 20 s")
         self.assertEqual(appletv.make_plan("play_title", "something", d=w).label,

@@ -656,18 +656,6 @@ def _type(name: str, enter: bool):
             return typer._type_secret(w, again[0], again[1], value, enter)
 
 
-def fits_here() -> list[Entry]:
-    """The saved ones for the password box in front, by the same checks as _type; nothing is
-    typed. None when the box or the page isn't right."""
-    if _not_now():
-        return []
-    with typer._com():
-        w = typer._w()
-        w.prepare()
-        got = _look(w)
-        return [] if isinstance(got, str) else [e for e in _vault().entries() if _fits(e, got[0])]
-
-
 def _which(picks: list[Entry], enter: bool):
     from .tools import Question
 

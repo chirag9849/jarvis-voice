@@ -1,12 +1,11 @@
-"""A rule he teaches wins over what a local lane learnt before it (full run 2026-12-22):
-the lanes answer before Claude, and only Claude reads his rules, so "when I say play
-Netflix, put it on the second screen" was saved, said to be saved, and never followed once
-"Play Netflix" was a habit. Made-up rules and history only."""
+"""A rule he teaches wins over a lane that answers before Claude (full run 2026-12-22): only
+Claude reads his rules, so "when I say open Spotify, put it on the second screen" was saved, said
+to be saved, and never followed once a lane took "Open Spotify". Made-up rules only."""
 import unittest
 from unittest import mock
 
-from jarvis import fastlane, memory
-from tests.test_habits import Lane, history, item, run, st, wired_app
+from jarvis import fastlane, memory, quicklane
+from tests.wired import item, run, st, wired_app
 
 
 def rules(*r):
@@ -14,24 +13,28 @@ def rules(*r):
 
 
 class TaughtRuleFirst(unittest.TestCase):
+    def setUp(self):
+        quicklane.enable({"enabled": True}, names=lambda: {"spotify": "Spotify"})
+        self.addCleanup(quicklane.enable, False)
+
     def asked(self, said, *r):
         a, mod = wired_app()
-        with Lane(history()), rules(*r):
-            run(a, mod, said)
+        with rules(*r):
+            run(a, mod, said, {"alt": said})
         return a.brain.decide.called
 
     def test_a_defined_phrase_goes_to_claude(self):
-        self.assertFalse(self.asked("Play Netflix."))
-        self.assertTrue(self.asked("Play Netflix.",
-                                   "When the user says play Netflix, open it on monitor 2"))
+        self.assertFalse(self.asked("Open Spotify."))
+        self.assertTrue(self.asked("Open Spotify.",
+                                   "When the user says open Spotify, open it on monitor 2"))
 
     def test_a_standing_rule_about_the_same_words(self):
-        self.assertTrue(self.asked("Play Netflix.", "Always play Netflix on monitor 2"))
+        self.assertTrue(self.asked("Open Spotify.", "Always open Spotify on monitor 2"))
 
-    def test_other_rules_leave_the_habit_alone(self):
+    def test_other_rules_leave_the_lane_alone(self):
         self.assertFalse(self.asked(
-            "Play Netflix.", "Always open Outlook on monitor 2",
-            "When the user says movie night, play Netflix on the projector",
+            "Open Spotify.", "Always open Outlook on monitor 2",
+            "When the user says movie night, open Spotify on the projector",
             "PC volume and Netflix volume are different"))
 
     def test_the_fast_lane_too(self):

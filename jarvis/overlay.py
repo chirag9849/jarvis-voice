@@ -1,9 +1,9 @@
 """The on-screen island that shows what Jarvis is hearing and doing.
 
-Since 2026-11-17 (owner: "liquid glass ... like a dynamic island, but at the bottom of my
-screen ... quite a bit smaller ... purplish gradient ... some animation"): a small glass
-pill at the bottom of the screen, drawn by jarvis.island, that springs open and closed
-and grows to fit what it shows, like the iPhone's Dynamic Island.
+Since 2026-11-17 (owner: "like a dynamic island, but at the bottom of my screen ... quite a
+bit smaller ... some animation"): a small box at the bottom of the screen, drawn by
+jarvis.island, that springs open and closed and grows to fit what it shows, like the
+iPhone's Dynamic Island.
 
 Tk has to run on the main thread. Every public method on Overlay is safe to call from any
 other thread: calls are queued and applied on the Tk thread.
@@ -30,7 +30,7 @@ import numpy as np
 
 from . import control_tier, timing
 from . import keepoff
-from .island import THEME_NAMES, Island, State, dots_pill, spring
+from .island import THEME_NAMES, Island, State, dots_pill, ownlook, spring
 
 log = logging.getLogger("jarvis")
 
@@ -346,13 +346,13 @@ CHIPS = {"listening": "Listening", "working": "Working"}
 CARD_TITLES = {"step": "Waiting for \u201callowed\u201d",
                "money": "\u20b9 MONEY \u00b7 waiting for \u201callowed\u201d",
                "delete": "DELETE FOR GOOD \u00b7 waiting for \u201callowed\u201d",
-               "hand": "Your turn", "stopped": "Stopped.", "expired": "Time ran out"}
+               "stopped": "Stopped.", "expired": "Time ran out"}
 ASK_ALLOWED = 'Say "allowed" to do it, or "terminate"'
 # money and deleting for good: one word is not enough, `line` ends with what to say
 ASK_STOP = 'Or say "terminate"'
 SAY = " Say: "
-HAND_BACK = "Type it yourself, I'll carry on."
 STOPPED_HOLD_S = 1.0    # late calls of the stopped run can't cover "Stopped." this long
+NOTICE_S = 1.5          # "Control mode is on" stands this long, then only the logo is left
 
 
 def plain_line(text: str) -> str:
@@ -372,7 +372,7 @@ class _Answer:
     def __init__(self, text: str, choices: tuple = (), question: bool = False,
                  timeout: float | None = None):
         self.text, self.choices, self.question = text, choices, question
-        self.card = ""          # "step" / "money" / "delete" / "hand" / "stopped" / "expired"
+        self.card = ""          # "step" / "money" / "delete" / "stopped" / "expired"
         self.ask = ""           # a card's second line
         self.seconds = 0.0      # a permission's time to live
         self.page = 0
@@ -438,55 +438,35 @@ def update_layered(hwnd, img, x: int, y: int) -> bool:
         user32.ReleaseDC(None, screen_dc)
 
 
+# The [overlay] config key: false = never keep the box out of screen captures.
+CAPTURE_KEY = ownlook.CAPTURE_KEY if ownlook else "out_of_captures"
+
+
 def _settings_file():
     from .config import DATA_DIR
     return DATA_DIR / "settings.json"
 
 
 def _saved_theme(cfg: dict) -> str:
-    import json
-    try:
-        name = json.loads(_settings_file().read_text(encoding="utf-8")).get("theme")
-    except Exception:
-        name = None
-    if not isinstance(name, str):
-        name = None
-    name = name or cfg.get("theme", "glass")
-    return name if name in THEME_NAMES else "glass"
+    from .config import load_dict
+    name = load_dict(_settings_file()).get("theme")
+    name = name if name and isinstance(name, str) else cfg.get("theme", "sui")
+    return name if name in THEME_NAMES else "sui"
 
 
 def _save_theme(name: str) -> None:
-    """Remember the theme in data/settings.json. A broken file (not JSON, not an object)
-    starts again from the defaults instead of blocking every later save (stress test
-    2026-11-18: once it was corrupt, "switch theme" was never remembered again); the
-    broken one is kept as settings.json.bad."""
-    import json
-    import logging
-    log = logging.getLogger("jarvis")
+    """Remember the theme in data/settings.json."""
+    from .config import save_setting
     try:
-        f = _settings_file()
-        data = {}
-        if f.exists():
-            try:
-                data = json.loads(f.read_text(encoding="utf-8"))
-            except Exception:
-                data = None
-            if not isinstance(data, dict):
-                log.warning("settings: %s isn't readable; starting it again", f.name)
-                try:
-                    f.replace(f.with_name(f.name + ".bad"))
-                except OSError:
-                    pass
-                data = {}
-        data["theme"] = name
-        f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(json.dumps(data), encoding="utf-8")
+        save_setting(_settings_file(), "theme", name)
     except Exception:
-        log.warning("settings: couldn't save the theme", exc_info=True)
+        import logging
+        logging.getLogger("jarvis").warning("settings: couldn't save the theme", exc_info=True)
 
 
 class Overlay:
     FAST_MS, SLOW_MS = 16, 42        # frame time while morphing / while settled (~24 fps)
+    LOGO_MS = 1000 // Island.LOGO_FPS
     boxes = 0                        # goes up when the box changes (Jarvis.held_by)
 
     def __init__(self, cfg: dict):
@@ -511,7 +491,7 @@ class Overlay:
         self._shimmer_at = -10.0
         self._shake_at = -10.0                   # the restricted box's shake (shake_dx)
         self._page_t0 = 0.0                      # when the current text appeared (paging)
-        self._dark = True             # dark text on the light glass, until it reads dark
+        self._dark = True             # dark text on a light box, until it reads dark
         self._t0 = time.monotonic()
         self.rect = (0, 0, 0, 0)     # last on-screen island position, physical pixels
         self.width = 0
@@ -587,7 +567,7 @@ class Overlay:
         self._q.put(("identify", (monitors, seconds)))
 
     def set_theme(self, name: str) -> str:
-        """"glass", "sui" or "next"; remembered across restarts. Returns the new theme."""
+        """A name from THEME_NAMES or "next"; remembered across restarts. Returns the new theme."""
         if name in THEME_NAMES:
             new = name
         else:                                    # "next": the other one
@@ -596,12 +576,14 @@ class Overlay:
         _save_theme(new)
         return new
 
-    _steady = None           # control mode: the small box shown while nothing else is
-    _steady_up = False
+    _steady = None           # control mode: its words; a logo stays while nothing else is up
+    _steady_up = False       # the notice or the logo is what the box shows now
+    _notice_until = 0.0
 
     def steady(self, text: str | None) -> None:
-        """Control mode is on: a small box stays whenever the box would be hidden, so it is
-        always plain that Jarvis listens. None: as before."""
+        """Control mode is on: the box says `text` for NOTICE_S, then shrinks to a small
+        moving logo that stays whenever the box would be hidden, so it is always plain that
+        Jarvis listens. None: as before."""
         self._put("steady", (text,))
 
     # ---- written answers, questions, control mode's state (2026-12-22) ------------
@@ -613,16 +595,9 @@ class Overlay:
         inside its box instead of replacing it."""
         self._put("answer", (text,))
 
-    def answer_add(self, piece: str) -> None:
-        """The next piece of an answer that is still arriving (the first one opens it)."""
-        self._q.put(("answer_add", (piece,)))     # masked once joined, not by piece
-
     def answer_next(self) -> None:
         """"More": the next page (brings a faded answer back)."""
         self._put("answer_turn", (1,))
-
-    def answer_back(self) -> None:
-        self._put("answer_turn", (-1,))
 
     def hold(self) -> None:
         """Keep the answer up: no page turning, no fading, until clear() or a new one."""
@@ -642,11 +617,6 @@ class Overlay:
         self._put("card", ("delete" if for_good else "money" if money else "step",
                            line, ASK_STOP if money or for_good else ASK_ALLOWED.replace("allowed", control_tier.ask_word(), 1),
                            float(seconds)))
-
-    def hand_over(self, what: str = "") -> None:
-        """His turn (a password, a code, a CAPTCHA); stays until clear() or the next
-        card or answer."""
-        self._put("card", ("hand", what, HAND_BACK, 0.0))
 
     def stopped(self, done: str = "", not_done: str = "") -> None:
         """"Stopped.": whole in the very next frame, over anything, no animation."""
@@ -716,27 +686,26 @@ class Overlay:
             hwnd = user32.GetParent(self.root.winfo_id())
             make_layered(hwnd)
             self._hwnd_cache = hwnd
-            # Live glass: Jarvis reads what's behind the island each frame to blur and
-            # bend it. Keeping the island itself out of screen captures makes that work
-            # (and keeps it out of the eyes' screenshots). Side effect: it doesn't show
-            # in screenshots or recordings. `overlay.live_glass = false` turns this off.
+            # The box stays out of screen captures: out of the eyes' screenshots, and a
+            # look that reads what's behind it never sees itself. Side effect: it doesn't
+            # show in screenshots or recordings. `overlay.<CAPTURE_KEY> = false` turns it off.
             self._live = False
-            if self.cfg.get("live_glass", True):
+            if self.cfg.get(CAPTURE_KEY, True):
                 try:
                     self._live = bool(user32.SetWindowDisplayAffinity(
                         wintypes.HWND(hwnd), 0x11))                 # WDA_EXCLUDEFROMCAPTURE
                 except Exception:
                     self._live = False
             import logging
-            logging.getLogger("jarvis").info("island: theme %s, live glass %s", self.theme,
-                                             "on" if self._live else "off")
+            logging.getLogger("jarvis").info("island: theme %s, out of captures %s", self.theme,
+                                             "yes" if self._live else "no")
         return self._hwnd_cache
 
     def shows_in_shares(self) -> bool:
         """Should the box show in screen shares and recordings this time? `overlay
         in_screen_shares`: "calls" (default: while a call has the mic, Meet or Zoom),
         "always" or "never" (design note 19:2x: "make it so that it's visible on
-        Google Meets or Zoom Meets"; it was always kept out of captures for live glass)."""
+        Google Meets or Zoom Meets"; it was always kept out of captures)."""
         mode = str(self.cfg.get("in_screen_shares", "calls")).lower()
         if mode in ("always", "never"):
             return mode == "always"
@@ -746,12 +715,12 @@ class Overlay:
             return False
 
     def _capture_mode(self) -> None:
-        """Each time the box appears: in captures (no live glass, which reads the screen
-        and would see itself) or out of them with live glass, as shows_in_shares says."""
+        """Each time the box appears: in captures or out of them, as shows_in_shares
+        says."""
         hwnd = self._hwnd()
         if self._kept_out:
             return
-        live = bool(self.cfg.get("live_glass", True)) and not self.shows_in_shares()
+        live = bool(self.cfg.get(CAPTURE_KEY, True)) and not self.shows_in_shares()
         if live == getattr(self, "_live", False) and \
                 getattr(self, "_capture_set", None) is not None:
             return
@@ -764,8 +733,8 @@ class Overlay:
         if getattr(self, "_capture_set", None) != self._live:
             import logging
             logging.getLogger("jarvis").info(
-                "island: %s", "out of screen captures, live glass" if self._live else
-                "shows in screen shares (a call is on), plain glass")
+                "island: %s", "out of screen captures" if self._live else
+                "shows in screen shares (a call is on)")
         self._capture_set = self._live
 
     _poll_failed: frozenset = frozenset()    # kinds of failure already logged
@@ -823,7 +792,8 @@ class Overlay:
         return lay.w, lay.h
 
     def _set(self, **kw) -> None:
-        if self._steady_up:
+        back = self._steady_up or self.st.mode == "logo"
+        if back:
             self._steady_up = False
             self._fit(*screen(self._where()))    # it has been up for long: his screen now
         kw.setdefault("restricted", False)       # red only for the restricted message
@@ -834,6 +804,8 @@ class Overlay:
             setattr(self.st, k, v)
         if not self._visible or self._hiding is not None:
             self._show()
+        elif back:
+            self._dots_open()
         timing.shown(self.st.mode)
 
     def _show(self) -> None:
@@ -874,6 +846,11 @@ class Overlay:
             return
         if self._answer_up:
             return self._aside(note=text or "")
+        if self._steady_up:                      # an order without "Hey Jarvis": open for it
+            if text:
+                self._set(mode="listening", status="Listening", text=text, action="",
+                          error=False, dim_text=True)
+            return
         if self.st.mode not in ("listening", "thinking") or not self._visible:
             return
         self.st.text, self.st.dim_text = text or "", True
@@ -935,16 +912,18 @@ class Overlay:
 
     def _do_steady(self, text: str | None) -> None:
         was, self._steady = self._steady_up, text
-        if text and (was or not self._visible or self._hiding is not None):
-            self._show_steady()
+        if text and not self._answer_up:
+            self._set(mode="message", status="Control mode", text=text, action="",
+                      error=False, dim_text=True)
+            self._steady_up, self._notice_until = True, time.monotonic() + NOTICE_S
         elif not text and was:
             self._steady_up = False
             self._do_hide(threading.Event())
 
-    def _show_steady(self) -> None:
-        self._set(mode="message", status="Control mode", text=self._steady, action="",
-                  error=False, dim_text=True)
-        self._steady_up = True
+    def _show_logo(self) -> None:
+        self._set(mode="logo", status="", text="", action="", error=False, dim_text=False)
+        self._steady_up, self._notice_until = True, 0.0
+        self._dots_close()                       # the other screens' "..." are for an order
 
     def _do_hide(self, done: threading.Event) -> None:
         if self._answer_up:                      # an answer outlives the action that hid it
@@ -954,7 +933,7 @@ class Overlay:
         self._control_up = False
         if self._steady:
             if not self._steady_up:
-                self._show_steady()
+                self._show_logo()
             done.set()
             return
         if not self._visible:
@@ -975,21 +954,6 @@ class Overlay:
         if text.startswith("Stopped."):          # the stop's report: at once, over anything
             return self._do_stopped(text[len("Stopped."):].strip(), "")
         self._open_answer(_Answer(text))
-
-    def _do_answer_add(self, piece: str) -> None:
-        from .redact import mask
-        a = self._ans
-        if a is not None and a.card and self._answer_up:
-            return                               # a late stream must not cover a card
-        if a is None or a.question or a.card:
-            return self._open_answer(_Answer(mask(piece)))
-        a.text = mask(a.text + piece)
-        a.fed = time.monotonic()
-        if not self._answer_up:                  # it faded during a long gap: back, same page
-            a.page_t0 = a.fed
-            self._answer_show()
-        else:
-            self._answer_refresh()
 
     def _do_question(self, text: str, choices: tuple, timeout: float | None) -> None:
         self._open_answer(_Answer(text, choices, question=True, timeout=timeout))
@@ -1048,7 +1012,8 @@ class Overlay:
         self._answer_show()
 
     def _answer_show(self) -> None:
-        if self._steady_up or self._control_up:
+        back = self._steady_up or self._control_up or self.st.mode == "logo"
+        if back:
             self._steady_up = self._control_up = False
             self._mon = _monitor(self._where())
             self._fit(*screen(self._where()))    # up for long: his screen now
@@ -1058,6 +1023,8 @@ class Overlay:
         self.st = State("answer", status, extra=self._answer_extra())
         if not self._visible or self._hiding is not None:
             self._show()
+        elif back:
+            self._dots_open()
         timing.shown(self.st.mode)
 
     def _answer_extra(self) -> dict:
@@ -1166,8 +1133,6 @@ class Overlay:
             self._answer_fade()
 
     def _card_tick(self, a: _Answer, now: float) -> None:
-        if a.card == "hand":
-            return
         if a.seconds:                            # waiting for "allowed"
             if now < a.until:
                 return self._answer_refresh()
@@ -1243,13 +1208,19 @@ class Overlay:
     def _render(self) -> None:
         isl = self.island
         # The spring overshoots a little: never past the screen (2026-11-18, long text).
-        w = min(max(isl.h0, round(self._w)), self.work[2] - self.work[0] - 2 * isl.pad)
-        h = min(max(round(isl.h0 * 0.6), round(self._h)),
+        logo = self.st.mode == "logo"
+        w = min(max(isl.logo_d if logo else isl.h0, round(self._w)),
+                self.work[2] - self.work[0] - 2 * isl.pad)
+        h = min(max(isl.logo_d if logo else round(isl.h0 * 0.6), round(self._h)),
                 self.work[3] - self.work[1] - 2 * isl.pad)
         t = time.monotonic() - self._t0
         sh = (time.monotonic() - self._shimmer_at) / 0.7
         self.st.level += (self._level - self.st.level) * 0.35
-        p, m = isl.pad, isl.margin
+        if logo:
+            self._level *= 0.8                   # nothing says when he stopped: it dies away
+        if self._box is not None:                # a look a second is enough to keep 44 px off it
+            self._box.every = 1.0 if logo else keepoff.EVERY_S
+        p = isl.pad
         left, top, right, bottom = self.work
         fw, fh = w + 2 * p, h + 2 * p
         x = left + (right - left - fw) // 2 + shake_dx(time.monotonic() - self._shake_at,
@@ -1259,19 +1230,16 @@ class Overlay:
         cx, cy = keepoff.clear_of(x + p, y + p, w, h, self._text_box(), self.work, round(12 * self.s))
         x, y = cx - p, cy - p
         behind = None
-        if getattr(self, "_live", False) and self.theme == "glass":   # Sui is solid
-            try:
-                from PIL import Image
-
-                from .eyes import capture
-                behind = Image.fromarray(capture((x + p - m, y + p - m,
-                                                  x + p + w + m, y + p + h + m)))
-            except Exception:
-                behind = None
-        img = isl.frame(self.st, w, h, t, opacity=self._op,
-                        shimmer=sh if 0 <= sh <= 1 else -1, lay=self._layout,
-                        backdrop=behind, dark_text=self._dark)
-        # Text colour follows the glass, with a margin so it doesn't flicker over video.
+        # the logo never reads the screen: a capture for every frame would not be cheap
+        if ownlook and not logo and getattr(self, "_live", False) and self.theme == ownlook.NAME:
+            behind = ownlook.behind(isl, x, y, w, h)         # that look shows it; Sui is solid
+        if logo and w == h == isl.logo_d and self._hiding is None and self._op == self._op_target:
+            img = isl.logo(t, self.st.level, self._op)
+        else:
+            img = isl.frame(self.st, w, h, t, opacity=self._op,
+                            shimmer=sh if 0 <= sh <= 1 else -1, lay=self._layout,
+                            backdrop=behind, dark_text=self._dark)
+        # Text colour follows the box, with a margin so it doesn't flicker over video.
         lum = getattr(isl, "last_luminance", 0.7)
         if self._dark and lum < 0.50:
             self._dark = False
@@ -1300,6 +1268,8 @@ class Overlay:
         try:
             if self._visible:
                 self._answer_tick(time.monotonic())
+                if self._steady_up and self._notice_until and time.monotonic() >= self._notice_until:
+                    self._show_logo()
                 self._follow(time.monotonic())
                 tw, th = self._target()
                 if self._hiding is not None:      # shrink back into a small pill
@@ -1319,7 +1289,8 @@ class Overlay:
                             else max(self._op_target, self._op - step))
                 moving = (abs(self._w - tw) > 0.5 or abs(self._h - th) > 0.5
                           or abs(self._vw) > 1 or self._op != self._op_target)
-                delay = self.FAST_MS if moving else self.SLOW_MS
+                delay = (self.FAST_MS if moving else
+                         self.LOGO_MS if self.st.mode == "logo" else self.SLOW_MS)
                 if self._hiding is not None and self._op <= 0.0:
                     user32.ShowWindow(self._hwnd(), SW_HIDE)
                     self._dots_close()
@@ -1339,7 +1310,7 @@ class Overlay:
     # ---- the "..." on the other screens (a design rule) --------------------------------
 
     def _dots_open(self) -> None:
-        if not self.cfg.get("other_screens", False):
+        if not self.cfg.get("other_screens", False) or self.st.mode == "logo":
             return
         try:
             if getattr(self, "_dots", None) is None:
@@ -1365,7 +1336,7 @@ class Overlay:
     _mon, _away_since, _looked = None, None, 0.0
 
     def _follow(self, now: float) -> None:
-        """Control mode's box is up for long: it goes along to the screen that is worked on, else only the dots are
+        """Control mode's logo or box is up for long: it goes along to the screen that is worked on, else only the dots are
         there. An answer he may be reading stays, and so does the box of a single command."""
         if not (self._steady or self._control_up) or self._answer_up or self._hiding is not None or \
                 now - self._looked < 0.25:

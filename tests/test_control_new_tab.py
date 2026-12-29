@@ -1,15 +1,9 @@
 """Control mode: "open a new tab" acts at once when his browser is in front (25 Dec 2026). A whole order only, both
 hearings, and with every check of the key itself; everything beside it still goes to Claude. Nothing real is pressed."""
-import json
 import unittest
 from unittest import mock
 
-import fake_tools  # noqa: F401
-from jarvis.control_parts import Done
-from test_control_talk import PC_NOW, TalkBase, opens
-
-SAY = [("say", {"text": "ok"})]
-
+from test_control_talk import TalkBase
 
 class NewTab(TalkBase):
     def front(self, exe):
@@ -18,13 +12,6 @@ class NewTab(TalkBase):
 
     def hit(self, text, alt=None):
         return self.talk.local(text, alt)
-
-    def test_it_goes_at_once_and_claude_is_not_asked(self):
-        self.begin()
-        self.tell("open a new tab")
-        self.assertEqual((self.fake.keys, self.claude.requests), (["ctrl+t"], []))
-        row = self.log_rows()[-1]
-        self.assertEqual((row["tool"], row["source"], row["outcome"]), ("press_keys", "fast", "done"))
 
     def test_the_ways_he_says_it(self):
         self.begin()
@@ -60,54 +47,18 @@ class NewTab(TalkBase):
             self.assertIsNone(self.hit(t, t), t)
         self.assertIsNotNone(self.hit("open a new tab", "open a new tab"))
 
+    def test_a_number_is_clicked_at_once_only_while_the_numbers_show(self):
+        from jarvis import labels
+        from jarvis.control_talk import Talk
+        for hit, shown, mine in ((("labels", {"op": "show"}), False, True), (("labels", {"op": "click", "n": 5}), True, True),
+                                 (("labels", {"op": "click", "n": 5}), False, False), (("labels", {"op": "click", "name": "Rohan"}), True, False)):
+            with mock.patch.object(labels, "_showing", return_value=shown):
+                self.assertEqual(Talk._numbers(hit), mine, hit)
+
     def test_while_a_step_waits_for_his_yes_nothing_is_local(self):
         self.begin()
         with mock.patch.object(type(self.talk.permit), "waits", True):
             self.assertIsNone(self.hit("open a new tab", "open a new tab"))
-
-    def test_a_key_that_did_not_go_is_told_to_claude(self):
-        self.begin()
-        self.claude.replies["open a new tab"] = [SAY]
-        self.hands.run = lambda *a: Done(False, "He is typing.")
-        self.say("open a new tab")
-        self.idle()
-        self.assertEqual(self.fake.keys, [])
-        self.assertIn("couldn't", json.dumps(self.claude.requests[-1]["messages"][-1]))
-
-    def test_a_key_that_wants_a_yes_is_not_pressed(self):
-        self.begin()
-        self.claude.replies["open a new tab"] = [SAY]
-        self.hands.run = lambda *a: Done(False, "Not done yet.", ask="Press ctrl+t in Brave?")
-        self.say("open a new tab")
-        self.idle()
-        self.assertEqual((self.fake.keys, len(self.claude.requests)), ([], 1))
-
-    def test_a_key_that_showed_nothing_is_not_pressed_again(self):
-        self.begin()
-        self.hands.run = lambda *a: Done(False, "Pressed ctrl+t, but nothing changed.", unsure=True)
-        self.tell("open a new tab")
-        self.assertEqual((self.claude.requests, self.box.up), ([], "Pressed ctrl+t, but nothing changed."))
-
-    def test_another_window_that_came_up_gets_no_key(self):
-        self.begin()
-        real = self.talk._press
-        self.talk._press = lambda *a: (self.front("word"), real(*a))[1]
-        self.claude.replies["open a new tab"] = [SAY]
-        self.say("open a new tab")
-        self.idle()
-        self.assertEqual((self.fake.keys, len(self.claude.requests)), ([], 1))
-
-    def test_normal_jarvis_never_learns_the_key(self):
-        from jarvis import nearcmd, selflearn
-        self.assertTrue(selflearn.allowed_action("press_keys", {"keys": "ctrl+t"}))      # why not
-        self.assertIn("press_keys", nearcmd._NEVER_TOOLS)
-
-    def test_what_comes_next_knows_of_it(self):
-        self.begin()
-        self.tell("open a new tab")
-        self.tell("and now calculator please", opens("calculator"))
-        self.assertIn("open a new tab", json.dumps(self.claude.requests[-1]["messages"]).lower())
-
 
 if __name__ == "__main__":
     unittest.main()

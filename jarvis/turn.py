@@ -30,6 +30,8 @@ NUMBER_EXTRA_S = 0.3
 MORE = {"aur", "ko", "ka", "ki", "ke", "par", "pe", "se", "mein", "wala", "wali", "wale",
         "then", "into", "onto", "about", "but", "not", "don't", "dont", "no", "wait",
         "actually", "nahi", "nahin", "um", "uh", "umm", "called", "named", "his", "her"}
+# An order that is only its verb: the thing it is about is still to come ("Shift ...", "Now make ...").
+_VERBS = {"make", "shift", "move", "change", "switch", "launch", "bring"}
 _NUM = (r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|"
         r"twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)")
 # A number still waiting for its unit: "timer for 20 (minutes)", "remind me at 7 (30)".
@@ -149,12 +151,22 @@ def closed(text: str | None, other: str | None = None) -> bool:
     return oth is not None and fastlane._same(req, oth)
 
 
+def fuller(live: str | None, cloud: str | None) -> str:
+    """The live hearing with more of his words: this PC's own often lacks the last one when he stops. Not
+    for "Play." or a question ("what is it set to?"): those are whole, and never wait for it."""
+    from .split import QUESTION
+    c = _words(cloud).split()
+    more = len(c) > len(_words(live).split()) and c[-1] != "play" and c[0] not in QUESTION and \
+        not cloud.rstrip().endswith("?")
+    return cloud if more else live or ""
+
+
 def extra(text: str | None, dangling=(), smart: bool = True) -> float:
     """Seconds to wait on top of [stt] min_silence after these words."""
     w = _words(text).split()
     if not w:
         return 0.0
-    if w[-1] in dangling or (smart and len(w) > 1 and w[-1] in MORE):
+    if w[-1] in dangling or len(w) <= 2 and w[-1] in _VERBS or w[-2:] == ["a", "new"] or (smart and len(w) > 1 and w[-1] in MORE):
         return LONG_EXTRA_S
     if smart and _OPEN_NUMBER.search(" ".join(w)):
         return NUMBER_EXTRA_S

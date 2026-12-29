@@ -96,6 +96,10 @@ for phase, k in plan:
     shimmer = k / 14 if phase == "done" and k < 14 else -1
     frames.append(place(bg, isl, st, t, w=max(isl.min_w, round(width)), shimmer=shimmer))
 gif = OUT / "demo.gif"
+# One palette, no dithering: a smaller file. Its random-looking bytes can still read as a
+# blocked word to the publish scan; if that flags demo.gif, change the colour count.
+palette = frames[-1].quantize(128)
+frames = [f.quantize(palette=palette, dither=Image.Dither.NONE) for f in frames]
 frames[0].save(gif, save_all=True, append_images=frames[1:], duration=round(1000 / FPS),
                loop=0, optimize=True)
 print(gif, frames[0].size, len(frames), "frames")

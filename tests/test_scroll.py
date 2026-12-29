@@ -8,6 +8,8 @@ import os
 import unittest
 from unittest import mock
 
+import numpy as np
+
 from jarvis import catalog, extras, scroll, tools
 
 D1 = {"direction": "down", "pages": 1, "amount": "page"}
@@ -44,6 +46,22 @@ class Words(unittest.TestCase):
                   "scroll it up", "keep scrolling up", "page up", "go up a page",
                   "upar scroll karo", "scroll upar karo"]:
             self.check(s, args("up"))
+
+    def test_sideways(self):
+        for s in ["scroll right", "Scroll to the right.", "scroll right a page", "daayen scroll karo", "scroll right right now"]:
+            self.check(s, args("right"))
+        for s in ["scroll left", "scroll this to the left", "scroll baayen karo"]:
+            self.check(s, args("left"))
+        self.check("scroll right a bit", args("right", amount="bit"))
+        self.check("scroll left twice", args("left", pages=2))
+
+    def test_right_is_not_always_a_direction(self):
+        for s in ["scroll right now", "Scroll right now, please.", "scroll down right now"]:
+            self.check(s, args())
+        for s in ["scroll left right", "scroll down right", "scroll right away", "that scroll is right", "scroll to the right song",
+                  "is that right", "what's left"]:
+            self.assertIsNone(scroll.match(s), s)
+        self.assertIsNone(scroll.match("scroll right", "scroll left"))
 
     def test_page_keys(self):
         for s in ["page down", "Page down.", "press page down", "go down a page",
@@ -162,6 +180,21 @@ class FakeWin:
         self.calls.append(("sleep", s))
 
 
+class Row(FakeWin):
+    """A row of 5 pages that goes sideways where it is drawn."""
+    at = 0
+
+    def wheel(self, notches, sideways=False):
+        super().wheel(notches)
+        self.sideways = sideways
+        self.at = max(0, min(4, self.at + (1 if notches > 0 else -1)))
+        return abs(notches)
+
+    def picture(self, box):
+        self.box = box
+        return np.full((4, 4, 3), self.at, np.uint8)
+
+
 class Run(unittest.TestCase):
     def setUp(self):
         p = mock.patch.object(scroll, "_gaming", lambda: False)
@@ -184,6 +217,25 @@ class Run(unittest.TestCase):
         w = FakeWin(rect=(0, 0, 800, 1300))
         self.assertEqual(scroll.run("up", 1, "page", win=w), "Scrolled up.")
         self.assertEqual(w.wheels, [11])                   # 0.85 * 1300 / 100 = 11.05
+
+    def test_sideways_where_the_pointer_is(self):
+        w = Row(cursor=(700, 800))
+        self.assertEqual(scroll.run("right", 2, "page", win=w), "Scrolled right 2 pages.")
+        self.assertEqual((w.wheels, w.sideways, w.cursor), ([16, 16], True, (700, 800)))      # 0.85 * 1920 / 100
+        self.assertEqual({c[2] for c in w.calls if c[0] == "wheel"}, {(700, 800)})
+        self.assertEqual(w.box, (0, 650, 1920, 950))
+        self.assertEqual(scroll.run("left", 1, "bit", win=w), "Scrolled left a bit.")
+        self.assertEqual(w.wheels[-1], -3)
+
+    def test_sideways_from_the_middle_when_the_pointer_is_elsewhere(self):
+        for w in (Row(cursor=(3000, 60)), Row(cursor=(50, 60), roots={(50, 60): 777})):
+            old = w.cursor
+            scroll.run("right", win=w)
+            self.assertEqual([c[2] for c in w.calls if c[0] == "wheel"], [(960, 500)])
+            self.assertEqual(w.cursor, old)
+
+    def test_sideways_says_when_nothing_moved(self):
+        self.assertIn("Nothing moved left", scroll.run("left", win=Row()))
 
     def test_dpi_scales_the_page(self):
         w = FakeWin(rect=(0, 0, 2560, 1800), dpi=144)      # 150%: 1200 logical px
@@ -283,6 +335,7 @@ class PlanShape(unittest.TestCase):
         self.assertIn("down 1 page", p.label)
         p = scroll.plan("scroll", {"direction": "sideways", "pages": "x", "amount": "huge"})
         self.assertIn("down 1 page", p.label)
+        self.assertIn("right 1 page", scroll.plan("scroll", {"direction": "right"}).label)
         self.assertIn("a bit", scroll.plan("scroll", {"amount": "bit"}).label)
         self.assertIsNone(scroll.plan("timer", {}))
 

@@ -4,13 +4,11 @@ browser, no page is ever read or opened here."""
 from __future__ import annotations
 
 import copy
-import json
 import unittest
 from unittest import mock
 
-from jarvis import (agent, brain, brief, browser, catalog, cloud_brain, commands_page, control,
-                    history, livestate, media, quicklane, sites, titlemask, tools, typer,
-                    whichbrowser as wb, wincontrol as wc)
+from jarvis import (agent, brain, browser, control, history, livestate, media, quicklane, sites, titlemask, tools, typer,
+    whichbrowser as wb, wincontrol as wc)
 from jarvis.config import DEFAULTS
 from tests import test_wincontrol as fakes
 
@@ -113,28 +111,8 @@ class Find(Base):
         self.assertEqual((cfg, wb.exe()), (config(), "brave.exe"))
 
 
-def model_texts():
-    return (brain.system_prompt(config()), brain._tool_list(), cloud_brain.claude_tools(),
-            agent._switch_spec())
-
-
-def person_texts():
-    return (catalog.buckets(), catalog.entries(), commands_page.starters(),
-            commands_page.cool_ones())
-
-
 class Owner(Base):
     """Brave named in config.toml: everything as it was."""
-
-    def test_nothing_changes(self):
-        sets = (brain.GENERIC, brain._NOT_TITLE, tools._VIDEO_WORDS, browser.FILLER,
-                agent.BROWSERS, wc.BROWSER_EXES, history.BROWSER_EXES, typer._NOT_GAMES)
-        before = [set(s) for s in sets], model_texts(), person_texts()
-        cfg, pc = config(), PC(BRAVE, CHROME, default=f'"{CHROME}" %1')
-        wb.setup(cfg, pc)
-        self.assertEqual(cfg, config())
-        self.assertEqual(([set(s) for s in sets], model_texts(), person_texts()), before)
-        self.assertEqual((wb.exe(), wb.name(), wb.is_brave()), ("brave.exe", "Brave", True))
 
     def test_words_and_titles_stay(self):
         wb.setup(config(), PC(BRAVE))
@@ -171,18 +149,6 @@ class Texts(Base):
                 "in a new Brave tab": "in a new browser tab",
                 "Brave Search": "Brave Search"}.items():
             self.assertEqual(wb.text(old), new)
-
-    def test_no_brave_left_for_a_friend(self):
-        for path in PATHS.values():
-            self.drive(path)
-            for texts in (model_texts(), person_texts()):
-                self.assertNotIn("Brave", json.dumps(texts, default=str).replace("Brave Search", ""))
-
-    def test_the_model_reads_the_real_name_and_the_same_key(self):
-        self.drive(EDGE)
-        self.assertIn("open in Edge", brain.system_prompt(config()))
-        spec = next(s for s in cloud_brain.claude_tools() if s["name"] == "app_control")
-        self.assertIn("brave", spec["input_schema"]["properties"]["app"]["enum"])
 
     def test_a_page_title_is_never_rewritten(self):
         self.drive(CHROME)

@@ -9,8 +9,7 @@ check dropped; at 20:49 the paid screen agent took ~30 s to type into the addres
 Earlier: "The goal was to make it fast and also kind of ... pre-recorded".
 
 A feature module (jarvis.extras): internal action `type_text {text, enter, where}`,
-reached by fixed phrases before Claude (`match`), after Claude (`asks`) and from a Claude
-screen_task / dictate for the same words (`from_model`, brain.sanity_check). No model, no
+reached by fixed phrases before Claude (`match`) and after Claude (`asks`). No model, no
 paid call, no graphics card: UI Automation, Windows OCR and SendInput.
 
 The phrases (whole requests only, rule 27; the words come from his request only):
@@ -85,7 +84,8 @@ import re
 import time
 from dataclasses import dataclass, field
 
-from . import whichbrowser
+from . import whichbrowser, winfocus
+from .extras import cancelled
 
 log = logging.getLogger("jarvis")
 
@@ -97,7 +97,7 @@ DEFAULTS = {
     "ocr": True,               # browsers: look for a search box on the page with OCR
     "settle_s": 0.12,          # after a click / SetFocus, before reading the focus
     "focus_wait_s": 0.6,       # how long the focus may take to arrive in the box
-    "check_s": 0.4,            # how long to wait for the typed words to show
+    "check_s": 0.8,            # how long to wait for the typed words to show
     "front_settle_s": 0.25,    # after bringing a named app to the front
     "blind": True,             # no box found: type into the window in front anyway
 }
@@ -119,9 +119,9 @@ MOVED = "The cursor moved to another box, so I didn't type."
 SECRET_BOX = "That's a password, code or payment box, and I never type there."
 SECRET_WORDS_MSG = "I never type passwords, codes or card details."
 PUBLIC_MSG = "That box posts in public (a comment, post or review), and I never post."
-MAIL_TYPE = "That's mail: I only type in its search box. Ask me to draft an email instead."
 TOO_LONG = "That's too long to type at once. Wispr Flow is better for long text."
 BLOCKED_KEYS = "Windows didn't let me type there (it may be an admin window)."
+UNSEEN = ", but I couldn't see a text box there"
 NOT_OPEN = "{app} isn't open."
 NOT_FRONT = "I couldn't bring {app} to the front."
 PLAYER = ("That's a media player: typing there would press its shortcuts. Click a text "
@@ -595,63 +595,6 @@ def asks(text: str) -> tuple[str, dict] | None:
     return _decide(text)
 
 
-MODEL_TOOLS = ("screen_task", "dictate", "answer", "ask", "web_search")
-_TYPE_VERB = re.compile(r"\b(?:type|typing|typed|write|enter|input|fill|likho|likh)\b", re.I)
-_GOAL_TYPE = re.compile(r"^\W*(?:type|enter|write|input|fill(?:\s+in)?|put)\b", re.I)
-_QUOTED = re.compile(r"[\"“](?P<q>[^\"”]{1,300})[\"”]")
-_QUOTED1 = re.compile(r"(?<![^\W_])['‘](?P<q>[^'’]{1,300}?)['’](?![^\W_])")
-_GOAL_WORDS = re.compile(r"^\W*(?:type|enter|write|input|fill(?:\s+in)?|put)\s+(?P<q>.+?)"
-                         r"\s+(?:into|in|on)\s+(?:the|this|a)\b", re.I)
-_ENTER_ANY = re.compile(r"\b(?:press|hit|tap)\s+(?:the\s+)?enter\b|\band\s+(?:then\s+)?"
-                        r"(?:search|enter|send it|submit)\b|\benter\s+(?:dabao|daba do)\b",
-                        re.I)
-
-
-def _span_in(text: str, words: str) -> str | None:
-    """`words` as they stand in his own request (his case and spelling), or None."""
-    toks = re.findall(r"[^\W_]+", words or "")
-    if not toks:
-        return None
-    rx = re.compile(r"(?<![^\W_])" + r"[\W_]+".join(map(re.escape, toks)) + r"(?![^\W_])",
-                    re.I)
-    m = rx.search(text or "")
-    return text[m.start():m.end()] if m else None
-
-
-def from_model(text: str, tool: str, args: dict | None, second: str | None = None
-               ) -> tuple[str, dict] | None:
-    """brain.sanity_check: Claude sent "type X" to the screen agent (or Wispr Flow, an
-    answer, a web search): his words go into the box here instead. The words always come
-    from his request: the goal's quoted text must stand in his words ("open Prime Video
-    and type Hunger Games" is a step of several). None when off or not a typing request."""
-    if not _on or tool not in MODEL_TOOLS:
-        return None
-    got = _decide(text)
-    if got is not None:
-        return _agree(got, second) if second and _decide(second) is not None else got
-    if tool not in ("screen_task", "dictate"):
-        return None
-    goal = " ".join(str((args or {}).get("goal") or "").split())
-    if tool == "screen_task" and (not _GOAL_TYPE.match(goal) or (args or {}).get("message")):
-        return None
-    if not _TYPE_VERB.search(text or ""):
-        return None
-    m = _QUOTED.search(goal) or _QUOTED1.search(goal) or _GOAL_WORDS.match(goal)
-    span = _span_in(text, m.group("q")) if m else None
-    if not span:
-        return None
-    words = _words_of(span)
-    if SECRET_WORDS.search(text):
-        return "type_text", {"text": words, "enter": bool(_ENTER_ANY.search(text)),
-                             "where": "", "secret": True}
-    if not words or _NOT_WORDS.match(words) or _DICTATE.match(words) or \
-            _OTHER_FLOW.match(words) or _TO_PERSON.search(text) or \
-            _NAVIGATE.search(text) or _APP_DEST.search(" " + _clean(text)):
-        return None
-    where = "search" if re.search(r"\bsearch\s+(?:box|bar|field)\b", text, re.I) else ""
-    return "type_text", {"text": words, "enter": bool(_ENTER_ANY.search(text)), "where": where}
-
-
 # ---- the box --------------------------------------------------------------------------------
 
 AI_HOSTS = ("chatgpt.com", "chat.openai.com", "claude.ai", "gemini.google.com",
@@ -685,6 +628,22 @@ def _host(url: str) -> str:
 
 def _on_host(host: str, sites) -> bool:
     return any(host == s or host.endswith("." + s) for s in sites)
+
+
+# What has the cursor and surely takes no text. Not here: grids (Excel's cells do), panes and documents.
+_NOT_TEXT = frozenset(f"{t}Control" for t in (
+    "Button", "CheckBox", "Hyperlink", "Image", "List", "ListItem", "Menu", "MenuBar", "MenuItem", "RadioButton",
+    "ScrollBar", "Slider", "Tab", "TabItem", "ToolBar", "Tree", "TreeItem"))
+
+
+def takes_text() -> bool | None:
+    """Does what has the cursor now take text? None: nobody can tell, or typing is off."""
+    if not _on:
+        return None
+    with _com():
+        w = _w()
+        f = w.focused()
+        return False if (f or {}).get("type") in _NOT_TEXT else editable(f, w.exe(int(w.foreground() or 0))) or None
 
 
 def editable(f: dict | None, exe: str = "") -> bool:
@@ -898,13 +857,6 @@ def placeholders(targets: list, ctx: Ctx) -> list:
 
 # ---- the run ------------------------------------------------------------------------------------
 
-def _cancelled() -> bool:
-    try:
-        return bool(_hooks is not None and _hooks.cancelled())
-    except Exception:
-        return False
-
-
 def _context(w) -> Ctx | str:
     from . import agent
     hwnd = int(w.foreground() or 0)
@@ -1053,7 +1005,7 @@ def _value_has(value, text: str) -> bool:
 def _type(w, ctx: Ctx, f: dict, kind: str, text: str, enter: bool) -> str:
     """Type into the box that has the focus now (it must still be `f`), then check."""
     from .agent import page_host
-    if _cancelled():
+    if cancelled(_hooks):
         return ""
     if not w.same_window(int(w.foreground() or 0), ctx.hwnd):
         return CHANGED
@@ -1091,7 +1043,7 @@ def _type(w, ctx: Ctx, f: dict, kind: str, text: str, enter: bool) -> str:
         return (f"I typed \"{words}\", but the box doesn't show it"
                 + (", so I didn't press Enter." if enter else ". Check the box."))
     if enter:
-        if _cancelled():
+        if cancelled(_hooks):
             return f"Typed \"{words}\"."
         if not w.same_window(int(w.foreground() or 0), ctx.hwnd) or \
                 not same_box(w.focused(), f):
@@ -1117,7 +1069,7 @@ def _type_secret(w, ctx: Ctx, f: dict, text: str, enter: bool) -> str:
         return BLOCKED_KEYS
     log.info("typer: a password into a password box (%s), enter=%s", ctx.exe, enter)
     if enter:
-        if _cancelled():
+        if cancelled(_hooks):
             return TYPED_SECRET
         if not w.same_window(int(w.foreground() or 0), ctx.hwnd) or \
                 not same_box(w.focused(), f):
@@ -1248,12 +1200,27 @@ def _blind_refusal(w, ctx: Ctx) -> str | None:
     return None
 
 
+def _took(w, ctx: Ctx, words: str) -> bool | None:
+    """Did the keys arrive in a box? None: what has the cursor doesn't tell."""
+    f = None
+
+    def ok() -> bool:
+        nonlocal f
+        f = w.focused()
+        if not _focus_in(w, ctx, f) or not editable(f, ctx.exe) and f.get("type") not in _NOT_TEXT:
+            return True                          # nobody can tell: no waiting
+        return editable(f, ctx.exe) and (f.get("value") is None or _value_has(f["value"], words))
+    if not winfocus.seen(ok, float(_cfg.get("check_s", 0.8)), w.sleep):
+        return False
+    return _focus_in(w, ctx, f) and editable(f, ctx.exe) and f.get("value") is not None or None
+
+
 def _type_blind(w, ctx: Ctx, text: str, enter: bool, said_enter: bool = False,
                 secret: bool = False):
     """No box seen: the keys go to the window in front as they are (design note:
-    "whichever active window is there ... it should type there"). Unchecked: the box
-    can't be read."""
-    if _cancelled():
+    "whichever active window is there ... it should type there"), and the line says what
+    was seen of them (28 Dec 2026: never "Typed" when nothing took them)."""
+    if cancelled(_hooks):
         return ""
     if not w.same_window(int(w.foreground() or 0), ctx.hwnd):
         return CHANGED
@@ -1266,21 +1233,25 @@ def _type_blind(w, ctx: Ctx, text: str, enter: bool, said_enter: bool = False,
     place = _place(ctx)
     log.info("typer: %d characters typed blind into %s in %d ms, enter=%s", len(words),
              ctx.exe, round((time.perf_counter() - ctx.t0) * 1000), enter)
+    took = None if secret else _took(w, ctx, words)
+    if took is False:
+        return f"I pressed the keys for \"{words}\", but no text box in {place} took them. Click the box first."
+    unseen = "" if took else UNSEEN
     if secret:
         from .redact import DOTS
         words = DOTS                      # never in the reply or a question
     if not enter:
-        return f"Typed \"{words}\" in {place}."
+        return f"Typed \"{words}\" in {place}{unseen}."
     if ctx.page == "chat":
         return _send_confirm(ctx, words, None)
     if _run_box(ctx) and not said_enter:
         return f"Typed \"{words}\"." + NO_RUN
-    if _cancelled():
-        return f"Typed \"{words}\" in {place}."
+    if cancelled(_hooks):
+        return f"Typed \"{words}\" in {place}{unseen}."
     if not w.same_window(int(w.foreground() or 0), ctx.hwnd):
         return f"Typed \"{words}\", but the window changed, so I didn't press Enter."
     w.enter()
-    return f"Typed \"{words}\" in {place} and pressed Enter."
+    return f"Typed \"{words}\" in {place} and pressed Enter{unseen}."
 
 
 def press_enter(times: int = 1):
@@ -1298,6 +1269,8 @@ def press_enter(times: int = 1):
             return "There's no window in front to press Enter in."
         if ctx.page == "blocked":
             return Restricted(ctx.why or "I never press Enter there.")
+        if no := winfocus.admin_line(ctx.hwnd, _place(ctx), "press Enter in it. Press it there yourself."):
+            return no
         if _run_box(ctx) and not _free():
             return NO_RUN.strip()
         f = w.focused()
@@ -1475,6 +1448,8 @@ def run(text: str, enter: bool = False, where: str = "", app: str = "",
         if target and not (w.same_window(ctx.hwnd, target) or
                            w.same_window(target, ctx.hwnd)):
             return CHANGED
+        if no := winfocus.admin_line(ctx.hwnd, _place(ctx), "type in it. Type it there yourself."):
+            return no
         if ctx.page == "blocked":
             return Restricted(ctx.why or SECRET_BOX)
         box, no = _from_focus(w, ctx, where)

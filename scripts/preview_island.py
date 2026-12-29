@@ -1,7 +1,7 @@
-"""Renders the island on made-up backgrounds (no real screen): previews/island_glass.png
-(states on three backgrounds + a 3x close-up of the edge) and previews/island_wave.gif
-(listening, then a result). The backgrounds have straight lines and text so the lensing
-at the edge shows.
+"""Renders the island on made-up backgrounds (no real screen): previews/island_<theme>.png
+(states on three backgrounds + a 3x close-up of the edge) and previews/island_<theme>.gif
+(listening, then a result). The backgrounds have straight lines and text, so whatever a
+look does with what is behind it shows.
 
     .venv\\Scripts\\python scripts\\preview_island.py [--scale 1.25]
 """
@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -23,7 +23,7 @@ island.use_open_fonts()      # Linux / macOS: an open font in place of Segoe UI
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--scale", type=float, default=1.25)
-ap.add_argument("--theme", default="glass", choices=["glass", "sui"])
+ap.add_argument("--theme", default="sui", choices=island.THEME_NAMES)
 ap.add_argument("--long", action="store_true",
                 help="only the long-text cases (2026-11-18): a 1920 x 1080 made-up screen, "
                      "previews/island_long_<theme>_<scale>.png")
@@ -36,7 +36,7 @@ small_f = island.font(round(11 * s), "regular")
 
 def backdrop(w: int, h: int, kind: int) -> Image.Image:
     """A bright web page, a dark video frame, a colourful picture: all with straight
-    lines and text, which bend at the glass's edge."""
+    lines and text."""
     y, x = np.mgrid[0:h, 0:w].astype(np.float32)
     if kind == 0:
         img = np.full((h, w, 3), 247, np.float32)

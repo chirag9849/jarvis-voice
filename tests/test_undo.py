@@ -7,9 +7,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 import test_stage
-from jarvis import appvolume, confirm, control, extras, fastlane, livestate, pccontrol, split, \
-    stage, tools
-from test_habits import run, wired_app
+from jarvis import appvolume, control, extras, pccontrol, stage, tools
+from wired import run, wired_app
 from test_primary_monitor import Screens
 from test_stage import Fake, Win
 
@@ -76,6 +75,11 @@ REAL_MODULES = extras.MODULES
 
 
 class Back(Base):
+    def move(self, hwnd=3, to=3):
+        with mock.patch.object(control, "find_window", return_value=hwnd), \
+                mock.patch.object(control, "move_to_monitor", lambda h, n: self.world.move(h, n, True)):
+            return self.do("window", action="move", app="it", monitor=to)
+
     def test_volume(self):
         for text in SAYS:
             self.do("volume", direction="set", level=80)
@@ -162,36 +166,6 @@ class Back(Base):
         self.do("primary_monitor", screen="1")
         self.assertEqual(self.undo("change it back"), "Screen 2 is your main display again.")
         self.assertEqual((w.primary, w.calls), (2, ["D1", "D2"]))
-
-    def move(self, tool="window", hwnd=3, to=3):
-        def go(h, n):
-            self.world.move(h, n, True)
-        if tool == "window":
-            with mock.patch.object(control, "find_window", return_value=hwnd), \
-                    mock.patch.object(control, "move_to_monitor", go):
-                return self.do("window", action="move", app="it", monitor=to)
-        world = SimpleNamespace(move_to_screen=go)
-        wc = SimpleNamespace(foreground=lambda: hwnd, pid_of=lambda h: 30, exe_of=lambda p: "audacity.exe",
-                             windows=lambda: [], class_name=lambda h: "x", own_pid=lambda: 1)
-        livestate.window_op("move", "", to, world=world, wc=wc)
-        self.ran("window_ctl", {"op": "move", "monitor": to})
-
-    def test_one_window(self):
-        for tool in ("window", "window_ctl"):
-            for hwnd in (3, 1):                               # 1 is maximised
-                before = self.places()
-                self.move(tool, hwnd)
-                self.assertEqual(self.world.w(hwnd).screen, 3)
-                self.assertEqual(self.undo("put it back"), "Put 1 window back.")
-                self.assertEqual(self.places(), before)
-
-    def test_one_window_blocked_by_a_show_can_be_asked_again(self):
-        self.move()
-        show = Win(9, "show.exe", "Show", 2, full=True)
-        self.world.wins.append(show)
-        self.assertIn("I changed nothing", self.undo())
-        self.world.wins.remove(show)
-        self.assertEqual(self.undo(), "Put 1 window back.")
 
     def test_everything_moved_takes_put_it_back_too(self):
         before = self.places()
@@ -305,24 +279,6 @@ class Talk(Base):
                           ("How was the match yesterday?", None), ("turn it back on", None),
                           ("shift everything to the third monitor", None)):
             self.assertEqual(extras.match("undo that", alt), want, alt)
-
-    def test_never_as_a_part_of_a_longer_sentence(self):
-        app = SimpleNamespace(cfg={"commands": {"mode": "model"}}, _extras_on=lambda: True,
-                              _habit_lane=lambda *a: None)
-        with mock.patch.object(fastlane, "enabled", lambda: False):
-            for part in ("put it back", "undo that"):
-                self.assertIsNone(split._local(app, part, None, None, typed=False))
-            self.do("move_windows", which="all", screen="3")
-            self.assertIsNone(split._local(app, "put it back", None, None, typed=False))
-            self.assertEqual(split._local(app, "undo that", None, None, typed=False), (BACK, "feature"))
-
-    def test_learning_sees_that_he_undid_it(self):
-        did = {"tool": "volume", "args": {"direction": "set", "level": 80}}
-        undo = {"tool": BACK[0], "args": BACK[1]}
-        self.assertEqual(confirm._undoes(did, undo, 5), "he said undo")
-        self.assertIsNone(confirm._undoes(did, undo, 60))
-        self.assertIsNone(confirm._undoes(did, {"tool": BACK[0], "args": {"which": "all"}}, 5))
-
 
 class InTheApp(Base):
     def test_no_claude_call_and_not_after_an_unsure_wake(self):

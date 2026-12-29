@@ -90,6 +90,16 @@ class OpenModeTests(unittest.TestCase):
         self.world.http_handler = lambda method, url, body, headers: HttpReply(
             200, json.dumps(self.release()).encode() if "api.github.com" in url else archive)
 
+    def test_an_open_update_runs_the_releases_new_setup_step(self):
+        old, new = ["python", "scripts/get.py"], ["python", "scripts/get.py", "--later"]
+        data = write_part(self.root, "jarvis", source={"github": "someone/jarvis-voice"}, version="v1.0", setup=[old])
+        self.assertEqual(run_cli(["apply", "--select", "jarvis"], self.world, self.root)[0], 0)
+        self.serve({"repo-abc/suite.json": json.dumps({**data, "setup": [old, new]})})
+        self.world.ran.clear()
+        code, out = run_cli(["update"], self.world, self.root)
+        self.assertEqual(code, 0, out)
+        self.assertEqual([r["argv"][1:] for r in self.world.ran if "scripts/get.py" in r["argv"]], [new[1:]])
+
     def test_a_release_for_another_part_or_with_a_broken_suite_json_changes_nothing(self):
         part = make_ctx(self.root, self.world, self.root / "suite").part("jarvis")
         good = json.loads((part.folder / "suite.json").read_text())

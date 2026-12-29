@@ -7,7 +7,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from jarvis import brain, playlists, quicklane, spotify, tools
+from jarvis import playlists, quicklane, spotify, tools
 
 LIKED = "Liked Songs"
 # Made-up lists known by name, in place of the files' own lists ("Meetha Paani" is heard
@@ -143,61 +143,13 @@ class LoadListsTest(unittest.TestCase):
                          {"Your All-Time Top Songs", "My Shazam Tracks"})
 
 
-class AfterClaudeTest(unittest.TestCase):
-    def check(self, said, tool, args, **kw):
-        return brain.sanity_check(said, tool, args, **kw)
-
-    def test_claudes_search_of_all_spotify_becomes_the_list(self):
-        self.assertEqual(self.check("Play Echo from my light songs.", "spotify_play",
-                                    {"query": "Echo", "kind": "track"}),
-                         ("playlist_song", want("Echo", LIKED)))
-
-    def test_claudes_spelling_is_a_second_try(self):
-        got = self.check("Play Kesaria in Hindi.", "spotify_play",
-                         {"query": "Kesariya", "kind": "track"})
-        self.assertEqual(got, ("playlist_song",
-                               {"song": "Kesaria", "list": "Hindi", "also": "Kesariya"}))
-
-    def test_other_choices_for_the_same_words(self):
-        for tool, args in (("spotify_resume", {}), ("ask", {"question": "Which Echo?"}),
-                           ("screen_task", {"goal": "play Echo from liked songs"}),
-                           ("media", {"action": "play"})):
-            self.assertEqual(self.check("Play Echo from my liked songs.", tool, args)[0],
-                             "playlist_song", tool)
-
-    def test_whole_list_and_numbers_stay_as_they_were(self):
-        self.assertEqual(self.check("Play my liked songs.", "spotify_play",
-                                    {"query": "liked songs", "kind": "playlist"})[0],
-                         "spotify_play")
-        self.assertEqual(self.check("Play the third song on my liked songs.", "spotify_play",
-                                    {"query": "liked songs", "kind": "playlist"})[0],
-                         "pick_song")
-
-    def test_another_step_of_the_same_request_is_left_alone(self):
-        self.assertEqual(self.check("Open WhatsApp and play Echo from my liked songs",
-                                    "open_app", {"name": "WhatsApp"}, multi=True)[0],
-                         "open_app")
-
-    def test_talk_to_someone_else_stays_ignored(self):
-        self.assertEqual(self.check("He told me to play Echo from my liked songs.",
-                                    "ignore", {})[0], "ignore")
-
-    def test_the_words_ask_for_it(self):
-        self.assertTrue(brain.has_evidence("playlist_song", "play echo from my liked songs"))
-        self.assertTrue(brain.starts_playback("playlist_song", {}))
-
-
 class LaneTest(unittest.TestCase):
-    def test_the_local_lane_takes_it_before_habits(self):
-        from jarvis import app, habits
+    def test_the_quick_lane_takes_it(self):
+        from jarvis import app
         fake = SimpleNamespace(_extras_on=lambda: False)
         entry = {}
-        with mock.patch.object(quicklane, "enabled", return_value=True), \
-                mock.patch.object(habits, "enabled", return_value=True), \
-                mock.patch.object(habits, "decide",
-                                  return_value=("spotify_play", {"query": "Echo"})):
-            got = app.Jarvis._habit_lane(fake, "Play Echo from my liked songs.", None, None,
-                                         entry)
+        with mock.patch.object(quicklane, "enabled", return_value=True):
+            got = app.Jarvis._quick_lane(fake, "Play Echo from my liked songs.", None, entry)
         self.assertEqual(got, ("playlist_song", want("Echo", LIKED)))
         self.assertTrue((entry.get("quick") or {}).get("hit"))
 

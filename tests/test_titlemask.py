@@ -233,17 +233,6 @@ class Wiring(unittest.TestCase):
         wc.add_app(500, 10, "notepad.exe", "password: hunter2zebra - Notepad")
         return wc, FakeLS(wc)
 
-    def test_the_block_for_claude(self):
-        livestate.forget()
-        self.addCleanup(livestate.forget)
-        wc, ls = self.pc()
-        snap = livestate.snapshot(ls, budget_s=2)
-        text = snap.text()
-        self.clean(text)
-        for part in ("is your code - Gmail", "Asha:", "Lo-fi 1998 - YouTube", "WhatsApp:"):
-            self.assertIn(part, text)
-        self.assertEqual(snap.tabs[0].title, GMAIL)               # his words meet the real one
-
     def test_the_block_is_the_same_without_secrets(self):
         tab = livestate.Tab("t1", "Lo-fi 1998 - YouTube", "youtube", True, True, "w1", 1, 1)
         win = livestate.Window("w1", "Word", "winword.exe", "Plan 2027.docx - Word", 2, False, True, 1, 1)
@@ -342,18 +331,6 @@ class History(unittest.TestCase):
         self.assertIn("2. Cooking rice 1998 (", asked[0])
 
 
-class SecondTry(unittest.TestCase):
-    def test_a_failure_that_names_a_tab_carries_no_code_to_claude(self):
-        from jarvis import second_try
-        failed = RuntimeError(f"I couldn't close {GMAIL}")
-        failed.tried = [f"close the tab {GMAIL}"]
-        text = second_try.build_prompt("close the mail tab", "close_tab", {}, failed)
-        self.assertNotIn("482913", text)
-        self.assertIn("I couldn't close", text)
-        plain = second_try.build_prompt("x", "y", {}, RuntimeError("No video called lofi beats"))
-        self.assertIn("No video called lofi beats", plain)
-
-
 class YourCode(unittest.TestCase):
     def test_your_code_is_hidden_when_the_app_is_not_known(self):
         for text in ("Your code is 482913", "your Google code: 482 913", "aapka code 4821 hai",
@@ -430,10 +407,8 @@ class HisOwnWords(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "log.jsonl"
             j = SimpleNamespace(cfg={"commands": {"log": str(path)}})
-            with mock.patch("jarvis.patterns.enabled", return_value=False), \
-                    mock.patch("jarvis.selflearn.enabled", return_value=False):
-                app.Jarvis._log_command(j, {"t": "x", "heard": "the gate code is 739204", "outcome": "ignored"})
-                app.Jarvis._log_command(j, {"t": "x", "heard": "volume 30", "outcome": "30%"})
+            app.Jarvis._log_command(j, {"t": "x", "heard": "the gate code is 739204", "outcome": "ignored"})
+            app.Jarvis._log_command(j, {"t": "x", "heard": "volume 30", "outcome": "30%"})
             one, two = map(json.loads, path.read_text(encoding="utf-8").splitlines())
         self.assertEqual((one["heard"], two["heard"]), ("the gate code is [code hidden]", "volume 30"))
 
@@ -495,20 +470,15 @@ class EveryFileWithHisWords(unittest.TestCase):
         self.assertEqual(got, ["the gate code is [code hidden]", self.PLAIN, self.SAID])    # a note is his to keep
 
     def test_nothing_is_learned_from_half_a_line(self):
-        from jarvis import habits, learnlocal, patterns, selflearn
+        from jarvis import tg_buttons
         path = self.dir / "command_log.jsonl"
         rows = [titlemask.said({"t": "x", "heard": w, "tool": "media", "args": {}, "outcome": "done: x"}) for w in (self.SAID, self.PLAIN)]
         rows.append({"t": "x", "heard": "pair my phone", "outcome": "done: pairing code: [code hidden]"})
         path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
-        for read in (habits.read_jsonl, learnlocal._read_jsonl, patterns._rows):
-            self.assertEqual([r["heard"] for r in read(path)], [self.PLAIN, "pair my phone"], read)
+        self.assertEqual([r["heard"] for r in tg_buttons.read_jsonl(path)], [self.PLAIN, "pair my phone"])
         line = "2026-12-22 10:00:00,000 INFO telegram {!r} -> media {{'action': 'next'}}\n"
-        got = habits.telegram_rows([line.format("the gate code is [code hidden]"), line.format("next")])
+        got = tg_buttons.telegram_rows([line.format("the gate code is [code hidden]"), line.format("next")])
         self.assertEqual([r["heard"] for r in got], ["next"])
-        with mock.patch.object(selflearn, "_ON", True), mock.patch.object(selflearn, "_observe") as seen:
-            for w in (self.SAID, self.PLAIN):
-                selflearn.observe({"heard": w, "tool": "media"})
-        self.assertEqual([c[0][0]["heard"] for c in seen.call_args_list], [self.PLAIN])
 
 
 class IdentityNumbers(unittest.TestCase):

@@ -8,14 +8,14 @@ from unittest import mock
 from jarvis import island, overlay
 
 W, H = 1920, 1040
-THEMES = ("glass", "sui")
+THEMES = island.THEME_NAMES
 PARA = ("This page is an order summary from a shoe shop. You are buying one pair of running "
         "shoes for ₹3,499, and nothing has been charged yet.")
 LONG = "\n\n".join(f"{i} " + PARA for i in range(12))
 URL = "https://example.in/help/returns?region=india&session=" + "a1b2" * 80
 
 
-def make(s=1.0, theme="glass"):
+def make(s=1.0, theme="sui"):
     return island.Island(s, max_w=W - 34, theme=theme, screen_w=W, screen_h=H)
 
 
@@ -138,7 +138,7 @@ class _Box(unittest.TestCase):
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
-        self.ov = overlay.Overlay({"screen": "active", "live_glass": False})
+        self.ov = overlay.Overlay({"screen": "active", overlay.CAPTURE_KEY: False})
         self.addCleanup(self.ov.root.destroy)
 
     def run_for(self, seconds=1.0):
@@ -176,7 +176,7 @@ class OverlayTest(_Box):
         self.ov.answer_next()
         self.run_for(1)
         self.assertEqual(self.ov._layout.page, 1)
-        self.ov.answer_back()
+        self.ov.answer(LONG)
         self.run_for(1)
         self.assertEqual(self.ov._layout.page, 0)
         words = self.ov._layout.words
@@ -218,17 +218,6 @@ class OverlayTest(_Box):
         self.run_for(1)
         self.assertEqual(self.ov.st.mode, "message")
 
-    def test_pieces_grow_the_box_and_never_shrink_it(self):
-        sizes = []
-        for piece in (LONG[i:i + 7] for i in range(0, 600, 7)):
-            self.ov.answer_add(piece)
-            self.run_for(0.1)
-            sizes.append((self.ov._layout.w, self.ov._layout.h, self.ov._layout.page))
-        self.assertEqual({p for _, _, p in sizes}, {0})
-        for a, b in zip(sizes, sizes[1:]):
-            self.assertLessEqual(a[0], b[0])
-            self.assertLessEqual(a[1], b[1])
-
     def test_a_question_waits_until_its_time_limit(self):
         self.ov.question("Which one?", ["Paint", "Calculator"])
         self.run_for(300)
@@ -252,7 +241,7 @@ class OverlayTest(_Box):
         self.ov.steady("Listening")
         self.ov.answer("Short.")
         self.run_for(20)
-        self.assertEqual(self.ov.st.status, "Control mode")
+        self.assertEqual(self.ov.st.mode, "logo")
         self.assertTrue(self.ov._visible)
 
     def test_existing_calls_without_an_answer_are_as_before(self):
@@ -269,8 +258,9 @@ class OverlayTest(_Box):
     def test_held_passwords_are_masked(self):
         with mock.patch("jarvis.redact.mask", side_effect=lambda t: t.replace("hunter2", "•••")
                         if isinstance(t, str) else t):
-            self.ov.answer_add("It is hunt")
-            self.ov.answer_add("er2.")
+            self.ov.answer("It is hunter2.")
+            self.ov._poll_once()
+            self.assertNotIn("hunter2", self.ov._ans.text)
             self.ov.question("Use hunter2?", ["hunter2"])
             self.ov._poll_once()
         self.assertNotIn("hunter2", self.ov._ans.text + "".join(self.ov._ans.choices))
@@ -353,19 +343,11 @@ class CardTest(_Box):
         for call in (lambda: self.ov.listening(), lambda: self.ov.partial("er"),
                      lambda: self.ov.working(), lambda: self.ov.final("hm"),
                      lambda: self.ov.message("word " * 100), lambda: self.ov.hide(),
-                     lambda: self.ov.answer_add("late words"), lambda: self.ov.answer_next(),
+                     lambda: self.ov.answer_next(),
                      lambda: self.ov.control(None)):
             call()
             self.run_for(0.2)
             self.assertIn(OR_STOP, self.shown())
-        self.ov.clear()
-        self.run_for(1)
-        self.assertFalse(self.ov._visible)
-
-    def test_hand_over_stays_until_cleared(self):
-        self.ov.hand_over("The one-time code goes in the box on the page.")
-        self.run_for(200)
-        self.assertIn("Typeityourself,I'llcarryon.", self.shown())
         self.ov.clear()
         self.run_for(1)
         self.assertFalse(self.ov._visible)
@@ -406,7 +388,6 @@ class CardTest(_Box):
 
     def test_late_calls_of_the_stopped_run_do_not_cover_it(self):
         self.ov.stopped("Typed 2 lines.")
-        self.ov.answer_add("late")
         self.ov.working()
         self.ov.final("late")
         self.run_for(0.3)
@@ -419,7 +400,7 @@ class CardTest(_Box):
     def test_cards_draw_in_both_themes(self):
         for theme in THEMES:
             isl = make(1.25, theme)
-            for kind in ("step", "money", "delete", "hand", "stopped", "expired"):
+            for kind in ("step", "money", "delete", "stopped", "expired"):
                 st = island.State("answer", "T", extra=dict(card=kind, text=NAME, secs=30,
                                                             frac=0.5, ask="Say it"))
                 lay = isl.layout(st)

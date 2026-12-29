@@ -257,24 +257,6 @@ def video_tabs(query: str, lists: bool = False) -> list[dict]:
     return hits
 
 
-def open_videos_summary(limit: int = 8) -> str:
-    """One line for the AI model: the YouTube videos open in Brave, * = on screen, and
-    the YouTube list pages (searches, channels) apart, so a list isn't taken for a
-    video."""
-    hits = video_tabs("", lists=True)
-    videos = [h for h in hits if not h["list"]]
-    pages = [h for h in hits if h["list"]]
-    app = whichbrowser.name()                    # brain._tab_title_words reads "open in <it>"
-    out = (f"YouTube videos open in {app} (* = the tab on screen): " + " | ".join(
-        ("* " if h["selected"] else "") + h["title"] for h in videos[:limit])
-        if videos else f"No YouTube videos are open in {app}.")
-    if pages:
-        # Few words of its own: the brain reads words after "open in Brave" as titles.
-        out += " YouTube list pages, not videos: " + " | ".join(
-            ("* " if h["selected"] else "") + h["title"] for h in pages[:4]) + "."
-    return out
-
-
 def pick_tab(hits: list[dict]) -> dict | None:
     """The one the owner means: the tab showing in the Brave window used last, else the
     only match. None when it's a real choice between several."""
@@ -523,26 +505,7 @@ _YOUTUBE_NEVER = re.compile(r"account|studio|upload|premium|paid_memberships|sig
                             r"logout|signout|channel_switcher", re.I)
 
 
-def youtube_page_ok(hwnd: int) -> bool:
-    """Is that Brave window on a YouTube video page the eyes may click in? In full
-    screen the address bar is hidden: then only if YouTube is in the title."""
-    import ctypes
-
-    import uiautomation as auto
-    url = active_url(auto.ControlFromHandle(hwnd))
-    if not url:
-        buf = ctypes.create_unicode_buffer(300)
-        ctypes.windll.user32.GetWindowTextW(hwnd, buf, 300)
-        return sites.of_title(buf.value) == "youtube"     # its own title shape
-    path = re.split(r"[?#]", url, maxsplit=1)[0]
-    return bool(_YOUTUBE_OK.match(url)) and not _YOUTUBE_NEVER.search(path)
-
-
 _YOUTUBE_ANY = re.compile(r"^(?:https?://)?(?:www\.|m\.)?youtube\.com(?:[/?#]|$)", re.I)
-
-
-def is_youtube_page(url: str) -> bool:
-    return bool(_YOUTUBE_ANY.match(url or ""))
 
 
 def is_youtube_list(url: str) -> bool:
@@ -553,9 +516,10 @@ def is_youtube_list(url: str) -> bool:
         not _YOUTUBE_NEVER.search(path)
 
 
-def youtube_any_page_ok(hwnd: int) -> bool:
-    """Is that Brave window on a YouTube page (a list or a video) the eyes may click in
-    to open a video? Never account, studio, sign-in pages."""
+def _page_ok(hwnd: int, site: str, ok=None) -> bool:
+    """May the eyes act on the page in that window: its address is one of the site's (ok), never an
+    account, plan, payment or sign-in page. In full screen the address bar is hidden: then only if the
+    window's title is the site's."""
     import ctypes
 
     import uiautomation as auto
@@ -563,32 +527,8 @@ def youtube_any_page_ok(hwnd: int) -> bool:
     if not url:
         buf = ctypes.create_unicode_buffer(300)
         ctypes.windll.user32.GetWindowTextW(hwnd, buf, 300)
-        return sites.of_title(buf.value) == "youtube"     # its own title shape
-    path = re.split(r"[?#]", url, maxsplit=1)[0]
-    return bool(_YOUTUBE_ANY.match(url)) and not _YOUTUBE_NEVER.search(path)
-
-
-ORDINAL_WORD = {1: "first", 2: "second", 3: "third", 4: "fourth", 5: "fifth", 6: "sixth",
-                7: "seventh", 8: "eighth", 9: "ninth", 10: "tenth"}
-
-
-def nth_word(n: int) -> str:
-    return ORDINAL_WORD.get(n, f"number {n}")
-
-
-def youtube_pick_job(n: int) -> str:
-    nth = nth_word(n)
-    return (
-        f"This is YouTube in the browser. The user asked to play the {nth} video in the "
-        "list on this page. Count the videos the way a person reads the list: top to "
-        "bottom, and left to right where they sit in a grid. Don't count ads (marked "
-        "Sponsored or Ad), Shorts, channels, playlists, mixes or the filter chips at the "
-        "top. On a video's own page the list is the one beside or below the video. "
-        "If the page is still loading, wait 2 seconds first. "
-        f"Scroll down if fewer than {n} videos are visible. Then click the {nth} video's "
-        "title or thumbnail once and wait 2 seconds. Click nothing else (never Subscribe, "
-        "a channel name or a menu). DONE when that video's page has opened; NOT_FOUND if "
-        f"the list has fewer than {n} videos.")
+        return sites.of_title(buf.value) == site
+    return (ok is None or bool(ok.match(url))) and site_url_ok(site, url)
 
 
 def _tab_title(name: str) -> str:
@@ -652,94 +592,22 @@ def front_page() -> dict | None:
     return {"win": win, "url": active_url(win)}
 
 
-def wait_youtube_page(wait_s: float = 8.0) -> bool:
-    """After opening a YouTube page: wait until the Brave window in front shows it
-    (its title ends in "- YouTube"), then a moment for the thumbnails."""
-    import ctypes
-    end = time.monotonic() + wait_s
-    while time.monotonic() < end:
-        page = front_page()
-        if page is not None:
-            buf = ctypes.create_unicode_buffer(300)
-            ctypes.windll.user32.GetWindowTextW(page["win"].NativeWindowHandle, buf, 300)
-            if " - YouTube" in buf.value and is_youtube_page(page["url"]):
-                time.sleep(1.5)
-                return True
-        time.sleep(0.3)
-    log.info("browser: the YouTube page didn't show within %.0f s", wait_s)
-    return False
+# ---- a thing on the page in front of him, any site -------------------------------------
+
+_PARTS = None
 
 
-def _opened_video(win, before: str, wait_s: float) -> bool:
-    """Did that window go to a video page (a new one) within wait_s?"""
-    end = time.monotonic() + wait_s
-    while True:
-        url = active_url(win)
-        if url and url != before and _YOUTUBE_OK.match(url):
-            return True
-        if time.monotonic() >= end:
-            return False
-        time.sleep(0.1)
+def _parts():
+    """The one reader of the screen (control_see.See, its World in .world)."""
+    global _PARTS
+    if _PARTS is None:
+        from .control_see import See
+        from .control_world import World
+        _PARTS = See(None, World())
+    return _PARTS
 
 
-def _play_opened(win) -> None:
-    """YouTube starts a video it opens; if Windows lists it paused, play it."""
-    import ctypes
-    time.sleep(1.0)                          # sooner, the title is still the old video's
-    buf = ctypes.create_unicode_buffer(300)
-    ctypes.windll.user32.GetWindowTextW(win.NativeWindowHandle, buf, 300)
-    s = _youtube_session(_window_video(buf.value))
-    if s is not None and not s.playing:
-        from .media import shared
-        if shared().act("play", s):
-            log.info("browser: the opened video was paused; played it")
-
-
-def pick_on_page(n: int, hit: dict | None = None) -> str | None:
-    """Open the Nth video in the list on a YouTube page, by looking at it (the eyes):
-    `hit` = a tab from tab_named (shown first), else the Brave page in front. Returns a
-    message when it couldn't, None when the video opened."""
-    nth = nth_word(n)
-    if hit is not None:
-        try:
-            hit["tab"].GetSelectionItemPattern().Select()
-        except Exception:
-            log.info("browser: couldn't show the %r tab",
-                     titlemask.shown(hit["title"], whichbrowser.exe()), exc_info=True)
-        win = hit["win"]
-        time.sleep(0.4)                               # let the tab paint
-    else:
-        page = front_page()
-        if page is None:
-            return whichbrowser.text("Brave isn't open.")
-        win = page["win"]
-    if not _bring_up(win):
-        return whichbrowser.text("I couldn't bring Brave up to look at the list.")
-    before = active_url(win)
-    if before and not _YOUTUBE_ANY.match(before):
-        return "That page isn't YouTube. I can only pick videos from YouTube pages."
-    from . import eyes
-    log.info("browser: looking for the %s video on %s", nth, before or "the page")
-    worked, res = eyes.fallback(youtube_pick_job(n), win.NativeWindowHandle,
-                                check=lambda: _opened_video(win, before, 4.0),
-                                page_ok=youtube_any_page_ok, what=f"the {nth} video")
-    if worked:
-        _play_opened(win)
-        return None
-    if res is None:
-        return "I need my eyes for that, and they aren't on (Claude isn't ready)."
-    if res.said == "NOT_FOUND":
-        return f"I don't see a {nth} video in that list."
-    if res.stopped:
-        return f"I stopped ({res.stopped})."
-    return f"I couldn't open the {nth} video. Click it there."
-
-
-YOUTUBE_PLAY_JOB = (
-    "This is a YouTube video in the browser, and it is paused or hasn't started. Make it "
-    "play: click its play button (bottom left of the video, or the big one in the "
-    "middle). If an ad shows a Skip button, you may click Skip. Click nothing else, and "
-    "never click the video once it plays (that pauses it).")
+NETFLIX_STUCK = "Netflix is open, but it didn't start playing."
 
 
 def play_session(ms, s) -> str | None:
@@ -752,6 +620,7 @@ def play_session(ms, s) -> str | None:
     2026-12-25: a video that is no site's of its own (YouTube) is told to play first and shown
     while it starts: Windows' play goes to that session, needs no window, and left 0.95 s
     after the decision. Netflix, Prime Video and JioHotstar are shown first, as before."""
+    from .tools import Failed
     told = s.site is None and ms.act("play", s)
     win = show_session(s)
     front = _bring_up(win, quick=s.site != "netflix")
@@ -773,12 +642,9 @@ def play_session(ms, s) -> str | None:
             log.info("browser: pressed Netflix's play key")
             if _session_playing(ms, s, 1.5):
                 return None
-        clicked = netflix_flow.click_paused(win)
-        if clicked is True:
+        if netflix_flow.click_paused(win):
             return None
-        if isinstance(clicked, str):                  # "Which profile?" / picked (profiles)
-            return clicked
-        return netflix_eyes_play(win)                 # look at the page and click play
+        return Failed(NETFLIX_STUCK)
     if not told:
         time.sleep(0.4)
         ms.act("play", s)
@@ -797,18 +663,7 @@ def play_session(ms, s) -> str | None:
             return None
     if not _bring_up(win):
         return "It didn't start. Press play there."
-    from . import eyes
-    job, ok = ((PLAYER_PLAY_JOB.format(name=PLAYER_NAMES[site]), PAGE_OK[site])
-               if site else (YOUTUBE_PLAY_JOB, youtube_page_ok))
-    worked, res = eyes.fallback(job, win.NativeWindowHandle,
-                                check=lambda: _session_playing(ms, s, 3.0),
-                                page_ok=ok, what="the video")
-    if worked:
-        return None
-    if res is not None and res.stopped:
-        return f"I stopped ({res.stopped}). Press play there."
-    return ("It didn't start, even after I clicked. Press play there." if res is not None
-            else "It didn't start. Press play there.")
+    return "It didn't start. Press play there."
 
 
 def _play_if_paused(win, tab) -> None:
@@ -893,55 +748,35 @@ def netflix_tab():
     return (sound or hits[-1:] or [None])[0]
 
 
-def netflix_page(found=None):
-    """Show the Netflix tab in its Brave window (not brought to the front yet) and read
-    its address: (window, url), or None if no Netflix tab is open. found: the (window,
-    tab) netflix_tab gave a moment ago (saves walking Brave's tabs again, ~0.25 s)."""
-    if found is None:
-        found = netflix_tab()
-    if found is None:
-        return None
-    win, tab = found
-    if tab is None:
-        return win, active_url(win)
-    try:
-        tab.GetSelectionItemPattern().Select()
-    except Exception:
-        log.debug("couldn't select the Netflix tab; looking again", exc_info=True)
-        again = netflix_tab()                  # it closed or moved since: look again
-        if again is None:
+def show_tab(found, again, there):
+    """Shows a tab, found = (window, tab or None when it shows already), in its window, not brought to
+    the front yet: (window, address), or None when it's gone. again(): looks for it once more when it
+    moved. there(url): the address bar has followed the switch (it does a moment later)."""
+    for last in (False, True):
+        if found is None:
             return None
-        win, tab = again
+        win, tab = found
         if tab is None:
             return win, active_url(win)
         try:
             tab.GetSelectionItemPattern().Select()
+            break
         except Exception:
-            log.debug("couldn't select the Netflix tab", exc_info=True)
-    # The address bar follows the switch a moment later: read it until it shows Netflix
-    # (2026-11-21; was a fixed 0.25 s), at most 0.6 s.
+            log.debug("couldn't select the tab%s", "" if last else "; looking again", exc_info=True)
+            if last:
+                return None
+            found = again()
     end = time.monotonic() + 0.6
     while True:
         time.sleep(0.05)
         url = active_url(win, wait=0.2)
-        if "netflix." in url.lower() or time.monotonic() >= end:
+        if there(url) or time.monotonic() >= end:
             return win, url
 
 
-def netflix_window(wait_s: float = 6.0) -> int | None:
-    """The Brave window in front once it shows a Netflix page (after opening one)."""
-    import ctypes
-    user32 = ctypes.windll.user32
-    end = time.monotonic() + wait_s
-    while time.monotonic() < end:
-        hwnd = user32.GetForegroundWindow()
-        buf = ctypes.create_unicode_buffer(300)
-        user32.GetWindowTextW(hwnd, buf, 300)
-        from .control import _exe
-        if _exe(hwnd) == whichbrowser.exe() and sites.of_title(buf.value) == "netflix":
-            return hwnd
-        time.sleep(0.05)
-    return None
+def netflix_page(found=None):
+    """The Netflix tab shown: (window, address), or None. found: what netflix_tab gave a moment ago."""
+    return show_tab(found or netflix_tab(), netflix_tab, lambda url: "netflix." in url.lower())
 
 
 # Netflix pages the eyes may act on, and ones they never may (account, profiles, plan).
@@ -953,44 +788,7 @@ _NETFLIX_NEVER = re.compile(r"account|signout|logout|login|profiles|manage|plan|
 
 
 def netflix_page_ok(hwnd: int) -> bool:
-    """Is that Brave window still on a Netflix page the eyes may act on? A playing video
-    in full screen hides the address bar: then it's fine only if Netflix is the title."""
-    import ctypes
-
-    import uiautomation as auto
-    url = active_url(auto.ControlFromHandle(hwnd))
-    if not url:
-        buf = ctypes.create_unicode_buffer(300)
-        ctypes.windll.user32.GetWindowTextW(hwnd, buf, 300)
-        return sites.of_title(buf.value) == "netflix"
-    path = re.split(r"[?#]", url, maxsplit=1)[0]       # "Planet Earth" in a search is fine
-    return bool(_NETFLIX_OK.match(url)) and not _NETFLIX_NEVER.search(path)
-
-
-_NETFLIX_PICKER = re.compile(r"^(?:https?://)?(?:www\.)?netflix\.com(?:/[a-z]{2}(?:-[a-z]{2})?)?"
-                             r"/ProfilesGate/?$", re.I)
-
-
-def netflix_picker_ok(hwnd: int) -> bool:
-    """The eyes picking his profile (jarvis.profiles.eyes_pick): any page netflix_page_ok
-    allows, plus Netflix's own "Who's watching?" address /ProfilesGate (never Manage /
-    Edit profiles, account or sign-in pages)."""
-    if netflix_page_ok(hwnd):
-        return True
-    import uiautomation as auto
-    url = active_url(auto.ControlFromHandle(hwnd))
-    return bool(_NETFLIX_PICKER.match(re.split(r"[?#]", url or "", maxsplit=1)[0]))
-
-
-def netflix_playing(wait_s: float = 4.0) -> bool:
-    """Did a Netflix video start (Windows lists it as playing, or Brave makes sound)?"""
-    end = time.monotonic() + wait_s
-    while time.monotonic() < end:
-        ss = _netflix_sessions()
-        if ss and any(s.playing for s in ss):
-            return True
-        time.sleep(0.1)
-    return _brave_sound(0.5) > 0.003
+    return _page_ok(hwnd, "netflix")
 
 
 def is_netflix_show(url: str) -> bool:
@@ -1005,22 +803,6 @@ def _netflix_sessions():
     except Exception:
         log.debug("couldn't read media sessions", exc_info=True)
         return None
-
-
-NETFLIX_PLAY_JOB = (
-    "This is Netflix in the browser, on a show's or film's page, and the video is not "
-    "playing. Make it play: click its Play or Resume button (a big play icon in the "
-    "middle of the video, or the play button at the bottom left), or the continue / "
-    "\"Continue watching\" button if Netflix asks whether you're still watching. If the "
-    "page is still loading, wait 2 seconds and look again. Click nothing else, and "
-    "never click the video itself once it plays (that pauses it).")
-
-
-NETFLIX_FULL_JOB = (
-    "This is Netflix in the browser, playing a video. Make it full screen: move the mouse "
-    "over the video so its controls show, then click the full-screen button at the bottom "
-    "right of the player. Never click the video itself (that pauses it). Click nothing "
-    "else.")
 
 
 def _wait_full(hwnd: int, wait_s: float, sleep=None, clock=None) -> bool:
@@ -1040,11 +822,10 @@ def netflix_full_screen() -> str | None:
     """Netflix full screen once Jarvis has started it (design note: "it
     didn't make it full screen by default. Let's do that."). Netflix's own key "f"
     through control.app_control (it checks first: "f" again would leave full screen),
-    checked; if the key didn't do it, the eyes click the full-screen button. None if
-    it's full screen, else a note for the box."""
+    checked. None if it's full screen, else a note for the box."""
     import ctypes
 
-    from . import eyes, progress
+    from . import progress
     from .control import app_control
     progress.say("Working on it", "Netflix: full screen")
     try:
@@ -1057,17 +838,9 @@ def netflix_full_screen() -> str | None:
     if _wait_full(hwnd, 1.5):
         log.info("browser: Netflix is full screen")
         return None
-    worked, _ = eyes.fallback(NETFLIX_FULL_JOB, hwnd, check=lambda: _wait_full(hwnd, 1.5),
-                              page_ok=netflix_page_ok, what="Netflix full screen")
-    return None if worked else "Netflix is playing, but I couldn't make it full screen."
+    return "Netflix is playing, but I couldn't make it full screen."
 
 
-YOUTUBE_FULL_JOB = (
-    "This is a YouTube video in the browser, playing. Make it full screen: move the mouse "
-    "over the video so its controls show (they hide after a few seconds; move it again if "
-    "they did), then click the full-screen button at the bottom right of the player (four "
-    "corners, the last button in the bar). If the video already fills the whole screen, "
-    "click nothing. Never click the video itself (that pauses it). Click nothing else.")
 YOUTUBE_FULL_NOTE = "The video is playing, but I couldn't make it full screen."
 _YOUTUBE_SHORTS = re.compile(r"^(?:https?://)?(?:www\.|m\.)?youtube\.com/shorts/", re.I)
 
@@ -1128,15 +901,11 @@ def _wait_player(win, sleep, clock) -> None:
         sleep(0.1)
 
 
-def _youtube_full_key(win) -> bool:
-    """YouTube's own full-screen key ("f") in that Brave window, with the checks
-    control.app_control makes: the window in front, the page focused, only on a
-    YouTube page, and never when it's full screen already ("f" toggles). True when it
-    was full screen already (nothing pressed). RuntimeError when Brave isn't in front
-    any more or the tab changed.
-    Not app_control itself: it picks the YouTube tab again (the one playing sound, in
-    the window used last), which can be another video while the new one is still
-    silent; this keys the window that was just checked."""
+def _full_key(win, site: str) -> bool:
+    """The site's own full-screen key ("f") in that Brave window. True when it was full screen already
+    (nothing pressed: "f" toggles). RuntimeError when Brave isn't in front any more or the tab changed.
+    Not control.app_control: it picks a tab again (the one playing sound), which can be another video
+    while the new one is still silent; this keys the window that was just checked."""
     from . import control
     hwnd = win.NativeWindowHandle
     if control.user32.GetForegroundWindow() != hwnd:
@@ -1144,62 +913,16 @@ def _youtube_full_key(win) -> bool:
     if control._is_full(hwnd):
         return True
     control._focus_page(win)                       # never "f" into a search box
-    mods, key, _ = control.resolve("youtube", "full_screen")
-    control._press(hwnd, mods, key, 1, site="youtube")
+    mods, key, _ = control.resolve(site, "full_screen")
+    control._press(hwnd, mods, key, 1, site=site)
     return False
 
 
 def youtube_full_screen(wait_s: float = 8.0, sleep=None, clock=None) -> str | None:
     """A YouTube video Jarvis opened goes full screen, like Netflix (design note
     11:15: "after it opens the video, it also should automatically full screen like it
-    does in Netflix"). Waits up to wait_s for Brave in front on the video's page, then for
-    its player (_wait_player), then YouTube's own key (only if it isn't full screen already:
-    "f" toggles), checked; once more if the first key came before the player took keys;
-    then the eyes click the full-screen button. Shorts have no full screen: nothing
-    pressed. None once it's full screen (or a Short), else a note for the box. Never
-    raises. sleep / clock: for tests."""
-    from . import eyes, progress
-    sleep = sleep or time.sleep
-    clock = clock or time.monotonic
-    try:
-        progress.say("Working on it", "YouTube: full screen")
-        what, win = _youtube_video_in_front(wait_s, sleep, clock)
-        if what == "shorts":
-            log.info("browser: a YouTube Short has no full screen; left as it is")
-            return None
-        if what == "full":
-            log.info("browser: YouTube is already full screen")
-            return None
-        if win is None:
-            log.info("browser: no YouTube video page in front within %.0f s; not full "
-                     "screen", wait_s)
-            return YOUTUBE_FULL_NOTE
-        hwnd = win.NativeWindowHandle
-        _wait_player(win, sleep, clock)            # it comes up and takes keys
-        for attempt in (1, 2):
-            if attempt == 2:
-                sleep(0.8)                         # the first key came too early?
-            if _youtube_full_key(win):
-                log.info("browser: YouTube is already full screen")
-                return None
-            if _wait_full(hwnd, 1.5, sleep, clock):
-                log.info("browser: YouTube is full screen")
-                return None
-            log.info("browser: YouTube's full-screen key didn't take (try %d)", attempt)
-        if eyes.get() is None:
-            log.info("browser: YouTube isn't full screen, and the eyes aren't on")
-            return YOUTUBE_FULL_NOTE
-        worked, _ = eyes.fallback(YOUTUBE_FULL_JOB, hwnd,
-                                  check=lambda: _wait_full(hwnd, 1.5, sleep, clock),
-                                  page_ok=youtube_page_ok, what="YouTube full screen")
-        if worked:
-            log.info("browser: YouTube is full screen (the eyes clicked it)")
-            return None
-        return YOUTUBE_FULL_NOTE
-    except Exception as e:
-        log.info("browser: YouTube full screen stopped: %s", e,
-                 exc_info=not isinstance(e, RuntimeError))
-        return YOUTUBE_FULL_NOTE
+    does in Netflix"). Shorts have no full screen: nothing pressed."""
+    return player_full_screen("youtube", wait_s, sleep, clock)
 
 
 # ---- Prime Video and JioHotstar (owner item 5, 2026-11-20) --------------------------
@@ -1238,54 +961,16 @@ def site_url(url: str | None) -> str | None:
     return None
 
 
+_SITE_OK = {"youtube": _YOUTUBE_ANY, "netflix": _NETFLIX_OK, "prime": _PRIME_OK, "hotstar": _HOTSTAR_OK}
+_SITE_NEVER = {"youtube": _YOUTUBE_NEVER, "netflix": _NETFLIX_NEVER, "prime": _PRIME_NEVER,
+               "hotstar": _HOTSTAR_NEVER}
+
+
 def site_url_ok(site: str, url: str) -> bool:
     """May the eyes act on this page of that site? Never account, plan, payment or
-    sign-in pages."""
+    sign-in pages (in the path: "Planet Earth" in a search is fine)."""
     path = re.split(r"[?#]", url or "", maxsplit=1)[0]
-    if site == "prime":
-        return bool(_PRIME_OK.match(url or "")) and not _PRIME_NEVER.search(path)
-    if site == "hotstar":
-        return bool(_HOTSTAR_OK.match(url or "")) and not _HOTSTAR_NEVER.search(path)
-    return False
-
-
-def _site_page_ok(site: str, hwnd: int) -> bool:
-    """That Brave window on the site's page the eyes may act on. In full screen the
-    address bar is hidden: then only if the window title is the site's."""
-    import ctypes
-
-    import uiautomation as auto
-
-    from .control import site_of_title
-    url = active_url(auto.ControlFromHandle(hwnd))
-    if not url:
-        buf = ctypes.create_unicode_buffer(300)
-        ctypes.windll.user32.GetWindowTextW(hwnd, buf, 300)
-        return site_of_title(buf.value) == site
-    return site_url_ok(site, url)
-
-
-def prime_page_ok(hwnd: int) -> bool:
-    return _site_page_ok("prime", hwnd)
-
-
-def hotstar_page_ok(hwnd: int) -> bool:
-    return _site_page_ok("hotstar", hwnd)
-
-
-PAGE_OK = {"prime": prime_page_ok, "hotstar": hotstar_page_ok}
-PLAYER_PLAY_JOB = (
-    "This is {name} in the browser, on a video that is paused or hasn't started. Make it "
-    "play: click its play button (in the middle of the video or at the bottom left of "
-    "the player; move the mouse over the video first if the controls are hidden). Click "
-    "nothing else, never a plan, subscribe or account button, and never click the video "
-    "itself once it plays (that pauses it).")
-PLAYER_FULL_JOB = (
-    "This is {name} in the browser, playing a video. Make it full screen: move the mouse "
-    "over the video so its controls show, then click the full-screen button (four "
-    "corners, usually bottom right or top right of the player). If the video already "
-    "fills the whole screen, click nothing. Never click the video itself (that pauses "
-    "it). Click nothing else.")
+    return site in _SITE_OK and bool(_SITE_OK[site].match(url or "")) and not _SITE_NEVER[site].search(path)
 
 
 def _site_in_front(site: str, wait_s: float, sleep, clock):
@@ -1312,52 +997,40 @@ def _site_in_front(site: str, wait_s: float, sleep, clock):
 
 
 def player_full_screen(site: str, wait_s: float = 6.0, sleep=None, clock=None) -> str | None:
-    """Prime Video or JioHotstar full screen, like netflix_full_screen (rule 53: videos
-    Jarvis starts go full screen; the coordinator calls it after a resume or a start).
-    Waits for Brave in front on the site's page, then the site's own key "f" only while
-    the window isn't full screen ("f" toggles), checked; once more if the first key came
-    too early; then the eyes click the full-screen button. None once it's full screen,
-    else a note for the box. Never raises. sleep / clock: for tests."""
-    from . import control, eyes, progress
-    sleep = sleep or time.sleep
-    clock = clock or time.monotonic
-    name = PLAYER_NAMES.get(site, site)
-    note = f"{name} is playing, but I couldn't make it full screen."
-    if site not in PLAYER_NAMES:
+    """YouTube, Prime Video or JioHotstar full screen (rule 53: videos Jarvis starts go full
+    screen). Waits for Brave in front on the site's page and for the player to take keys, then
+    the site's own key, checked; once more if the first came too early. None once it's full screen, else a note for the box. Never raises.
+    sleep / clock: for tests."""
+    from . import progress
+    sleep, clock = sleep or time.sleep, clock or time.monotonic
+    youtube = site == "youtube"
+    name = "YouTube" if youtube else PLAYER_NAMES.get(site, site)
+    note = YOUTUBE_FULL_NOTE if youtube else f"{name} is playing, but I couldn't make it full screen."
+    if not youtube and site not in PLAYER_NAMES:
         return note
     try:
         progress.say("Working on it", f"{name}: full screen")
-        what, win = _site_in_front(site, wait_s, sleep, clock)
-        if what == "full":
-            log.info("browser: %s is already full screen", name)
-            return None
+        what, win = _youtube_video_in_front(wait_s, sleep, clock) if youtube else \
+            _site_in_front(site, wait_s, sleep, clock)
         if win is None:
-            log.info("browser: no %s page in front within %.0f s; not full screen",
-                     name, wait_s)
+            log.info("browser: no %s page in front within %.0f s; not full screen", name, wait_s)
             return note
+        if what in ("full", "shorts"):
+            log.info("browser: %s is already full screen, or a Short", name)
+            return None
         hwnd = win.NativeWindowHandle
-        sleep(0.5)                                 # the player takes keys
+        if youtube:
+            _wait_player(win, sleep, clock)
+        else:
+            sleep(0.5)                             # the player takes keys
         for attempt in (1, 2):
             if attempt == 2:
-                sleep(0.8)
-            if control.user32.GetForegroundWindow() != hwnd:
-                raise RuntimeError(whichbrowser.text("Brave isn't in front any more."))
-            if control._is_full(hwnd):             # a toggle: never pressed twice
-                log.info("browser: %s is full screen", name)
-                return None
-            control._focus_page(win)               # never "f" into a search box
-            mods, key, _ = control.resolve(site, "full_screen")
-            control._press(hwnd, mods, key, 1, site=site)
-            if _wait_full(hwnd, 1.5, sleep, clock):
+                sleep(0.8)                         # the first key came too early?
+            if _full_key(win, site) or _wait_full(hwnd, 1.5, sleep, clock):
                 log.info("browser: %s is full screen", name)
                 return None
             log.info("browser: %s's full-screen key didn't take (try %d)", name, attempt)
-        if eyes.get() is None:
-            return note
-        worked, _ = eyes.fallback(PLAYER_FULL_JOB.format(name=name), hwnd,
-                                  check=lambda: _wait_full(hwnd, 1.5, sleep, clock),
-                                  page_ok=PAGE_OK[site], what=f"{name} full screen")
-        return None if worked else note
+        return note
     except Exception as e:
         log.info("browser: %s full screen stopped: %s", name, e,
                  exc_info=not isinstance(e, RuntimeError))
@@ -1374,155 +1047,21 @@ def netflix_player_ok(hwnd: int) -> bool:
     return netflix_page_ok(hwnd)
 
 
-_NETFLIX_SHOW_CONTROLS = ("move the mouse over the video so its controls show (they hide "
-                          "after a few seconds; move it again if they did). Never click "
-                          "the video itself (that pauses it).")
-NETFLIX_CONTROL_JOBS = {
-    "next_episode": (
-        "This is Netflix in the browser, playing a show. Go to the next episode: "
-        + _NETFLIX_SHOW_CONTROLS + " Then click the Next Episode button in the control "
-        "bar at the bottom (an arrow with a bar, near the right), or a \"Next Episode\" "
-        "button if one shows on the video. Click nothing else. DONE once the next "
-        "episode starts; NOT_FOUND if there's no next-episode button (a film, or the "
-        "last episode)."),
-    "subtitles": (
-        "This is Netflix in the browser, playing a video. Turn its subtitles {how}: "
-        + _NETFLIX_SHOW_CONTROLS + " Then click the Audio & Subtitles button in the "
-        "control bar at the bottom right (a speech-bubble icon), and under Subtitles "
-        "click {pick}. Then move the mouse away so the menu closes. Click nothing else. "
-        "DONE when it's chosen; NOT_FOUND if there is no such menu."),
-    "skip_intro": (
-        "This is Netflix in the browser, playing a show. If a \"Skip Intro\" (or \"Skip "
-        "Recap\") button shows on the video, usually bottom right, click it once. If "
-        "there isn't one, move the mouse over the video once and look again. Click "
-        "nothing else. DONE after clicking it; NOT_FOUND if there's no such button."),
-    "speed": (
-        "This is Netflix in the browser, playing a video. Set its playback speed to "
-        "{speed}: " + _NETFLIX_SHOW_CONTROLS + " Then click the Playback Speed button in "
-        "the control bar at the bottom (a speedometer icon) and choose {speed} (1x is "
-        "\"1x (Normal)\"). Click nothing else. DONE when it's chosen; NOT_FOUND if there "
-        "is no such button."),
-}
-NETFLIX_SPEEDS = [0.5, 0.75, 1.0, 1.25, 1.5]
-_LANGUAGES = {"english", "hindi", "spanish", "french", "german", "japanese", "korean",
-              "tamil", "telugu", "punjabi", "marathi", "bengali", "arabic", "portuguese",
-              "italian", "chinese", "urdu", "malayalam", "kannada", "gujarati"}
-
-
 def netflix_control(action: str, detail: str = "") -> str | None:
-    """Netflix's own buttons for what has no dependable key: the next episode,
-    subtitles, Skip Intro, speed (2026-11-18 probe: "Netflix has no subtitles", "next
-    episode" opened the drives' next episode, "skip the intro" became a 90 s seek). The
-    eyes click them, only on Netflix's player page. None when done, else a note."""
+    """Netflix's own buttons for what has no dependable key (the next episode, subtitles, Skip Intro, speed):
+    its player is brought to the front, and the small agent clicks them (Failed: app._hand_over)."""
     from . import control, eyes
-    action = {"next": "next_episode", "captions": "subtitles"}.get(action, action)
+    from .tools import Failed
     try:
         hwnd = control.target_window("netflix")    # shows the tab, in front, page focused
     except RuntimeError as e:
         return str(e)
     if not netflix_player_ok(hwnd):
         return "Netflix isn't playing a show right now."
-    if eyes.get() is None:
-        if action == "skip_intro" and control.user32.GetForegroundWindow() == hwnd:
-            control._press(hwnd, [], "s", 1)       # Netflix's skip-intro key, unchecked
-            log.info("browser: no eyes; pressed Netflix's skip-intro key")
-            return None
-        return "I need my eyes for that on Netflix, and they aren't on (Claude isn't ready)."
-    job = NETFLIX_CONTROL_JOBS[action]
-    what = {"next_episode": "Netflix's next episode", "subtitles": "Netflix's subtitles",
-            "skip_intro": "Netflix's Skip Intro", "speed": "Netflix's speed"}[action]
-    if action == "subtitles":
-        said = (detail or "").lower()
-        lang = next((w.title() for w in re.findall(r"[a-z]+", said) if w in _LANGUAGES), "")
-        if re.search(r"\boff\b", said):
-            job = job.format(how="off", pick="Off")
-        else:
-            job = job.format(how="on", pick=(f"{lang}" if lang else
-                                             "English (or Off if English is already on)"))
-    elif action == "speed":
-        v = control.speed_value(detail) or 1.0
-        v = min(NETFLIX_SPEEDS, key=lambda s: abs(s - v))
-        job = job.format(speed=f"{v:g}x")
-    win = None
-    before = ""
-    if action == "next_episode":
-        import uiautomation as auto
-        win = auto.ControlFromHandle(hwnd)
-        before = active_url(win)
-    worked, res = eyes.fallback(job, hwnd, page_ok=netflix_player_ok, what=what)
-    if res is not None and res.said == "NOT_FOUND":
-        return {"next_episode": "There's no next episode button (a film, or the last "
-                                "episode?).",
-                "skip_intro": "There's no Skip Intro button right now.",
-                "subtitles": "I couldn't find Netflix's subtitles menu.",
-                "speed": "I couldn't find Netflix's speed button."}[action]
-    if res is not None and res.stopped:
-        return f"I stopped ({res.stopped})."
-    if not worked:
-        return "I couldn't do that on Netflix."
-    if action == "next_episode" and before:
-        time.sleep(1.5)
-        after = active_url(win)
-        if after and after == before:
-            return "Netflix didn't go to the next episode."
-    return None
-
-
-def netflix_eyes_play(win) -> str | None:
-    """The last try for a Netflix video that won't start: the eyes look at the page and
-    click its play button. None if it plays afterwards, else a message for the box."""
-    from . import eyes, netflix_flow, profiles
-    # "Who's watching?" first, by the free OCR look (2026-11-26 23:58: the picker showed
-    # over a search page, the eyes were paid to say PROFILE and the box told him to pick
-    # it himself): his saved profile is clicked (profiles.handle), else he is asked.
-    got = profiles.handle("netflix", win, wait_s=0.0, page_ok=netflix_picker_ok)
-    if got is not None:
-        return got
-    try:
-        url = active_url(win)
-    except Exception:
-        url = ""
-    url = url if isinstance(url, str) else ""
-    if netflix_flow.page(url).kind in ("search", "browse"):
-        # No show on this page: nothing for the eyes to press (they'd start whatever the
-        # home page shows). Ask, like "play Netflix" on the home page.
-        from .tools import Question
-        log.info("browser: Netflix is on %r, not a show; asking which", url[:40])
-        return Question("Which show?")
-    if eyes.get() is None:
-        return "Netflix didn't start. Press play there."
-    if not _bring_up(win):
-        return "Netflix didn't start, and I couldn't bring it up. Press play there."
-    worked, res = eyes.fallback(NETFLIX_PLAY_JOB, win.NativeWindowHandle,
-                                check=lambda: netflix_playing(wait_s=4.0),
-                                page_ok=netflix_page_ok, what="Netflix")
-    if worked:
+    if action == "skip_intro" and eyes.get() is None and control.user32.GetForegroundWindow() == hwnd:
+        control._press(hwnd, [], "s", 1)       # no Claude: Netflix's skip-intro key, unchecked
         return None
-    if res is None:
-        return "Netflix didn't start. Press play there."
-    if res.said == "PROFILE":
-        # The picker (2026-11-22): his saved profile (OCR, else the eyes click it:
-        # profiles.handle), or "Which profile?".
-        got = profiles.handle("netflix", win, seen=True, page_ok=netflix_picker_ok, url=url)
-        if got is not None:
-            return got
-        return "Netflix is asking who's watching. Pick your profile, then ask me again."
-    if res.stopped:
-        return f"I stopped ({res.stopped}). Press play on Netflix."
-    return "Netflix didn't start, even after I clicked. Press play there."
-
-
-def netflix_resume(win, wait_s: float = 0.0, cancel=None) -> str | None:
-    """Netflix open on a show but Windows lists no Netflix player (2026-11-17: "play
-    Netflix" only switched to the tab). Bring it up; if a player appears (playing, or
-    paused: then play_session), use it; otherwise click the player's centre, checked,
-    and only then the eyes (netflix_flow.resume, 2026-11-21: the eyes clicked the same
-    spot every time, 4-5 s and a paid call each). 2026-11-17 20:59: no player listed,
-    space did nothing; the owner (21:05): that "weird pause" needs a click, not space.
-    wait_s: a tab just switched to gets that long for a player to appear by itself.
-    cancel: the stop word's event (no click, no eyes once it's set)."""
-    from . import netflix_flow
-    return netflix_flow.resume(win, wait_s=wait_s, cancel=cancel)
+    return Failed("I couldn't do that on Netflix.")
 
 
 # ---- One tab per site (design note) -----------------------------------------------
@@ -1544,8 +1083,6 @@ def netflix_resume(win, wait_s: float = 0.0, cancel=None) -> str | None:
 # which would otherwise send a longer address from history), checked, Enter.
 REUSE_SITES = ("youtube", "netflix", "prime", "hotstar")
 YOUTUBE_REUSE_S = 30 * 60
-_SITE_NEVER = {"youtube": _YOUTUBE_NEVER, "netflix": _NETFLIX_NEVER, "prime": _PRIME_NEVER,
-               "hotstar": _HOTSTAR_NEVER}   # a tab on such a page is never navigated away
 _LAST_TABS: dict[str, dict] = {}     # site -> {"rid", "hwnd", "at", "url"}
 _LAST_LOCK = threading.Lock()
 NEW_TAB_WAIT_S = 1.5                 # looking for the new tab after opening one
@@ -1568,11 +1105,6 @@ def remember_tab(site: str, win, tab, url: str = "", clock=None) -> None:
     with _LAST_LOCK:
         _LAST_TABS[site] = {"rid": rid, "hwnd": getattr(win, "NativeWindowHandle", None),
                             "at": (clock or time.monotonic)(), "url": url or ""}
-
-
-def forget_tabs() -> None:
-    with _LAST_LOCK:
-        _LAST_TABS.clear()
 
 
 def _last(site: str) -> dict | None:
@@ -1669,6 +1201,10 @@ class _Keys:
     def url(self, win) -> str:
         return active_url(win, wait=0.2)
 
+    def drafts(self, hwnd) -> bool:
+        from .control_hands import Desk
+        return Desk().drafts(hwnd)
+
     def sleep(self, s: float) -> None:
         time.sleep(s)
 
@@ -1718,6 +1254,9 @@ def navigate_tab(win, tab, url: str, site: str | None, keys=None) -> bool:
         if never is not None and never.search(before.split("?")[0]):
             log.info("browser: the %s tab is on %r; leaving it, a new tab", site, before[:60])
             return False
+    if before and k.drafts(hwnd):
+        log.info("browser: text stands in a box of the %s tab; leaving it, a new tab", site)
+        return False
     for attempt in range(2):
         if k.front() != hwnd:
             return False

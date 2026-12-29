@@ -8,7 +8,7 @@ from unittest import mock
 
 import numpy as np
 
-from jarvis import listener, mictest
+from jarvis import listener
 
 
 class HealthLineTest(unittest.TestCase):
@@ -85,36 +85,6 @@ class OpenMicTest(unittest.TestCase):
                                side_effect=lambda **kw: FakeStream(fail_start=True)):
             with self.assertRaises(RuntimeError):
                 listener.open_mic(5, tries=2, wait=0)
-
-
-class MicTestNoMicsTest(unittest.TestCase):
-    def setUp(self):
-        # mictest.run makes its output folder: a temp one, never data/mictest (review
-        # 2026-11-18).
-        import tempfile
-        from pathlib import Path
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        p = mock.patch.object(mictest, "OUT", Path(tmp.name) / "mictest")
-        p.start()
-        self.addCleanup(p.stop)
-
-    def test_no_mic_shows_a_message_and_closes(self):
-        ov = FakeOverlay()
-        with mock.patch.object(mictest, "input_mics", return_value=[(1, "Mic A")]), \
-                mock.patch.object(mictest, "open_mic", side_effect=RuntimeError("busy")), \
-                mock.patch.object(mictest.time, "sleep"):
-            mictest.run(ov, {"audio": {"device": "Mic A"}})
-        self.assertTrue(any("Couldn't open any microphone" in t for t, _ in ov.messages))
-        self.assertTrue(ov.closed)
-
-    def test_any_crash_still_closes_the_box(self):
-        ov = FakeOverlay()
-        with mock.patch.object(mictest, "input_mics", side_effect=OSError("no audio")), \
-                mock.patch.object(mictest.time, "sleep"):
-            mictest.run(ov, {"audio": {"device": "x"}})
-        self.assertTrue(any(err for _, err in ov.messages))
-        self.assertTrue(ov.closed)
 
 
 class ListenerMicLossTest(unittest.TestCase):

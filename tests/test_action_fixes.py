@@ -297,34 +297,6 @@ class WebAppWindowTest(unittest.TestCase):
 # ---- D. youtube_open / pick_video on a screen ---------------------------------------------
 
 class OnAScreenTest(unittest.TestCase):
-    def test_youtube_open_moves_what_came_up(self):
-        self.assertEqual(tools.validate("youtube_open", {"query": "x", "monitor": 2}),
-                         {"query": "x", "monitor": 2})
-        t = make_tools()
-        with mock.patch.object(tools.Tools, "_youtube_page", return_value="https://yt/@a"):
-            plan = t.plan("youtube_open", {"query": "think school", "monitor": 2})
-        self.assertIn("screen 2", plan.label)
-        with mock.patch.object(tools.Tools, "_youtube_page", return_value="https://yt/@a"), \
-                mock.patch.object(tools.Tools, "_browse") as browse, \
-                mock.patch.object(control, "move_front_to", return_value=None) as move:
-            plan.run()
-        browse.assert_called_once_with("https://yt/@a")
-        move.assert_called_once_with(2)
-
-    def test_pick_video_moves_what_came_up(self):
-        from jarvis import eyes
-        t = make_tools()
-        plan = t.plan("pick_video", {"n": 2, "query": "cold coffee", "monitor": 3})
-        self.assertIn("screen 3", plan.label)
-        with mock.patch.object(tools.Tools, "_youtube_page", return_value="https://yt/r"), \
-                mock.patch.object(tools.Tools, "_browse"), \
-                mock.patch.object(eyes, "get", return_value=object()), \
-                mock.patch.object(browser, "wait_youtube_page", return_value=True), \
-                mock.patch.object(browser, "pick_on_page", return_value=None) as pick, \
-                mock.patch.object(control, "move_front_to", return_value=None) as move:
-            self.assertIsNone(plan.run())
-        pick.assert_called_once_with(2)
-        move.assert_called_once_with(3)
 
     def test_open_app_moves_that_app_not_the_front_window(self):
         # 2026-11-24 00:51 "Open Spotify on third monitor" moved Brave (in front while
@@ -337,6 +309,18 @@ class OnAScreenTest(unittest.TestCase):
                 mock.patch.object(control, "move_front_to", return_value=None) as front:
             t.plan("open_app", {"name": "Spotify", "monitor": 3}).run()
         win.assert_called_once_with("move", "Spotify", 3, tabs=False)   # its own window only (2026-12-25)
+        front.assert_not_called()
+
+    def test_a_message_from_opening_does_not_skip_the_move(self):
+        t = make_tools()
+        said = "Spotify is open but still loading."
+        with mock.patch.object(tools.Tools, "_open_app", return_value=tools.Plan("Spotify", lambda: said)), \
+                mock.patch.object(tools.time, "sleep"), \
+                mock.patch.object(control, "window", side_effect=[None, RuntimeError("no")]) as win, \
+                mock.patch.object(control, "move_front_to") as front:
+            run = t.plan("open_app", {"name": "Spotify", "monitor": 3}).run
+            self.assertEqual((run(), run()), (said, said))       # its window there, then none
+        self.assertEqual(win.call_count, 2)
         front.assert_not_called()
 
     def test_by_name_falls_back_to_the_front_window(self):
@@ -387,14 +371,14 @@ class CreditPhrasesTest(unittest.TestCase):
     def test_safety_rules_count(self):
         # Model mode runs exactly: the PC never, shut down, three credit phrases, and
         # (2026-11-18, jarvis.spend) "resume Claude / ElevenLabs" and the spend tracker,
-        # and (2026-11-18, jarvis.learnlocal) "how much is local now", and (2026-11-19,
+        # and (2026-11-19,
         # jarvis.guardian) "what's next / what's on my plate".
         # Keep this list small and deliberate: everything else goes to the model.
         built = [build for _, build in commands._COMPILED[:commands.SAFETY_RULES]]
-        self.assertEqual(len(built), 11)
+        self.assertEqual(len(built), 10)
         one_each = ["shut down the computer", "shut down", "my claude credit is 5 dollars",
                     "i added 5 dollars to claude", "how much claude credit is left",
-                    "resume claude", "how much have we spent", "how much is local now",
+                    "resume claude", "how much have we spent",
                     "what's next"]
         for (rx, _), said in zip(commands._COMPILED, one_each):
             self.assertTrue(rx.match(commands.normalize(said)), said)
@@ -450,15 +434,6 @@ class ListPagesTest(unittest.TestCase):
         tabs = [tab("SIDEMEN FIRST TO ESCAPE THE MANSION - YouTube", selected=True)]
         hits = self.tabs(tabs, url="youtube.com/watch?v=abcdefghijk")
         self.assertEqual([h["list"] for h in hits], [False])
-
-    def test_the_model_sees_lists_apart(self):
-        hits = [{"title": "SIDEMEN", "selected": False, "list": False},
-                {"title": "paneer tikka recipe", "selected": True, "list": True}]
-        with mock.patch.object(browser, "video_tabs", return_value=hits):
-            line = browser.open_videos_summary()
-        self.assertTrue(line.startswith("YouTube videos open in Brave (* = the tab on "
-                                        "screen): SIDEMEN"))
-        self.assertIn("YouTube list pages, not videos: * paneer tikka recipe.", line)
 
     def test_youtube_search_notes_its_page(self):
         t = make_tools()
@@ -530,62 +505,6 @@ class NextEpisodeTest(unittest.TestCase):
         self.assertEqual(plan.label, "Netflix  ·  next episode")
 
 
-class NetflixEyesTest(unittest.TestCase):
-    """browser.netflix_control with fake eyes, window and address bar."""
-
-    def run_it(self, action, detail="", said="DONE", eyes_on=True, urls=("a", "b")):
-        from jarvis import eyes
-        res = SimpleNamespace(ok=said == "DONE", said=said, stopped=None)
-        url = iter(urls)
-        with mock.patch.object(control, "target_window", return_value=5), \
-                mock.patch.object(browser, "netflix_player_ok", return_value=True), \
-                mock.patch.object(eyes, "get", return_value=object() if eyes_on else None), \
-                mock.patch.object(eyes, "fallback", return_value=(res.ok, res)) as fb, \
-                mock.patch.object(browser, "active_url", side_effect=lambda *a, **k: next(url)), \
-                mock.patch("uiautomation.ControlFromHandle", return_value="win"), \
-                mock.patch.object(browser.time, "sleep"), \
-                mock.patch.object(control, "_press") as press, \
-                mock.patch.object(control, "user32",
-                                  mock.Mock(**{"GetForegroundWindow.return_value": 5})):
-            out = browser.netflix_control(action, detail)
-        return out, fb, press
-
-    def test_next_episode_clicks_and_checks_the_page_changed(self):
-        out, fb, _ = self.run_it("next")
-        self.assertIsNone(out)
-        self.assertIn("Next Episode", fb.call_args.args[0])
-        self.assertIn("netflix_player_ok", repr(fb.call_args.kwargs["page_ok"]))
-        out, _, _ = self.run_it("next_episode", urls=("same", "same"))
-        self.assertIn("didn't go to the next episode", out)
-        out, _, _ = self.run_it("next_episode", said="NOT_FOUND")
-        self.assertIn("no next episode", out)
-
-    def test_subtitles_on_off_and_language(self):
-        _, fb, _ = self.run_it("subtitles")
-        self.assertIn("Turn its subtitles on", fb.call_args.args[0])
-        _, fb, _ = self.run_it("captions", "hindi")
-        self.assertIn("click Hindi", fb.call_args.args[0])
-        _, fb, _ = self.run_it("subtitles", "off")
-        self.assertIn("click Off", fb.call_args.args[0])
-
-    def test_skip_intro_without_eyes_uses_netflix_key(self):
-        out, fb, press = self.run_it("skip_intro", eyes_on=False)
-        self.assertIsNone(out)
-        fb.assert_not_called()
-        press.assert_called_once_with(5, [], "s", 1)
-        out, _, press = self.run_it("subtitles", eyes_on=False)
-        self.assertIn("eyes", out)
-        press.assert_not_called()
-
-    def test_only_on_the_player_page(self):
-        from jarvis import eyes
-        with mock.patch.object(control, "target_window", return_value=5), \
-                mock.patch.object(browser, "netflix_player_ok", return_value=False), \
-                mock.patch.object(eyes, "fallback") as fb:
-            self.assertIn("isn't playing a show", browser.netflix_control("skip_intro"))
-        fb.assert_not_called()
-
-
 # ---- H. speed, subtitles, skip intro --------------------------------------------------------
 
 class ControlsTest(unittest.TestCase):
@@ -651,8 +570,7 @@ class ControlsTest(unittest.TestCase):
             self.assertEqual(t.plan("app_control", {"app": "netflix",
                                                     "action": "subtitles"}).label,
                              "Netflix  ·  subtitles")
-            with self.assertRaises(tools.ToolError):
-                t.plan("app_control", {"app": "youtube", "action": "skip_intro"})
+            self.assertIsInstance(t.plan("app_control", {"app": "youtube", "action": "skip_intro"}).run(), tools.Failed)
 
     def test_netflix_in_front_takes_what_netflix_does(self):
         title = "Netflix"

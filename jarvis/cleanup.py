@@ -26,7 +26,7 @@ from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .config import DATA_DIR
+from .config import DATA_DIR, load_dict
 
 log = logging.getLogger("jarvis")
 STATE = DATA_DIR / "cleanup.json"
@@ -117,18 +117,11 @@ def clean(root: Path, min_age_days: float, dry_run: bool = False,
     return res
 
 
-def _load_state() -> dict:
-    try:
-        return json.loads(STATE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-
-
 def maybe_clean(cfg: dict) -> Result | None:
     """Clean if it's due. Returns None when nothing ran."""
     if not cfg.get("enabled", False):
         return None
-    state = _load_state()
+    state = load_dict(STATE)
     if time.time() - state.get("last_run", 0) < float(cfg["every_days"]) * 86400:
         return None
     res = clean(temp_root(), float(cfg["min_age_days"]))
@@ -156,7 +149,7 @@ def main() -> None:
     print("Biggest items:")
     for name, size in res.by_folder.most_common(10):
         print(f"  {human(size):>9}  {name}")
-    st = _load_state()
+    st = load_dict(STATE)
     print("Last real cleanup:", st.get("last_run_at", "never"))
 
 

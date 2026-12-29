@@ -1,12 +1,12 @@
 """Downloads the free models and the llama.cpp server Jarvis needs.
 
-    .venv\\Scripts\\python scripts\\setup_models.py [--yes] [--ask] [--backup] [--remove-backup] [--candidates]
+    .venv\\Scripts\\python scripts\\setup_models.py [--yes] [--ask] [--remove-backup] [--candidates]
 
 Safe to re-run: finished files are skipped and half-finished downloads resume.
 A plain run (and --yes) fetches the core set only: the speech and wake word models (about 1 GB).
---backup also fetches the backup brain (Qwen3-4B and the llama.cpp CUDA build, about 3 GB; it needs an
-NVIDIA graphics card and only answers when Claude cannot). --remove-backup deletes those files and
-nothing else (2026-12-10: the Friend Suite offers the backup brain as an option).
+--remove-backup deletes what the backup brain (Qwen3-4B and llama.cpp, gone since 2026-12-29) downloaded and
+nothing else; the Friend Suite runs it at install and update. It does nothing where models/ is a link: those
+files are kept somewhere else by hand.
 A plain run (or --ask) lists what is still missing with its download size and asks before starting
 (only when run in a terminal); --yes never asks. --candidates fetches the speech
 models that were tried and not kept.
@@ -31,7 +31,6 @@ RUNTIME = ROOT / "runtime"
 CACHE = ROOT / "downloads"
 SHERPA = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
 LLAMA_TAG = "b12465"
-LLAMA = f"https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_TAG}"
 
 # (url, where it ends up, how to unpack)
 ITEMS = [
@@ -74,14 +73,12 @@ FIXED = {
         """.strip().splitlines())),
 }
 
-# The backup brain (optional, 2026-12-10): the local model that answers only when Claude cannot, and the
-# llama.cpp server that runs it. About 3 GB; the CUDA build needs an NVIDIA graphics card.
-BACKUP = [
-    ("https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/"
-     "Qwen3-4B-Instruct-2507-Q4_K_M.gguf", MODELS, "file"),
-    (f"{LLAMA}/llama-{LLAMA_TAG}-bin-win-cuda-13.5-x64.zip", RUNTIME / "llama", "zip"),
-    (f"{LLAMA}/cudart-llama-bin-win-cuda-13.5-x64.zip", RUNTIME / "llama", "zip"),
-]
+# What the backup brain downloaded until 2026-12-29 (about 3 GB), for remove_backup.
+BACKUP_MODEL = "Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+BACKUP_ZIPS = [f"llama-{LLAMA_TAG}-bin-win-cuda-13.5-x64.zip", "cudart-llama-bin-win-cuda-13.5-x64.zip"]
+# The names those two zips unpack into runtime/llama; anything else in that folder is not ours.
+LLAMA_FILES = ["llama*.exe", "llama*.dll", "ggml*.exe", "ggml*.dll", "mtmd*.dll", "libomp.dll", "cudart64_13.dll",
+               "cublas64_13.dll", "cublasLt64_13.dll", "LICENSE-*"]
 
 
 # Candidates tested against the owner's own recordings (approved 2026-11-17).
@@ -97,29 +94,39 @@ CANDIDATES = [
 ]
 
 
+def _linked(path: Path) -> bool:
+    """A link or junction anywhere from ROOT down to path: what lies behind it is not this install's own."""
+    return path.resolve() != ROOT.resolve() / path.relative_to(ROOT)
+
+
 def remove_backup(say=print) -> int:
-    """Delete the backup brain's files and nothing else: the model file, the llama.cpp folder and their cached
-    downloads. 0 when they are all gone (also when they were never there)."""
+    """Delete what setup downloaded for the backup brain and nothing else: the model file, llama.cpp's own files and
+    their cached downloads. 0 when they are all gone (also when they were never there)."""
+    if _linked(MODELS) or _linked(RUNTIME):
+        say("backup brain: models or runtime is a link to another folder, so nothing is removed")
+        return 0
+    llama = RUNTIME / "llama"
+    targets = [MODELS / BACKUP_MODEL]
+    targets += [CACHE / (name + end) for name in (BACKUP_MODEL, *BACKUP_ZIPS) for end in ("", ".part")]
+    marks = [_done_marker(llama, name) for name in BACKUP_ZIPS]
+    # only where setup itself unpacked (its marker, or the archive it never finished with)
+    if any(p.exists() for p in [*marks, *(CACHE / name for name in BACKUP_ZIPS)]):
+        targets += [p for pattern in LLAMA_FILES for p in llama.glob(pattern)]
     gone, left = 0, 0
-    targets = []
-    for url, dest, kind in BACKUP:
-        name = _name(url)
-        targets.append(dest / name if kind == "file" else dest)       # a zip's folder: runtime/llama
-        targets += [CACHE / name, CACHE / (name + ".part")]
-    for path in dict.fromkeys(targets):
-        if not (path.exists() or path.is_symlink()):
+    for path in [*dict.fromkeys(targets), *marks]:
+        if path in marks and left:
+            break                        # the markers stay, so the next try still knows the folder is ours
+        if not path.is_file() or _linked(path):
             continue
         try:
-            if path.is_dir() and not path.is_symlink():
-                shutil.rmtree(path)
-            else:
-                path.unlink()
+            path.unlink()
             gone += 1
-            say(f"removed {path.name}")
         except OSError as e:
             left += 1
             say(f"FAIL  {path.name}: {e}")
-    say(f"backup brain: {gone} removed, {left} could not be removed" if gone or left
+    if llama.is_dir() and not _linked(llama) and not any(llama.iterdir()):
+        llama.rmdir()
+    say(f"backup brain: {gone} files removed, {left} could not be removed" if gone or left
         else "backup brain: nothing to remove")
     return 1 if left else 0
 
@@ -310,7 +317,7 @@ def main(argv=None) -> int:
     failed = 0
     if "--remove-backup" in argv:
         return remove_backup()
-    items = CANDIDATES if "--candidates" in argv else ITEMS + (BACKUP if "--backup" in argv else [])
+    items = CANDIDATES if "--candidates" in argv else ITEMS
     ask = (ASK_FIRST or "--ask" in argv) and "--yes" not in argv
     if not confirm(items, ask, sys.stdin is not None and sys.stdin.isatty()):
         print("Nothing downloaded.")

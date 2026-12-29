@@ -63,13 +63,6 @@ _APPS = frozenset(_w("WhatsApp Telegram Gmail Google Outlook Messenger Slack Dis
                      "mail inbox web"))
 
 
-def _in_turn(words: list[str], order: str) -> bool:
-    """All of these in his order, and in the order he said them: "Arun owes Riya" is another text
-    than "Riya owes Arun"."""
-    his = iter(order.split())
-    return all(w in his for w in words)
-
-
 def _runs(label: str, order: str) -> bool:
     """The label, whole and in a row, in his order."""
     return bool(_w(label)) and f" {' '.join(_w(label))} " in f" {' '.join(_w(order))} "
@@ -307,14 +300,6 @@ def _lets_go(said, step: Step) -> bool:
                 return bool(named & mine)        # another app's: this one he may want to keep
         return True                              # "close it without saving": the one in front
     return False
-
-
-def names_it(name: str, said) -> bool:
-    """Is this the name of a site or an app as he said it? "morningbrew.com" for "Morning Brew"."""
-    ws, his = _w(name), _w(said)
-    ws = [w for w in ws if w not in ("https", "http", "www", "com")]
-    return bool(ws) and (_in_turn(ws, " ".join(his)) or len(ws) == 1 and any(
-        "".join(his[i:i + n]) == ws[0] for n in range(2, 5) for i in range(len(his))))
 
 
 def deletes(name: str, said) -> bool:

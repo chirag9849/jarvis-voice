@@ -27,9 +27,8 @@ clear shape and one right answer:
 
 Quality first: the whole request must be one of these shapes (anchored patterns, no
 "and then"), the app a known one, the second hearing must say the same or (a fixed
-shape only, never a search or a title) ask for nothing itself (`_together`), and the result goes through the same after-checks as Claude's choice
-(`brain.sanity_check`); anything else goes to Claude as before. Called from the habit
-lane's hook (`app._habit_lane`), so voice, Telegram and the split's parts all use it.
+shape only, never a search or a title) ask for nothing itself (`_together`); anything else is
+the small agent's. Called from `app._quick_lane`, so voice, Telegram and the split's parts all use it.
 """
 from __future__ import annotations
 
@@ -39,6 +38,7 @@ import re
 import time
 
 from . import soundalike, whichbrowser
+from .island import THEME_NAMES
 
 log = logging.getLogger(__name__)
 
@@ -384,7 +384,7 @@ _SEARCH_ELSEWHERE = re.compile(
     r"\b(?:on|in) (?:my )?(?:spotify|netflix|prime|hotstar|apple ?tv|amazon|flipkart|"
     r"whats ?app|gmail|mail|email|second brain|notes|files|drive|drives|computer|pc|"
     r"chat ?gpt|claude|telegram|this page|the page|this tab|history)\b|"
-    r"\b(?:second brain|my notes|my files)\b|^(?:it|that|this|it up|that up|this up)$")
+    r"\b(?:second brain|my notes|my files|what i(?:'?ve| have) (?:read|saved)|in my .*(?:songs|playlist))\b|^(?:it|that|this|it up|that up|this up)$")
 # ---- more shapes that still waited for Claude (25 Dec 2026, his log 17 Nov - 17 Dec) ------
 _SPOTIFY_X = re.compile(r"^(?:play|put on|start) (?P<q>.+?) (?:on|in|from) (?:my )?spotify$")
 # "Open body cam footage on YouTube": the channel, or the search (tools._youtube_open).
@@ -439,9 +439,6 @@ _FROM_FILES = re.compile(r"^(?P<t>(?:play|watch|start|put on|open) .+?),? (?:fro
 _NTH = r"(?:\d{1,2}(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)"
 _NTH_SONG = re.compile(rf"^(?:play|put on|start) (?:the |my )?{_NTH} (?:song|track) (?:from|on|in|"
                        r"of) (?:my |the )?[\w' -]{2,30}?(?: songs| playlist)$")
-_NTH_VIDEO = re.compile(rf"^(?:play|open|start|watch|click(?: on)?) (?:the )?{_NTH} (?:video|one|"
-                        r"result) (?:from|on|in|of) (?:this|the|my) (?:youtube )?(?:list|page|"
-                        r"screen|results)$")
 
 # "Liked songs" is heard as "light / live / line / like songs" (his log 21-24 Nov; 24 Nov
 # 00:51 Claude played a playlist called "light songs"), so those count as it too.
@@ -475,7 +472,10 @@ _NEW_TAB_NAMED = re.compile(r"^(?:(?:open |make )?(?:a |the )?new|go to a new) t
 _THEME = re.compile(r"^(?:(?:switch|change|toggle) (?:(?:to )?(?:the |my |your )?(?:next |other )|"
                     r"(?:the |my |your )?)themes?|"
                     r"next theme|theme (?:badlo|badal do|change karo|change kar do)|"
-                    r"(?:switch|change)(?: the theme)? to (?:the )?(?P<name>glass|sui)(?: theme)?)$")
+                    rf"(?:switch|change)(?: the theme)? to (?:the )?(?P<name>{'|'.join(THEME_NAMES)})"
+                    r"(?: theme)?)$")
+if len(THEME_NAMES) < 2:
+    _THEME = re.compile(r"(?!)")                 # one look: nothing to switch
 
 
 def _brave_in_front() -> bool:
@@ -543,14 +543,11 @@ def _youtube_page(text: str, t: str) -> tuple | None:
 
 
 def _nth_shape(t: str) -> tuple | None:
-    """ "Play the third song from my Hindi playlist", "the second video on this list"."""
+    """ "Play the third song from my Hindi playlist"."""
     from . import brain
     if _NTH_SONG.match(t):
         pick = brain.nth_song(re.sub(rf"\b{LIKED_WORDS} songs$", "liked songs", t))
         return ("pick_song", pick, "nth") if pick and pick.get("list") else None
-    if _NTH_VIDEO.match(t):
-        pick = brain.nth_pick(t)
-        return ("pick_video", pick, "nth") if pick else None
     return None
 
 
@@ -595,11 +592,6 @@ def _decide_one(text: str):
     if asks_spend(text):
         from .commands import _spend_args
         return "spend", _spend_args(t), "spend"
-    from . import patterns
-    if patterns.enabled():
-        got = patterns.usual(t)          # "play my usual" (2026-11-24): his own habit
-        if got is not None:
-            return got[0], got[1], "usual"
     m = _THEME.match(t)
     if m:
         return "theme", {"name": m["name"] or "next"}, "theme"
@@ -796,13 +788,8 @@ def decide(text: str, alt: str | None = None):
         tool, args, kind = got
         if kind == "misheard brain":
             text, alt = _misheard_brain(text), _misheard_brain(alt)
-        from .brain import sanity_check
-        checked = sanity_check(text, tool, dict(args), alt=alt)
-        if not checked or checked[0] != tool:
-            LAST["why"] = f"after-checks said {checked[0] if checked else None}"
-            return None
-        LAST.update(hit=[tool, checked[1]], kind=kind)
-        return tool, dict(checked[1])
+        LAST.update(hit=[tool, args], kind=kind)
+        return tool, dict(args)
     except Exception:
         log.exception("quick lane failed on %r", text)
         LAST["why"] = "error"

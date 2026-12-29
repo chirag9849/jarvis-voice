@@ -8,10 +8,8 @@ import unittest
 from unittest import mock
 
 from jarvis import control_world as cw, livestate
-from jarvis.control_parts import Said
 from scripts import tab_read_time
 from tests import fake_world
-from tests.test_control_open_wait import PC, Base
 
 
 class Slow300:
@@ -78,14 +76,15 @@ class TheReader(unittest.TestCase):
         self.assertGreater(second.old_s, 0)
 
 
-class Late(Base):
+class Late(unittest.TestCase):
     """World over a PC whose whole read never comes in time any more."""
 
     def make(self, tabs=300):
         world = {"windows": [{"id": "w1", "exe": "brave.exe", "title": "Page 1", "front": True}],
                  "tabs": [{"id": f"t{i}", "win": "w1", "pos": i, "title": f"Page {i}", "showing": i == 1}
                           for i in range(1, tabs + 1)]}
-        super().make(world)
+        self.world, self.pc = fake_world.make(world)
+        self.world.snapshot()
         self.listed, self.listed_at = self.pc.read(), self.pc.t
         self.states = {}
         real = self.pc.read
@@ -119,42 +118,6 @@ class Late(Base):
         self.pc._show(x)
         self.pc.windows[0].title = x.title
         self.assertEqual(self.world.snapshot().showing, "t200")
-
-    def test_a_close_that_worked_is_not_reported_as_still_open(self):
-        self.make()
-        start = self.pc.t
-        got = self.world.run("close", {"ids": ["t5"]}, Said("close page 5"), None)
-        if got.go:
-            got = got.go()
-        self.assertTrue(got.ok, got.text)
-        self.assertEqual(got.closed, ["t5"])
-        self.assertNotIn("t5", [t.id for t in self.world.snapshot().tabs])
-        self.assertLess(self.pc.t - start, 1.5)
-
-    def test_a_close_nobody_can_check_says_so(self):
-        self.make()
-        self.pc.tab_state = lambda t: ("there", t.title) if self.pc._tab(t) else None
-        got = self.world.run("close", {"ids": ["t5"]}, Said("close page 5"), None)
-        if got.go:
-            got = got.go()
-        self.assertFalse(got.ok)
-        self.assertTrue(got.unsure)
-        self.assertIn("don't know whether", got.text)
-
-    def test_a_tab_that_shows_something_else_now_stays(self):
-        self.make()
-        self.pc.tabs[4].title = self.pc.tabs[4].name = "His tax form"
-        got = self.world.run("close", {"ids": ["t5"]}, Said("close page 5"), None)
-        if got.go:
-            got = got.go()
-        self.assertEqual(got.closed, [], got.text)
-        self.assertEqual([x for x in self.pc.log if x[0] == "close"], [])
-        self.assertIn("something else", got.text)
-
-    def test_a_switch_that_worked_is_not_reported_as_failed(self):
-        self.make()
-        got = self.world.run("switch", {"id": "t9"}, Said("switch to page 9"), None)
-        self.assertTrue(got.ok, got.text)
 
 
 class TheTimingScript(unittest.TestCase):

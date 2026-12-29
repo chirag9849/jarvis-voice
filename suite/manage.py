@@ -107,7 +107,7 @@ def part_rows(ctx, icon_dir=None) -> list:
 
 
 def _option_shown(ctx, opt, cache: dict) -> bool:
-    """False when the option's show_if does not match this PC (no NVIDIA card: no backup brain tick)."""
+    """False when the option's show_if does not match this PC (an NVIDIA-only option without the card)."""
     if opt["show_if"] == "nvidia":
         if "nvidia" not in cache:
             cache["nvidia"] = has_nvidia(ctx.world)
@@ -337,7 +337,7 @@ def _step_words(step) -> str:
     if step.kind == "deps":
         return "Downloading what it needs (a few minutes the first time)"
     if step.kind == "setup":
-        if any("model" in a.lower() for a in step.argv):
+        if any("model" in a.lower() for a in step.argv) and "--remove-backup" not in step.argv:
             return "Downloading its bigger files (this can take a while)"
         return "Getting it ready"
     if step.kind == "runtime":
@@ -1095,6 +1095,8 @@ def remove_all(ctx, say=print) -> dict:
     if world.uninstall_entry_get(UNINSTALL_KEY) is not None:
         world.uninstall_entry_remove(UNINSTALL_KEY)
     ctx.state.set_flag("uninstall_entry", False)
+    if not ctx.trial:          # a trial never showed a notification, and a real install may be on this PC too
+        world.notify_forget()
     later = plan["folder_deleted"] and world.delete_folder_later(str(ctx.layout.root))
     out["ok"] = not out["left"]
     out["folder_deleted"] = bool(later)

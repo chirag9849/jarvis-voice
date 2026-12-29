@@ -7,7 +7,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from jarvis import browser, control, fastlane, habits, media, sites, tools
+from jarvis import browser, control, fastlane, media, sites, tools
 from jarvis.fastlane import Item, State
 from jarvis.media import Session
 
@@ -455,13 +455,6 @@ class FastLaneTabsTest(unittest.TestCase):
             self.assertEqual(s.sounding(), {"netflix"})
         rt.assert_called_once_with([9])
         self.assertEqual(s.brave_titles, ("Netflix - Brave",))
-
-    def test_habits_count_a_sounding_tab(self):
-        hit = habits.Hit("media", {"action": "pause", "app": "netflix"}, "phrase", "x", 3)
-        self.assertTrue(habits._context_ok(hit, state(tabs=[tab("netflix")])))
-        self.assertFalse(habits._context_ok(hit, state(tabs=[tab("netflix", False)])))
-        self.assertFalse(habits._context_ok(hit, state(SP_ON)))
-
 
 class FastMediaPlanTest(unittest.TestCase):
     def setUp(self):

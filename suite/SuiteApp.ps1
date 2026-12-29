@@ -4,6 +4,8 @@
 #        the installer (Nova-Setup.exe opened, or Install-Nova.cmd double-clicked): choose apps, keys and details, installing, then the dashboard
 #   SuiteApp.ps1 -Root <install folder> -Python <python.exe>
 #        the dashboard (the Nova icon on the desktop and in the Start menu)
+#   SuiteApp.ps1 -Root <install folder> -Python <python.exe> -Update
+#        "Update now" on the new version notification: the dashboard, and the same update as its button
 #   SuiteApp.ps1 -Root <install folder> -Python <python.exe> -Uninstall
 #        remove the whole of Nova (Windows Settings, Apps)
 #   SuiteApp.ps1 -Root <any folder> -Pictures <folder>
@@ -17,7 +19,8 @@ param(
     [string]$Pack = "",
     [string]$Target = "",
     [string]$Pictures = "",
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [switch]$Update
 )
 $ErrorActionPreference = "Stop"
 
@@ -1397,9 +1400,9 @@ function Add-KeyRow($k) {
                 @{ sign = 0xE8D7; head = "Create a key"; words = "Press Create Key, copy it and paste it below." }) 15
             $steps.Margin = "0,14,0,10"
             $card.body.Children.Add($steps) | Out-Null
-            # the one price that was measured (suite.json, control mode), and only for what it was measured on
+            # the price of Jarvis, word for word as in suite.json (control mode)
             if (@($k.ids) -contains "jarvis") {
-                $card.body.Children.Add((New-Text "How much? 100 orders in Jarvis's control mode use about 10 US cents (9 rupees)." 13 "#5F6368")) | Out-Null
+                $card.body.Children.Add((New-Text "How much? About 60 rupees a month at 20 commands a day, control mode included, paid with your own keys." 13 "#5F6368")) | Out-Null
             }
         }
         $row.get = New-Button "Get your key" { param($src, $e) Start-Process $src.Tag } ([string]$k.get_url)
@@ -2301,7 +2304,7 @@ function Draw-Dashboard($s, $quick) {
         }
     }
     if ($better.Count -gt 0) {
-        $title = New-Text "Makes Jarvis hear you better" 16 "#111111"
+        $title = New-Text "Get the best from Jarvis" 16 "#111111"
         $title.FontWeight = "SemiBold"; $title.Margin = "0,8,0,10"
         if (@($better | Where-Object { -not $_.done }).Count -eq 0) { $title.Text += " (all done)" }
         $uiTodoPanel.Children.Add($title) | Out-Null
@@ -2340,7 +2343,8 @@ function Do-Todo($t) {
     }
     if ($script:todoBusy) { Say-Msg "A step is still open. Look at the bottom of your screen."; return }
     $script:todoBusy = $true
-    Say-Msg "Look at the bottom of your screen: a small box tells you what to do."
+    if ($t.id -eq "tour") { Say-Msg "The tour opens in your browser." }
+    else { Say-Msg "Look at the bottom of your screen: a small box tells you what to do." }
     Start-Call "root" @("todo", $t.part, $t.id) "" $script:onTodo $t 0
 }
 
@@ -2463,7 +2467,7 @@ function Open-Part($info) {
 }
 
 function Option-Action($info) {
-    # An app's optional add-on (the backup brain): add or remove it. The plan comes first; Remove asks before it goes.
+    # An app's optional add-on (control mode): add or remove it. The plan comes first; Remove asks before it goes.
     if ($script:busy) { return }
     $script:busy = $true                                       # a second click while the plan is read starts nothing
     Start-Call "root" @("option", $info.part, $info.option, $info.way, "--plan", "--json") "" $script:onOptionPlan $info
@@ -2631,6 +2635,7 @@ $window.Add_ContentRendered({
         $script:optIds = @($kept.options)
         Open-Choose @($kept.parts)
     } else { Open-Dashboard }
+    if ($Update) { Run-InConsole "update" }
 })
 $window.Add_Closed({ $timer.Stop() })
 if ($Pictures) { . (Join-Path (Split-Path -Parent $PSScriptRoot) "suite-pack\picture_pages.ps1"); exit 0 }

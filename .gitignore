@@ -16,6 +16,7 @@ secrets*.toml
 
 # local settings and personal lists
 config.toml
+config.before-*.toml
 playlists.local.json
 
 # personal data and working notes

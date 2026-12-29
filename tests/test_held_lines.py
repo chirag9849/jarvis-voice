@@ -11,7 +11,6 @@ Known gaps (2026-12-22), not fixed, can wait:
 - "close the budget file" for a file whose title differs.
 """
 import time
-import unittest
 from unittest import mock
 
 from jarvis import control_live

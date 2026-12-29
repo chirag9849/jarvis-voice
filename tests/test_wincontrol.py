@@ -90,10 +90,24 @@ class FakeWorld:
         self.full.append(site)
         return None
 
+    held = False                 # text stands in a box of the tab
+
+    def drafts(self, hwnd):
+        return self.held
+
     def press(self, hwnd, mods, key, times):
         if hwnd != self.fg:
             raise RuntimeError("The app isn't in front any more, so I stopped.")
         self.pressed.append((hwnd, tuple(mods), key, times))
+        if (tuple(mods), key) == (("ctrl",), "w") and self.close_works:
+            mine = [t for t in self._tabs if t["win"].NativeWindowHandle == hwnd]
+            gone = next(t for t in mine if t["showing"])
+            self._tabs.remove(gone)
+            if len(mine) > 1:               # its neighbour shows, as in Brave
+                self.select(next(t for t in mine if t is not gone)["tab"])
+                self.selected.pop()
+            else:
+                gone["win"].Name = ""
 
     # windows
     def windows(self):
@@ -532,10 +546,20 @@ class CloseTab(unittest.TestCase):
         self.assertIsInstance(c, tools.Confirm)
         self.assertEqual(c.kind, "close")
         self.assertEqual(c.question, 'Close the "Inbox (3) - Gmail" tab in Brave?')
+        self.assertTrue(c.at_once)                          # one tab: the app doesn't ask
+        self.assertFalse(wc.close("several", world=self.w, things=[("tab", ""), ("tab", "youtube")]).at_once)
         self.assertEqual(self.w.pressed, [])                # nothing before his OK
         out = c.resume()
         self.assertEqual(self.w.pressed, [(100, ("ctrl",), "w", 1)])
         self.assertIn("Closed", out)
+
+    def test_several_go_on_when_one_of_them_holds_his_text(self):
+        """29 Dec 2026: its own question came back as an object, and the line about the others was lost."""
+        from jarvis.tools import Confirm
+        asks = [Confirm("Close A?", lambda: "Closed A."), Confirm("Close B?", lambda: Confirm("Text stands in B. Close it anyway?", lambda: "")), ]
+        with mock.patch.object(wc, "close", side_effect=asks):
+            out = wc._close_several([("app", "a"), ("tab", "b")], self.w).resume()
+        self.assertEqual(out, "Closed A. I left this one open. Text stands in B. Close it anyway?")
 
     def test_named_tab_is_shown_then_closed(self):
         c = wc.close("tab", "youtube", world=self.w)
@@ -628,6 +652,14 @@ class CloseApp(unittest.TestCase):
         self.assertIn("tab in Brave", c.question)
         c.resume()
         self.assertEqual((self.w.closed, self.w.pressed), ([], [(100, ("ctrl",), "w", 1)]))
+
+    def test_a_tab_with_his_text_in_a_box_is_asked_about(self):
+        self.w.held = True
+        c = wc.close("tab", "", world=self.w).resume()      # at once on his order, but not past his text
+        self.assertFalse(c.at_once)
+        self.assertEqual(self.w.pressed, [])
+        c.resume()
+        self.assertEqual(len(self.w.pressed), 1)
 
     def test_unreadable_brave_tabs_still_ask_with_all_its_tabs(self):
         def boom():
@@ -1024,7 +1056,6 @@ class CloseApp(unittest.TestCase):
         self.assertFalse(c.recheck())                     # another window
 
     def test_the_old_names_still_work(self):
-        wc.note_front(self.w)
         wc.note_failed("open_app", {"name": "x"}, self.w)
         wc.note_done("volume", {}, self.w)
 

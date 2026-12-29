@@ -37,15 +37,16 @@ class FakeApi:
         if params.get("offset") == -1:
             return []
         try:
-            return self.updates.get(timeout=0.01)
+            got = self.updates.get(timeout=min(timeout, 5))     # a long poll answers as soon as one comes
         except queue.Empty:
-            self._abort.wait(min(timeout, 5))
-            if self._abort.is_set():
-                raise tg.ApiError("ConnectionAbortedError: aborted")
-            return []
+            got = []
+        if self._abort.is_set():
+            raise tg.ApiError("ConnectionAbortedError: aborted")
+        return got
 
     def abort(self):
         self._abort.set()
+        self.updates.put([])     # wakes the poll
 
 
 class Hooks:
@@ -503,8 +504,9 @@ class StopTests(PhoneBase):
                 self.until(lambda: (777, tg.NOT_TYPED) in send.sent)
                 self.assertEqual(self.hooks.app.stops, 0)
                 poll.updates.put([self.msg(word) | {"update_id": 9}])
-                self.until(lambda: (777, "was stopped") in send.sent)
-                self.assertIn((777, "Stopping what's running. 1 waiting command won't run."), send.sent)
+                said = (777, "Stopping what's running. 1 waiting command won't run.")
+                # two threads reply, in either order
+                self.until(lambda: said in send.sent and (777, "was stopped") in send.sent)
                 self.until(lambda: not self.hooks.app._cancel.is_set())     # the next one isn't stopped
                 poll.updates.put([self.msg("pause the music") | {"update_id": 10}])
                 self.until(lambda: (777, "did: pause the music") in send.sent)

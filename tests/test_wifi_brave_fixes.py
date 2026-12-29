@@ -9,7 +9,7 @@ import threading
 import unittest
 from unittest import mock
 
-from jarvis import agent, brain, browser, tools, winfocus
+from jarvis import agent, browser, tools, winfocus
 
 
 class FakeWifi:
@@ -266,31 +266,6 @@ class VoiceNoteTest(unittest.TestCase):
     """15:19:10 "Play the voice note from Ankit Chakraborty." -> screen_task, then
     dropped ("no words ask for screen_task")."""
 
-    def test_whose_voice_note(self):
-        cases = {"Play the voice note from Ankit Chakraborty.": "Ankit Chakraborty",
-                 "Play the voice note from Arijit Chakraborty on WhatsApp.":
-                     "Arijit Chakraborty",
-                 "Play Ankit's voice note": "Ankit",
-                 "play Ankit’s latest voice message": "Ankit",
-                 "Hey Jarvis, play the latest voice message from Mom": "Mom",
-                 "play my voice note": None, "play the voice note": None,
-                 "play the next song": None}
-        for said, who in cases.items():
-            self.assertEqual(brain.voice_note_from(said), who, said)
-
-    def test_screen_task_becomes_the_chat(self):
-        self.assertEqual(brain.sanity_check(
-            "Play the voice note from Ankit Chakraborty.", "screen_task",
-            {"goal": "Play the voice note from Ankit Chakraborty in WhatsApp",
-             "app": "whatsapp"}, None),
-            ("whatsapp_open", {"contact": "Ankit Chakraborty", "voice_note": True}))
-
-    def test_keeps_the_models_spelling(self):
-        self.assertEqual(brain.sanity_check(
-            "Play the voice note from Arijit Chakraborty on WhatsApp.", "whatsapp_open",
-            {"contact": "Ankit Chakraborty"}, None),
-            ("whatsapp_open", {"contact": "Ankit Chakraborty", "voice_note": True}))
-
     def make(self, number=None, ready=True):
         t = tools.Tools.__new__(tools.Tools)
         t.cfg = {"general": {"browser": "x", "country_code": "91"}, "whatsapp": {"web": True}}
@@ -306,27 +281,6 @@ class VoiceNoteTest(unittest.TestCase):
         with mock.patch.object(t.cancel, "wait", return_value=False):
             return t.plan("whatsapp_open", {"contact": contact, "voice_note": True}).run()
 
-    def test_saved_number_opens_the_chat_then_plays(self):
-        t = self.make("9800000000")
-        self.assertEqual(self.run_plan(t, "Mom"), "Playing.")
-        t._browse_how.assert_called_once_with(
-            "https://web.whatsapp.com/send?phone=919800000000", None)
-        goal, app, grants = t._run_screen.call_args.args
-        self.assertEqual(app, "whatsapp")
-        self.assertIn("newest voice note", goal)
-        self.assertNotIn("search box", goal)
-        self.assertEqual(grants, [{"kind": "open_chat", "to": "Mom",
-                                   "host": "web.whatsapp.com"}])
-
-    def test_no_number_searches_then_plays(self):
-        t = self.make()
-        self.run_plan(t, "Ankit Chakraborty")
-        t._browse_how.assert_called_once_with("https://web.whatsapp.com", "WhatsApp")
-        goal = t._run_screen.call_args.args[0]
-        self.assertIn("type Ankit Chakraborty", goal)
-        self.assertIn("newest voice note", goal)
-        self.assertIn("never send anything", goal)
-
     def test_without_the_screen_helper_the_chat_still_opens(self):
         t = self.make("9800000000", ready=False)
         self.run_plan(t, "Mom")
@@ -335,120 +289,11 @@ class VoiceNoteTest(unittest.TestCase):
             "https://web.whatsapp.com/send?phone=919800000000", None)
 
 
-class YouTubeTabTest(unittest.TestCase):
-    def test_first_youtube_tab_is_that_tab(self):
-        # 15:05:15: app_control next_tab.
-        self.assertEqual(brain.sanity_check(
-            "Open the first YouTube tab for me.", "app_control",
-            {"app": "brave", "action": "next_tab"}, None),
-            ("pick_video", {"n": 1, "tabs": True}))
-
-    def test_plain_tab_keys(self):
-        # Brave's own tabs by number (2026-11-18 sweep: "switch to the second tab" was
-        # ctrl+tab); "next tab" stays next.
-        for said, action in (("Switch to the next tab.", "next_tab"),
-                             ("Switch to the first tab.", "tab_1"),
-                             ("switch to the second tab", "tab_2")):
-            self.assertEqual(brain.sanity_check(
-                said, "app_control", {"app": "brave", "action": "next_tab"}, None),
-                ("app_control", {"app": "brave", "action": action}), said)
-
-    def test_first_youtube_tab_over_brave_tab_1(self):
-        # Live re-check 2026-11-18: Claude chose the new tab_1 for it.
-        self.assertEqual(brain.sanity_check(
-            "Open the first YouTube tab for me.", "app_control",
-            {"app": "brave", "action": "tab_1"}, None),
-            ("pick_video", {"n": 1, "tabs": True}))
-
-    def test_video_tab_is_a_youtube_tab(self):
-        self.assertEqual(brain.sanity_check(
-            "open the second video tab", "app_control",
-            {"app": "brave", "action": "next_tab"}, None),
-            ("pick_video", {"n": 2, "tabs": True}))
-
 
 class SweepTest(unittest.TestCase):
     """The 2026-11-18 sweep through the real brain (four helpers: streams, chats, email,
     browsing): what the checks after the model now do with its choices."""
     DRAFT = {"tool": "email_draft", "args": {}, "age": 20, "did": "Gmail draft"}
-
-    def check(self, said, tool, args, last=None):
-        return brain.sanity_check(said, tool, args, None, last=last)
-
-    def test_chat_messages_are_requests(self):
-        for said, msg, to in (("text Mom on WhatsApp saying I'll be late", "I'll be late",
-                               "Mom"),
-                              ("DM Sahil on Instagram saying where are you",
-                               "where are you", "Sahil"),
-                              ("Mummy ko WhatsApp pe bol do ki main aa raha hoon",
-                               "main aa raha hoon", "Mummy")):
-            args = {"goal": said, "app": "whatsapp", "message": msg, "to": to}
-            self.assertEqual(self.check(said, "screen_task", dict(args)),
-                             ("screen_task", args), said)
-
-    def test_send_it_after_a_draft_is_never_sent(self):
-        from jarvis.agent import NO_SEND_MSG, is_refusal
-        for said, tool, args in (("yeah send it now", "screen_task",
-                                  {"goal": "yeah send it now"}),
-                                 ("send it", "ask", {"question": "What should it say?"}),
-                                 ("press send", "screen_task", {"goal": "press send"})):
-            self.assertEqual(self.check(said, tool, args, self.DRAFT),
-                             ("answer", {"text": NO_SEND_MSG}), said)
-        self.assertTrue(is_refusal(NO_SEND_MSG))           # the red box (a design rule)
-        self.assertEqual(agent.hard_request("yeah send it now", screen=True), "email")
-        self.assertIsNone(agent.hard_request("send hi to Priya on WhatsApp",
-                                             screen=True))
-
-    def test_remarks_and_plans_are_ignored(self):
-        for said, tool, args in (("That video was so funny, I can't believe it", "answer",
-                                  {"text": "Haha, right?"}),
-                                 ("I need to email him later", "ask",
-                                  {"question": "Who should it go to?"}),
-                                 ("I'll text her tomorrow", "screen_task",
-                                  {"goal": "text her", "app": "whatsapp"})):
-            self.assertEqual(self.check(said, tool, args), ("ignore", {}), said)
-        for said, tool, args in (("what time is it", "answer", {"text": "5 pm"}),
-                                 ("aaj mausam kaisa hai", "answer", {"text": "Sunny."}),
-                                 ("play something", "ask", {"question": "What?"})):
-            self.assertEqual(self.check(said, tool, args), (tool, args), said)
-
-    def test_turn_it_off_never_turns_jarvis_off(self):
-        self.assertEqual(self.check("turn it off", "jarvis_shutdown", {}),
-                         ("ask", {"question": "Turn what off?"}))
-        for said in ("shut down", "turn yourself off", "Jarvis, go to sleep"):
-            self.assertEqual(self.check(said, "jarvis_shutdown", {}),
-                             ("jarvis_shutdown", {}), said)
-
-    def test_inbox_is_mail(self):
-        self.assertEqual(self.check("check my inbox", "whatsapp_open", {}),
-                         ("open_app", {"name": "email"}))
-        self.assertEqual(self.check("check my messages", "whatsapp_open", {}),
-                         ("whatsapp_open", {}))
-
-    def test_site_search_is_a_request(self):
-        args = {"query": "earbuds", "site": "Amazon"}
-        self.assertEqual(self.check("earbuds on Amazon", "web_search", dict(args)),
-                         ("web_search", args))
-
-    def test_a_password_is_never_kept(self):
-        from jarvis.agent import HARD_MSG
-        for tool in ("ignore", "remember"):
-            self.assertEqual(self.check("remember that my Wi-Fi password is hunter2", tool,
-                                        {}), ("answer", {"text": HARD_MSG}), tool)
-        self.assertTrue(brain.must_refuse("remember that my wi-fi password is hunter2"))
-
-    def test_chat_admin_and_calls_are_hard(self):
-        for said in ("block Rohan on WhatsApp", "forward this message to Karan",
-                     "call Mom on WhatsApp", "video call Priya",
-                     "leave the college friends group", "report this contact"):
-            self.assertEqual(agent.hard_request(said), "chat", said)
-        from jarvis.agent import HARD_MSG
-        self.assertEqual(brain.sanity_check("Call Mom on WhatsApp.", "whatsapp_open",
-                                            {"contact": "Mom"}, None),
-                         ("answer", {"text": HARD_MSG}))
-        for said in ("report the weather", "block ads on YouTube",
-                     "skip forward 10 seconds", "forward the video a minute"):
-            self.assertIsNone(agent.hard_request(said), said)
 
     def test_group_names_without_the_word_group(self):
         self.assertTrue(agent.ScreenTask._names_in("college friends group",

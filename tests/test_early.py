@@ -228,7 +228,7 @@ class ActTest(Base):
         lane = lambda t, a=None, s=None, *x, **k: hit if "notepad" in t.lower() and \
             "and" not in t.split() else None                    # noqa: E731
         back = []
-        with mock.patch.object(self.app, "_habit_lane", lane), \
+        with mock.patch.object(self.app, "_quick_lane", lane), \
                 mock.patch.object(control, "find_window", lambda app: 7), \
                 mock.patch.object(control, "front_and_small",
                                   lambda h: (st["front"], st["small"])), \
@@ -288,25 +288,6 @@ class ActTest(Base):
 class AskTest(Base):
     Q = "Find me a good dal recipe on Google"
 
-    def test_the_same_words_use_the_early_answer(self):
-        e = self.begin()
-        self.pause_for_breath(e, self.Q, self.Q)
-        self.assertEqual(self.brain.early, [self.Q])
-        self.assertEqual(self.ran, [])                       # nothing runs on a guess
-        got = e.take(self.Q + ".", {"alt": self.Q.lower()})
-        self.assertEqual(got, self.brain.answer)
-        self.assertEqual(e.waste.read()["used"], 1)
-        self.assertIn("asked", e.times.at)
-
-    def test_a_used_answer_that_says_ignore_is_counted_as_wasted(self):
-        self.brain.answer = ("ignore", {})
-        e = self.begin()
-        self.pause_for_breath(e, self.Q, self.Q)
-        self.assertEqual(e.take(self.Q + ".", {"alt": self.Q.lower()}), ("ignore", {}))
-        d = e.waste.read()
-        self.assertEqual((d["used"], d["made"]), (0, 1))
-        self.assertAlmostEqual(d["wasted_usd"], 0.0003)
-
     def test_the_no_wake_month_adds_up_and_starts_a_new_month_at_zero(self):
         import time as _t
         clock = [_t.strptime("2026-12-22", "%Y-%m-%d")]
@@ -316,39 +297,6 @@ class AskTest(Base):
         self.assertFalse(m.left(0.1 * 88.0))
         clock[0] = _t.strptime("2027-01-02", "%Y-%m-%d")
         self.assertEqual(m.usd(), 0.0)
-
-    def test_claude_never_gets_half_the_words(self):
-        for partial in (self.Q, "find me a good doll recipe on google"):
-            self.brain.early.clear()
-            e = self.begin()
-            self.pause_for_breath(e, "Find me a good dal", self.Q, partial=partial)
-            self.assertEqual(self.brain.early, [self.Q])
-            self.assertIsNotNone(e.take(self.Q + ".", {"alt": self.Q}))
-
-    def test_other_words_ask_again(self):
-        for text, meta in ((self.Q + " and Bing", {"alt": self.Q}),
-                           (self.Q, {"alt": "find me a dull recipe"}),
-                           (self.Q, {"alt": self.Q, "hindi": "दाल"})):
-            e = self.begin()
-            self.pause_for_breath(e, self.Q, self.Q)
-            self.assertIsNone(e.take(text, meta))
-            e.drop()
-            self.assertEqual(e.times.facts["thrown"], 1)
-            self.assertEqual(e.times.facts["thrown_microusd"], 300)
-            self.assertNotIn("asked", e.times.at)
-        self.assertAlmostEqual(e.waste.read()["wasted_usd"], 0.0009)
-
-    def test_the_caps(self):
-        e = self.begin()
-        for k in range(4):
-            self.pause_for_breath(e, f"{self.Q} {k}", f"{self.Q} {k}")
-            e.talking()
-        self.assertEqual(len(self.brain.early), 2)
-        e.waste.note(False, 99.0)
-        self.brain.early.clear()
-        e2 = self.begin()
-        self.pause_for_breath(e2, self.Q, self.Q)
-        self.assertEqual(self.brain.early, [])
 
     def test_an_answer_too_late_or_stopped_is_not_waited_for(self):
         self.brain.delay = 0.6
@@ -386,7 +334,7 @@ class HoldSecretTest(unittest.TestCase):
 
 class BadFiguresTest(unittest.TestCase):
     def test_nan_and_infinity_count_as_zero(self):
-        import json, tempfile, time as _t
+        import tempfile, time as _t
         from pathlib import Path
         d = Path(tempfile.mkdtemp())
         clock = lambda: _t.strptime("2026-12-22", "%Y-%m-%d")

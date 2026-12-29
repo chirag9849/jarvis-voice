@@ -208,7 +208,7 @@ class Base(unittest.TestCase):
         return client.sent[n]["messages"][-1]["content"]
 
 
-H, S = agent.HAIKU, agent.SONNET
+H, S = "claude-haiku-5-5", "claude-sonnet-5-6"
 
 
 # ---- the loop ------------------------------------------------------------------------------
@@ -218,7 +218,7 @@ class LoopTest(Base):
         res, client, d, says = self.run_task({H: [
             [text("Opening the subtitles menu"), click(300, 200)],
             [text("DONE: English subtitles are on.")]]})
-        self.assertEqual(res.as_tuple(), (True, "English subtitles are on."))
+        self.assertEqual((res.done, res.message), (True, "English subtitles are on."))
         self.assertEqual(d.clicks, [(400, 250, 1)])            # window at (100, 50), scale 1
         self.assertEqual(client.models(), [H, H])
         r = self.results(client, 1)[0]
@@ -259,7 +259,7 @@ class LoopTest(Base):
     def test_nudged_when_it_ends_without_a_verdict(self):
         res, client, *_ = self.run_task({H: [[text("The subtitles are on now.")],
                                              [text("DONE: Subtitles are on.")]]})
-        self.assertEqual(res.as_tuple(), (True, "Subtitles are on."))
+        self.assertEqual((res.done, res.message), (True, "Subtitles are on."))
         self.assertEqual(client.sent[1]["messages"][-1]["content"][0]["text"], agent.NUDGE)
 
     def test_safe_keys_and_scroll_and_zoom(self):
@@ -301,8 +301,8 @@ class LoopTest(Base):
     def test_a_task_result_as_a_tuple(self):
         client = FakeClient({H: [[text("DONE: ok")]]})
         out = agent.ScreenTask("x", None, lambda *a: None, None, client=client,
-                               desktop=FakeDesktop(), sleep=lambda s: None).run().as_tuple()
-        self.assertEqual(out, (True, "ok"))
+                               desktop=FakeDesktop(), sleep=lambda s: None).run()
+        self.assertEqual((out.done, out.message), (True, "ok"))
 
 
 # ---- Haiku, then Sonnet ------------------------------------------------------------------
@@ -314,7 +314,7 @@ class SonnetRetryTest(Base):
                 [text("CANT: I can't find the subtitles button")]],
             S: [[text("Opening audio & subtitles"), click(500, 400)],
                 [text("DONE: English subtitles are on.")]]})
-        self.assertEqual(res.as_tuple(), (True, "English subtitles are on."))
+        self.assertEqual((res.done, res.message), (True, "English subtitles are on."))
         self.assertEqual(client.models(), [H, H, S, S])
         self.assertEqual(len(d.clicks), 2)
         sonnet = client.sent[2]
@@ -372,7 +372,7 @@ class SonnetRetryTest(Base):
     def test_both_give_up(self):
         res, client, *_ = self.run_task({H: [[text("CANT: no button")]],
                                          S: [[text("CANT: This video has no English track.")]]})
-        self.assertEqual(res.as_tuple(),
+        self.assertEqual((res.done, res.message),
                          (False, "I couldn't do that: This video has no English track."))
 
     def test_sonnets_progress_note_is_read_before_the_click(self):
@@ -418,7 +418,7 @@ class SonnetRetryTest(Base):
             raise RuntimeError("Your credit balance is too low to access the API")
         res, client, *_ = self.run_task({H: [broke], S: [[text("DONE: ok")]]})
         self.assertEqual(client.models(), [H])
-        self.assertEqual(res.as_tuple(), (False, agent.FAIL["credit"]))
+        self.assertEqual((res.done, res.message), (False, agent.FAIL["credit"]))
 
 
 # ---- safety -------------------------------------------------------------------------------
@@ -454,7 +454,7 @@ class SafetyTest(Base):
         for n in (1, 2):
             self.assertIn("mail window", self.refused(client, n))
         self.assertEqual((d.typed, d.presses), ([], []))
-        self.assertEqual(res.as_tuple(), (True, "Done."))         # no mail text shown
+        self.assertEqual((res.done, res.message), (True, "Done."))         # no mail text shown
 
     def test_send_button_on_a_mail_page_is_refused(self):
         d = FakeDesktop(title="Inbox - Gmail - Brave", url="mail.google.com/mail/u/0/#inbox")
@@ -463,7 +463,7 @@ class SafetyTest(Base):
                                            S: [[text("CANT: no")]]}, desktop=d)
         self.refused(client, 1)
         self.assertEqual(d.clicks, [])
-        self.assertEqual(res.as_tuple(), (False, agent.MAIL_MSG))
+        self.assertEqual((res.done, res.message), (False, agent.MAIL_MSG))
 
     def test_a_button_named_send_is_refused_anywhere(self):
         d = FakeDesktop(title="x - YouTube - Brave", url="youtube.com/watch?v=1")
@@ -564,7 +564,7 @@ class SafetyTest(Base):
         d.after_act = switch
         res, client, d, _ = self.run_task({H: [[click(1, 1)], [click(2, 2)]],
                                            S: [[text("DONE: ok")]]}, desktop=d)
-        self.assertEqual(res.as_tuple(), (False, agent.FAIL["window"]))
+        self.assertEqual((res.done, res.message), (False, agent.FAIL["window"]))
         self.assertEqual(d.clicks, [(101, 51, 1)])
         self.assertEqual(client.models(), [H])                    # no retry
 
@@ -599,7 +599,7 @@ class SafetyTest(Base):
     def test_a_payment_page_is_not_even_looked_at(self):
         d = FakeDesktop(title="Checkout - Brave", url="amazon.in/gp/buy/spc/handlers/display")
         res, client, d, _ = self.run_task({H: [[click(1, 1)]]}, desktop=d)
-        self.assertEqual(res.as_tuple(), (False, agent.BLOCK_MSG))
+        self.assertEqual((res.done, res.message), (False, agent.BLOCK_MSG))
         self.assertEqual((client.sent, d.captures), ([], []))
 
     def test_landing_on_a_payment_page_stops_everything(self):
@@ -610,7 +610,7 @@ class SafetyTest(Base):
         d.after_act = to_checkout
         res, client, d, _ = self.run_task({H: [[click(1, 1)], [click(2, 2)]],
                                            S: [[text("DONE: ok")]]}, desktop=d)
-        self.assertEqual(res.as_tuple(), (False, agent.BLOCK_MSG))
+        self.assertEqual((res.done, res.message), (False, agent.BLOCK_MSG))
         self.assertEqual(len(d.clicks), 1)
         self.assertEqual(client.models(), [H])
 
@@ -641,7 +641,7 @@ class CancelTest(Base):
         d.after_act = lambda desk: stop.set()            # "terminate" during step 1
         res, client, d, _ = self.run_task({H: [[click(1, 1)], [click(2, 2)]],
                                            S: [[text("DONE: ok")]]}, desktop=d, cancel=stop)
-        self.assertEqual(res.as_tuple(), (False, "Stopped."))
+        self.assertEqual((res.done, res.message), (False, "Stopped."))
         self.assertEqual(d.clicks, [(101, 51, 1)])
         self.assertEqual(client.models(), [H])            # no Sonnet after a stop
         self.assertEqual(d.cursor_set, [(5, 5)])
@@ -817,7 +817,7 @@ class LimitsTest(Base):
             cfg={"haiku_steps": 2, "sonnet_steps": 2})
         self.assertEqual(client.models(), [H, H, S, S])
         self.assertEqual([t.status for t in res.tries], ["step_limit", "step_limit"])
-        self.assertEqual(res.as_tuple(), (False, agent.FAIL["step_limit"]))
+        self.assertEqual((res.done, res.message), (False, agent.FAIL["step_limit"]))
 
     def test_time_limit_then_sonnet(self):
         clock = Clock()
@@ -896,7 +896,7 @@ class WindowTest(Base):
 
     def test_a_missing_window(self):
         res, client, *_ = self.run_task({H: [[text("DONE: ok")]]}, window="vlc")
-        self.assertEqual(res.as_tuple(), (False, "I couldn't find vlc open."))
+        self.assertEqual((res.done, res.message), (False, "I couldn't find vlc open."))
         self.assertEqual(client.sent, [])
 
     def test_no_window_in_front(self):
@@ -909,7 +909,7 @@ class WindowTest(Base):
     def test_not_ready_without_claude(self):
         with mock.patch.object(eyes, "_eyes", None):
             task = agent.ScreenTask("x", progress=lambda *a: None, desktop=FakeDesktop())
-            self.assertEqual(task.run().as_tuple()[0], False)
+            self.assertEqual(task.run().done, False)
             self.assertIn("Claude isn't connected", task.run().message)
 
 
@@ -1083,19 +1083,6 @@ class TierTest(Base):
             grants=[grant], cfg={"sonnet_retry": False})
         self.assertEqual(d.typed, [])
 
-    def test_the_opened_chat_is_no_proof_once_he_used_the_pc(self):
-        from jarvis import progress, tools
-        for used in (False, True):
-            t = tools.Tools.__new__(tools.Tools)
-            t.memory = SimpleNamespace(contact=lambda to: "1")
-            t.cancel = None
-            t._whatsapp_open = lambda to: SimpleNamespace(run=lambda: None)
-            t._run_screen = mock.Mock()
-            progress.set_hold(lambda: used)
-            self.addCleanup(progress.set_hold, None)
-            t._send_message("tell Rohan on my way", "whatsapp", "on my way", "Rohan",
-                            {"kind": "send", "text": "on my way", "to": "Rohan"})
-            self.assertEqual(t._run_screen.call_args.args[2][0]["opened"], not used)
 
     def test_the_send_button_needs_the_typed_message(self):
         d = FakeDesktop(title="WhatsApp - Brave", url="web.whatsapp.com/")
@@ -1370,7 +1357,7 @@ class BoundGrantTest(Base):
     def test_an_ok_for_another_window_does_nothing(self):
         res, client, d, _ = self.run_task({H: [[key("ctrl+w")]]}, goal="close this tab",
                                           grants=[{"kind": "close", "hwnd": 999}])
-        self.assertEqual(res.as_tuple(), (False, agent.CHANGED_MSG))
+        self.assertEqual((res.done, res.message), (False, agent.CHANGED_MSG))
         self.assertEqual((client.sent, d.presses), ([], []))
 
     def test_an_ok_for_another_page_does_nothing(self):
@@ -1378,7 +1365,7 @@ class BoundGrantTest(Base):
         res, client, d, _ = self.run_task(
             {H: [[click(300, 200)]]}, desktop=d,
             grants=[{"kind": "account", "hwnd": HWND, "host": "youtube.com"}])
-        self.assertEqual(res.as_tuple(), (False, agent.CHANGED_MSG))
+        self.assertEqual((res.done, res.message), (False, agent.CHANGED_MSG))
         self.assertEqual((client.sent, d.clicks), ([], []))
 
     def test_the_question_carries_its_window_page_and_control(self):

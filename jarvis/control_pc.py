@@ -17,6 +17,7 @@ import threading
 import time
 from pathlib import Path
 
+from . import winfocus
 from .control_parts import Step
 from .control_world import EXPLORER, Choice, Halted, NeedOk, Problem, Raw, Slow, Tab, Win, _own_title, browser, browsers, called, label
 
@@ -99,29 +100,6 @@ def size_text(n: float) -> str:
     return ""
 
 
-SIGNED = frozenset(".exe .msi .msix .appx .dll .sys .cat .cab .ps1 .vbs .js .scr .com .msp".split())     # can carry a signature
-
-
-def _trusted(path: str) -> bool:
-    """Does Windows trust this file's signature (WinVerifyTrust, nothing shown, nothing asked of the web)?"""
-    import ctypes
-    from ctypes import wintypes as w
-
-    class File(ctypes.Structure):
-        _fields_ = [("cb", w.DWORD), ("path", w.LPCWSTR), ("handle", w.HANDLE), ("subject", ctypes.c_void_p)]
-
-    class Data(ctypes.Structure):
-        _fields_ = [("cb", w.DWORD), ("policy", ctypes.c_void_p), ("sip", ctypes.c_void_p), ("ui", w.DWORD),
-                    ("revocation", w.DWORD), ("union", w.DWORD), ("file", ctypes.POINTER(File)), ("action", w.DWORD),
-                    ("state", w.HANDLE), ("url", w.LPCWSTR), ("flags", w.DWORD), ("context", w.DWORD), ("settings", ctypes.c_void_p)]
-    guid = (ctypes.c_byte * 16).from_buffer_copy(bytes.fromhex("6bc5aa0044cdd0118cc200c04fc295ee"))     # verify v2
-    f = File(ctypes.sizeof(File), path, None, None)
-    d = Data(ctypes.sizeof(Data), None, None, 2, 0, 1, ctypes.pointer(f), 0, None, None, 0x1000, 0, None)    # no window; the cache only
-    call = ctypes.WinDLL("wintrust").WinVerifyTrust
-    call.argtypes, call.restype = [w.HWND, ctypes.c_void_p, ctypes.c_void_p], w.LONG
-    return call(None, ctypes.byref(guid), ctypes.byref(d)) == 0
-
-
 def when_text(mtime: float, now: float) -> str:
     days = int(max(0.0, now - mtime) // 86400)
     return "today" if days == 0 else "yesterday" if days == 1 else f"{days} days ago" \
@@ -201,25 +179,6 @@ class PC:
             log.info("control world: what is in a window can't be read: %s", type(e).__name__)
             return None
 
-    def downloading(self, since: float) -> bool:
-        """Is a file on its way to Downloads that began after this moment on clock()? True when nobody can tell."""
-        began = time.time() - (time.monotonic() - since) - 1
-        try:
-            from .control_hands import Desk
-            with os.scandir(Desk.downloads_dir(self)) as it:
-                return any(e.name.lower().endswith((".crdownload", ".part")) and e.stat().st_ctime >= began for e in it)
-        except FileNotFoundError:
-            return False
-        except Exception as e:
-            log.info("control world: Downloads can't be read: %s", type(e).__name__)
-            return True
-
-    def downloads(self) -> dict:
-        """{name: (size, key)} of what is in Downloads (control_wait)."""
-        from types import SimpleNamespace
-
-        from .control_hands import Desk
-        return Desk.downloads(SimpleNamespace(downloads_dir=lambda: Desk.downloads_dir(self)))
 
     def sleep(self, s: float) -> None:
         time.sleep(s)
@@ -236,14 +195,6 @@ class PC:
 
     # ---- reading
 
-    def events(self):
-        """Windows' own word on what changes, for the live map (control_watch)."""
-        from .control_watch import WinEvents
-        return WinEvents()
-
-    def front_key(self):
-        hwnd = self.ls.foreground()
-        return hwnd, next((t for h, _, t in self.ls.windows() if h == hwnd), "")
 
     def read(self) -> Raw:
         from . import livestate, sites
@@ -282,36 +233,13 @@ class PC:
                     bool(r.get("audible")), bool(r.get("showing")), int(r.get("place") or 0), r.get("rid"),
                     r.get("name") or "") for r in rows]
 
-    def last_whole(self) -> tuple | None:
-        """(begun at, tabs, Brave's titles then) of the newest tab read that ended, however long it took."""
-        from . import livestate
-        got = livestate._READER.whole(id(self.ls))
-        if got is None:
-            return None
-        private = {r["hwnd"] for r in got[1] if livestate.PRIVATE_TAB.search(r.get("name") or "")}
-        return got[0], self._tabs_of([r for r in got[1] if r["hwnd"] not in private]), got[2] or {}
-
-    def ask_whole(self) -> None:
-        """One tab read in the background, if the reader is idle."""
-        from . import livestate
-        brave = livestate.brave_windows(self.ls)
-        livestate._READER.ask(lambda: self.ls.read_tabs([h for h, _ in brave]), id(self.ls), dict(brave))
-
-    def try_cached(self) -> None:
-        """At the start of control mode, in the background: one trial of the cached tab read (jarvis/tab_cached)."""
-        from . import livestate, tab_cached
-        self.ls.fast = None
-        if not (self.cfg.get("control_mode") or {}).get("cached_tabs"):
-            return
-        brave = dict(livestate.brave_windows(self.ls))
-        if brave:
-            livestate._READER.ask(lambda: tab_cached.trial(self.ls, list(brave)), id(self.ls), brave)
 
     def read_info(self) -> tuple[float | None, bool]:
         """(seconds the last tab read took, did it come too late for its look?), for the log."""
         from . import livestate
         took = livestate._READER.took
         return took, took is not None and took > TABS_S
+
 
     def tab_state(self, t: Tab) -> tuple[str, str] | None:
         """That one tab's window read again now: ("showing" / "there" / "gone", its title). None: can't tell."""
@@ -391,23 +319,17 @@ class PC:
             out.append(f"{what}, {timers.dur_text(left * 60)} left")
         return out
 
-    def timer_ids(self) -> list[str]:
-        from . import timers
-        return [t["id"] for t in timers.active()]
 
     def now(self):
         from . import timers
         return timers.now_dt()
 
-    def timer_records(self) -> list[dict]:
-        """Each one whole, so that it can be put back, and with what it is called in a line."""
-        from . import timers
-        return [{**t, "left": max(1.0, t["end"] - timers._clock()), "label": f"the reminder to {t['text']}" if t["kind"] == "reminder" else "study mode" if t["kind"] == "study" else
-                 f"the {t['name'] or timers.dur_text(t['seconds'])} timer"} for t in timers.active()]
 
     # ---- windows and tabs
 
+
     def refusal(self, w: Win) -> str:
+        """Why this window is never closed (Jarvis itself, Second Brain, the desktop), or ""."""
         from . import wincontrol
         return wincontrol._refusal(w.hwnd, w.pid, w.exe, w.title, self.wc) or ""
 
@@ -472,7 +394,8 @@ class PC:
         """The normal close (WM_CLOSE): an app with unsaved work asks him itself."""
         if not self._alive(w):
             return ""
-        return "" if self.wc.post_close(w.hwnd) else f"Windows didn't let me close {w.app}."
+        return "" if self.wc.post_close(w.hwnd) else winfocus.admin_line(
+            w.hwnd, w.app, "close it. The X in its corner does.") or f"Windows didn't let me close {w.app}."
 
     def asking(self, w: Win) -> bool:
         """Is a dialog of its own open over this window, so that it can't be used ("Do you want to
@@ -542,6 +465,10 @@ class PC:
         said = wincontrol._close_tab_now(hit, self.wc)
         return ("" if said.startswith("Closed") else said), url
 
+
+    # ---- where windows are
+
+
     def reopen(self, x, url: str, newest: bool) -> str:
         from . import livestate
         if isinstance(x, Tab):
@@ -595,8 +522,6 @@ class PC:
             raise Problem(str(e) or "I stopped.") from None
         return ""
 
-    # ---- where windows are
-
     def placement(self, w: Win):
         import ctypes
         u = ctypes.windll.user32
@@ -646,6 +571,11 @@ class PC:
             why = control.move_to_monitor(w.hwnd, int(screen))
             if why or to == "screen":
                 return why or ""
+        no = winfocus.admin_line(w.hwnd, w.app, {
+            "minimise": "minimise it. Its own button does.", "full": "resize it. Win + up arrow does.",
+            "restore": "resize it. Win + down arrow does."}.get(to, f"move it. Win + {to} arrow does."))
+        if no:
+            return no
         if to in ("left", "right"):
             works = self._works()
             work = works.get(screen or w.screen or 1)
@@ -703,70 +633,6 @@ class PC:
             raise Problem(str(out))
         return out if isinstance(out, str) else ""
 
-    def is_folder(self, path: str) -> bool:
-        return os.path.isdir(path)
-
-    def fits(self, kind: str, name: str, x) -> bool:
-        """The same names Jarvis opens things by ("browser" is Brave, "my mail" is Gmail)."""
-        from . import sites, wincontrol
-        from .tools import web_app, windows_folder
-        if isinstance(x, Tab):
-            if kind == "address":
-                return bool(x.site) and sites.of_url(name) == x.site
-            hit = web_app(name, self.cfg)
-            return bool(hit and x.site and sites.of_url(hit[1]) == x.site)
-        if kind == "folder":
-            path = windows_folder(name) or name
-            return x.exe == EXPLORER and wincontrol._squash(wincontrol._folder_title(x.title)) == \
-                wincontrol._squash(os.path.basename(path.rstrip("\\/")) or path)
-        if kind != "app":
-            return False
-        word = wincontrol.APP_WORDS.get(" ".join(name.lower().split()), name)
-        return any(w[0] == x.hwnd for w in wincontrol.find_apps(word, self.wc))
-
-    def launch(self, kind: str, name: str, new: bool) -> str:
-        """Start it; "page" when it opens as a page in Brave."""
-        from . import livestate, sites
-        from .tools import CHAT_WEB, is_claude, web_address, web_app
-        if kind == "address":
-            url = livestate.clean_url(name)
-            if not url:
-                raise Problem("That isn't an address I can open.")
-            self.tools._browse_how(url)
-            return "page"
-        if kind == "folder":
-            if os.path.isdir(name):
-                self._go(lambda: self.tools._open_file_plan(name))
-            else:
-                self._go(lambda: self.tools._open_place(name, "folder"))
-            return ""
-        if kind == "file":
-            if not os.path.exists(name):         # what kind it is, World has checked
-                raise Problem(f"{os.path.basename(name)} is not there any more.")
-            self._go(lambda: self.tools._open_file_plan(name))
-            return "page" if name.lower().endswith((".pdf", ".html", ".htm", ".svg")) else ""
-        site = web_app(name, self.cfg)
-        if kind == "site" and site is None:
-            from . import control_ask
-            ai = control_ask.which(name)
-            address = control_ask.NEW[ai] if ai else web_address(name)
-            if not address:
-                raise Problem(f"I don't know the address of {name}: search for it instead.")
-            url = f"https://{address.removeprefix('https://')}"
-            # A site he has open is that tab, the one he was in last; a page inside a site is opened.
-            home = ai or not re.search(r"[^/]/[^/]", address) and sites.of_url(url)
-            self.tools._browse_how(url, site=None if new or not home else home)
-            return "page"
-        if site is None and new:
-            app = self.tools.find_app(name)
-            if app is not None and called().lower() not in app["Name"].lower():
-                self._start(app["AppID"], app.get("extra", False))
-                return ""
-        if site is None and is_claude(name) and self.tools.claude_tab():      # a page then, no window to wait for
-            self._go(lambda: self.tools._open_app(name))
-            return "page"
-        self._go(lambda: self.tools._open_app(f"{name} in a new tab" if site and new else name))
-        return "page" if site and site[0] not in CHAT_WEB else ""
 
     @staticmethod
     def _start(app_id: str, extra: bool = False) -> None:
@@ -786,21 +652,8 @@ class PC:
         hit = site_search(site, query) if site else None
         return hit[0] if hit else str(defaults.get("search", self.cfg) or "google").title()
 
-    def play(self, query: str, where: str, newest: bool) -> str:
-        if where == "spotify":
-            return self._go(lambda: self.tools._spotify_play(query))
-        if where == "netflix":
-            return self._go(lambda: self.tools._netflix_open(query))
-        return self._go(lambda: self.tools._video(query, newest))
 
-    def play_tab(self, t: Tab) -> None:
-        hit = self._hit(t)
-        if t.site in ("youtube", "netflix"):
-            self.wc.play(t.site, hit["win"], hit["tab"])
-        elif not t.playing:
-            self._go(lambda: self.tools._media("play", t.site_name))
-
-    def media(self, do: str, what: str, seconds) -> str:
+    def media(self, do: str, what: str, seconds, keys: str | None = None) -> str:
         if do in ("play", "pause", "next", "previous"):
             return self._go(lambda: self.tools._media(do, what or None))
         from . import control
@@ -808,7 +661,7 @@ class PC:
         app = self._player(what)
         try:
             app = control.pick_app(app, do)
-            return control.app_control(app, do, int(seconds) if seconds else None, None) or ""
+            return control.app_control(app, do, int(seconds) if seconds else None, keys) or ""
         except (RuntimeError, control.BadKeys) as e:
             return str(e) or "That didn't work."
 
@@ -948,44 +801,6 @@ class PC:
             h["when"] = when_text(h["mtime"], now)
         return out[:20]
 
-    def has(self, kind: str, name: str) -> bool:
-        """Is there one with this very name? Never a likeness: "zorblat" is no program because one sounds like it."""
-        from .tools import web_app, windows_folder
-        words = re.findall(r"\w+", name.lower())
-        if kind == "site":
-            return web_app(name, self.cfg) is not None
-        if kind == "app":
-            app = self.tools.find_app(name)
-            return web_app(name, self.cfg) is not None or app is not None and bool(words) and \
-                set(words) <= set(re.findall(r"\w+", app["Name"].lower())) | {"app", "the", "my", "microsoft", "ms"}
-        if os.path.isabs(name):
-            return os.path.exists(name)
-        if kind == "folder" and (windows_folder(name) or self.tools.memory.place(name)):
-            return True
-        stem = lambda s: re.findall(r"\w+", os.path.splitext(s)[0].lower())
-        return any(h.is_dir == (kind == "folder") and stem(os.path.basename(h.path)) == stem(name)
-                   for h in self.tools.files.search(name, kind, limit=5))
-
-    def stamp(self, path: str) -> tuple | None:
-        """What the disk says of this file: another one in its place has another. None: it isn't there."""
-        try:
-            st = os.stat(path)
-        except OSError:
-            return None
-        return st.st_size, st.st_mtime_ns
-
-    def publisher(self, path: str) -> str:
-        """"Windows doesn't know who made it" for a program whose signature is missing or not trusted; "" when it is
-        good, or when nobody can tell."""
-        if os.path.splitext(path)[1].lower() not in SIGNED or os.name != "nt":
-            return ""
-        try:
-            if os.path.getsize(path) > 400 * 1024 * 1024:       # its whole content is read for it: too slow
-                return ""
-            return "" if _trusted(path) else "Windows doesn't know its publisher"
-        except Exception:
-            log.debug("control world: no answer about a signature", exc_info=True)
-            return ""
 
     # ---- timers and notes
 
@@ -996,22 +811,6 @@ class PC:
             args["seconds"] = seconds
         return self._go(lambda: timers.plan("timer", args))
 
-    def timer_drop(self, tid: str) -> bool:
-        from . import timers
-        return bool(timers.cancel_id(tid))
-
-    def timer_put_back(self, records: list[dict]) -> None:
-        from . import timers
-        timers.put_back(records)
-
-    def remind_on(self, when, text: str) -> str:
-        """A reminder for another day."""
-        from . import control_timer, timers
-        try:
-            timers.add(when.timestamp() - timers.now_dt().timestamp(), kind="reminder", text=text, most_days=control_timer.MOST_DAYS + 1)
-        except ValueError as e:
-            raise Problem(str(e)) from None
-        return f"Reminder set: {text}, {control_timer.when_text(when, timers.now_dt().date())}."
 
     def note(self, text: str) -> str:
         from . import secondbrain

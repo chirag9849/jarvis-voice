@@ -40,18 +40,6 @@ class PhrasesTest(unittest.TestCase):
         self.assertFalse(brain.taught_says("Scroll", []))
 
 
-class AfterCheckTest(unittest.TestCase):
-    def test_claude_following_his_rule_is_kept(self):
-        with mock.patch.object(memory, "TAUGHT", HIS):
-            self.assertEqual(
-                brain.sanity_check("Scroll", "app_control",
-                                   {"app": "brave", "action": "scroll_down"}),
-                ("app_control", {"app": "brave", "action": "scroll_down"}))
-        with mock.patch.object(memory, "TAUGHT", ["lights off means turn off the speaker"]):
-            self.assertTrue(brain.has_evidence("app_control", "Lights off"))
-            self.assertFalse(brain.has_evidence("app_control", "the lights are off"))
-
-
 class PublishTest(unittest.TestCase):
     def test_a_test_memory_never_changes_his_rules(self):
         with mock.patch.object(memory, "TAUGHT", ["his own"]):

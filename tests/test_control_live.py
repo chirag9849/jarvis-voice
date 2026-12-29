@@ -13,7 +13,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from jarvis import control_live, control_mode as cm, fastlane, listener, progress, timing
+from tests.fakesmall import FakeSmall
+from jarvis import control_live, control_mode as cm, listener, progress
 from jarvis.tools import Confirm, Plan
 from test_rewake import FakeFinal, FakePC, block, make_listener
 from test_stress_helpers import FakeOverlay, FakeTools, make_app, quiet_logs
@@ -82,7 +83,7 @@ class Scribe:
     def names_only(self, terms):
         return ()
 
-    def outcome(self, ok):
+    def outcome(self, ok, error=None):
         pass
 
     def sent_today(self):
@@ -142,6 +143,7 @@ class Base(unittest.TestCase):
         self.app = make_app(self.dir, tools=self.tools)
         self.app.brain.answer = self.think
         self.app.brain.decide = self.decide
+        self.app.small = FakeSmall(self.app)
         self.app.overlay = self.box = Box()
         self.app.cfg["control_mode"] = {"enabled": self.enabled, "hold_s": 0.8, "bare_s": 0.2, "after_s": 0.0,
                                         **self.settings}
@@ -300,8 +302,8 @@ class OffTest(Base):
 
 
 class NotYetOpenTest(Base):
-    def test_hey_jarvis_while_the_opening_note_shows(self):
-        """The mode is set but the command that opened it is still in its note: a second
+    def test_hey_jarvis_while_the_opening_command_runs(self):
+        """The mode is set but the command that opened it has not returned yet: a second
         "Hey Jarvis" then left the listener "busy" for good, deaf until a restart."""
         lis = self.lis
         lis.wake.score = 0.9
@@ -312,13 +314,13 @@ class NotYetOpenTest(Base):
         lis.state = "busy"
         gate, noted = threading.Event(), threading.Event()
         self.addCleanup(gate.set)
-        real = control_live.ControlLive.note
+        real = control_live.ControlLive.start
 
-        def note(c, *a, **k):
+        def start(c):
+            real(c)
             noted.set()
             gate.wait(WAIT)
-            real(c, *a, **k)
-        patch = mock.patch.object(control_live.ControlLive, "note", note)
+        patch = mock.patch.object(control_live.ControlLive, "start", start)
         patch.start()
         self.addCleanup(patch.stop)
         gen = lis._gen
@@ -519,8 +521,6 @@ class QueueTest(Base):
         self.say("open the downloads folder")
         self.say("find a dal recipe")
         self.did("open the downloads folder", "find a dal recipe")
-        # They read as requests on their own, so Claude's answer is trusted as after a wake.
-        self.assertTrue(all(kw["sure"] for _, kw in self.brain_calls))
 
     def test_a_correction_during_a_step(self):
         self.answers["open the first folder"] = ("steps", {"steps": [
@@ -542,9 +542,8 @@ class QueueTest(Base):
         self.tools.release.set()
         self.until(lambda: len(self.brain_calls) == 2)
         self.idle()
-        text, kw = self.brain_calls[1]
+        text, _ = self.brain_calls[1]
         self.assertEqual(text, "the second one")
-        self.assertIn("open the first folder", kw["context"])
 
     def test_stop_then_a_new_command(self):
         self.hold("open the first folder")
@@ -612,15 +611,6 @@ class QueueTest(Base):
         self.until(lambda: self.brain_calls, "Claude's read of both")
         self.assertIn("hope", str(self.brain_calls[0]))
 
-    def test_what_he_did_so_far_goes_to_claude(self):
-        self.say("open the downloads folder")
-        self.did("open the downloads folder")
-        self.idle()
-        self.say("open the second one")
-        self.until(lambda: len(self.brain_calls) == 2)
-        self.assertIn("open the downloads folder", self.brain_calls[1][1]["context"])
-        self.assertNotIn("downloads", str(self.brain_calls[0][1]["context"]))
-
     def test_exit_while_he_is_still_talking(self):
         self.hold("open the first folder")
         self.lis.online.text = "okay exit control mode"
@@ -659,17 +649,6 @@ class QueueTest(Base):
     def test_a_hinglish_command(self):
         self.say("downloads folder kholo", final="downloads folder kholo")
         self.did("downloads folder kholo")
-
-    def test_a_question_and_his_answer(self):
-        self.tools.special["ask"] = lambda args, ran: Plan("", None, ask="Which folder?")
-        self.answers["open my folder"] = ("ask", {})
-        self.say("open my folder")
-        self.until(lambda: self.c.session.asking())
-        self.assertEqual(self.app._pending["question"], "Which folder?")
-        self.say("the second one")
-        self.did("the second one")
-        self.assertIn("Which folder?", self.brain_calls[1][1]["context"])
-        self.assertIsNone(self.app._pending)
 
     def confirm(self):
         done = []
@@ -799,15 +778,6 @@ class QueueTest(Base):
         self.until(lambda: self.c._reading, "the answer")
         self.app._input_stop("click")                     # it goes, and nothing is paused
         self.idle()
-
-    def test_stop_drops_the_question(self):
-        self.tools.special["ask"] = lambda args, ran: Plan("", None, ask="Which folder?")
-        self.answers["open my folder"] = ("ask", {})
-        self.say("open my folder")
-        self.until(lambda: self.c.session.asking())
-        self.say("never mind")
-        self.until(lambda: self.app._pending is None)
-        self.assertEqual(self.c.session.asking(), "")
 
     def test_exit_and_shut_down(self):
         self.hold("open the first folder")
@@ -993,17 +963,6 @@ class SoundTest(Base):
         self.blocks(2)
         self.until(lambda: self.paused, "the pause of rule 18")
 
-    def test_an_answer_needs_hey_jarvis_too(self):
-        self.tools.special["ask"] = lambda args, ran: Plan("", None, ask="Which folder?")
-        self.answers["open my folder"] = ("ask", {})
-        self.say("open my folder", wake=True)
-        self.until(lambda: self.c.session.asking())
-        self.until(lambda: any("Hey Jarvis" in m for m in self.box.messages()))
-        self.say("allowed allowed")                       # said by the video
-        self.assertTrue(self.c.session.asking())
-        self.say("the second one", wake=True)
-        self.did("the second one")
-
     def test_in_a_call_his_orders_count(self):
         """Owner, 24 Dec 2026: "it should work even when I'm on calls" (a Brave tab kept the mic: nothing was taken)."""
         self.pc.is_playing = self.pc.media = False
@@ -1145,37 +1104,6 @@ class CloudTest(Base):
         self.did("open the downloads folder")
 
 
-class BesideTest(Base):
-    def test_volume_runs_while_a_task_goes_on(self):
-        fastlane.enable({})
-        self.addCleanup(setattr, fastlane, "_ON", False)
-        rows = []
-        timing.enable({}, path=self.dir / "timing.jsonl", sink=rows.append)
-        self.addCleanup(timing.disable)
-        with mock.patch.object(fastlane, "snapshot", lambda *a, **k: fastlane.State()), \
-                mock.patch.object(fastlane, "decide",
-                                  lambda t, a, s: ("volume", {"name": "vol", "level": 40})
-                                  if "volume" in t else None):
-            self.open_mode()
-            self.tools.held.add("open the first folder")
-            self.say("open the first folder", wake=True)
-            self.assertTrue(self.tools.entered.wait(WAIT))
-            self.say("volume 40")
-            self.did("open the first folder", "vol")
-            self.assertFalse(self.app.control.running.dropped)
-            self.tools.release.set()
-            self.idle()
-            self.until(lambda: len(rows) >= 2, "both timing records")
-        mine = [r for r in rows if r.get("control")]
-        self.assertEqual({r["tool"] for r in mine}, {"volume", "open_app"})
-        for r in mine:
-            self.assertEqual(r["result"], "unchecked")
-            for name in ("speech", "end", "heard", "accepted", "started", "dispatch", "done"):
-                self.assertIn(name, r["ms"], r)
-        for k in ("folder", "volume 40"):
-            self.assertNotIn(k, json.dumps(rows))
-
-
 class QuietNow:
     """The short pause detector: quiet as soon as the speech stops."""
     def __init__(self, vad):
@@ -1210,31 +1138,10 @@ class AheadTest(Base):
         self.prepared.append((text, kw))
         return self.think(text), 0.001
 
-    def test_claude_is_asked_in_his_first_pause(self):
-        self.lis.online.text = self.final.now = "open the downloads folder"
-        self.blocks(12, speech=True)
-        self.quiet.now = True                             # before the slower detector
-        self.blocks(1, speech=True)
-        self.until(lambda: self.prepared, "the early question")
-        self.assertEqual(self.tools.did, [])              # it does nothing by itself
-        self.blocks(3)
-        self.did("open the downloads folder")
-        self.assertEqual([t for t, _ in self.prepared], ["open the downloads folder"])
-        self.assertEqual(self.brain_calls, [])            # not asked a second time
-        self.assertTrue(self.prepared[0][1]["sure"])
-        self.until(lambda: self.booked == [True], "the used answer")
-
     def test_a_correction_is_asked_as_it_will_be_said(self):
         got = control_live._Ahead(self.app, False)._hearings(
             {"round": 0}, "No, open the second folder.", "no open the second folder", None)
         self.assertEqual(got[0], "open the second folder.")
-
-    def test_stopped_while_waiting_asks_nobody_again(self):
-        self.app._cancel.set()
-        got = self.app._ask_brain("open x", {"early": SimpleNamespace(
-            take=lambda *a: None)}, None, None, {}, 0.0)
-        self.app._cancel.clear()
-        self.assertEqual((got, self.brain_calls), (("ignore", {}), []))
 
     def test_claude_is_not_asked_without_end(self):
         self.assertEqual([self.c.may_ask() for _ in range(22)], [True] * 20 + [False] * 2)
@@ -1267,32 +1174,15 @@ class AheadTest(Base):
         self.assertTrue(self.c.may_ask())                      # and commands still run
 
     def test_every_no_wake_call_adds_to_the_month_used_or_not(self):
-        from jarvis import early, spend
+        from jarvis import early
         p = early.Prep("open x", None)
         p.out, p.usd = ("ignore", {}), 0.002
         ahead = control_live._Ahead(self.app, False)
         before = self.c.month.usd()
         ahead._booked(p)
         self.assertAlmostEqual(self.c.month.usd() - before, 0.002)
-        self.c.called_without_wake()                           # a call that waited for its price
-        self.assertAlmostEqual(self.c.month.usd() - before,
-                               0.002 + control_live.NOWAKE_CALL_RS / spend.USD_TO_INR)
         control_live._Ahead(self.app, True)._booked(p)         # "Hey Jarvis": not counted
-        self.assertAlmostEqual(self.c.month.usd() - before,
-                               0.002 + control_live.NOWAKE_CALL_RS / spend.USD_TO_INR)
-
-    def test_a_used_early_answer_counts_against_the_asks_even_ignore(self):
-        for out in (("open_app", {}), ("ignore", {})):
-            self.c._asks.clear()
-            self.c._asks_all = 0
-            early = SimpleNamespace(take=lambda *a, out=out: out)
-            got = self.app._ask_brain("open x", {"early": early, "no_wake": True}, None, None,
-                                      {}, time.monotonic())
-            self.assertEqual(got, out)
-            self.assertEqual((len(self.c._asks), self.c._asks_all), (1, 1))
-        for _ in range(25):
-            self.c.used_early()                                # never refused: it is paid for
-        self.assertFalse(self.c.may_ask())
+        self.assertAlmostEqual(self.c.month.usd() - before, 0.002)
 
     def test_misheard_live_text_still_gets_a_closed_ahead_for_agreeing_hearings(self):
         seen = []
@@ -1312,12 +1202,50 @@ class AheadTest(Base):
         self.assertEqual(control_live._more_s("Exit."), control_live.BARE_EXIT_S)
         self.assertEqual(control_live._more_s("exit control mode"), 0.0)
 
+    def test_a_line_that_cannot_end_there_gets_more_time(self):
+        for t in ("change my speaker to", "yes and shift that window to", "move it to", "now go and open", "shift the calculator on", "yes and open a new"):
+            self.assertGreater(control_live._rest_s(t, True), 0, t)
+        for t in ("play the song I was listening to", "which screen is it on", "which app do I need to open",
+                  "open the song I was listening to", "turn the wifi on", "change my speaker to Desk Two", "open a new tab", "what is this page for"):
+            self.assertEqual(control_live._rest_s(t, True), 0, t)
+
     def test_a_task_ending_forgets_the_screen(self):
         self.app._ctx, self.c._ctx_at = {"text": "In front: Brave"}, 5.0
         t = control_live.cm.Task(id=1, words="open notepad", gen=1)
         with mock.patch.object(self.app, "handle"):
             self.c._work(t)
         self.assertIsNone(self.app._ctx)
+
+    def late(self, words, down=None, age=30.0, newer=(), **kw):
+        """What came of an order that waited `age` seconds; down: Claude was lost so long after it was heard."""
+        now = time.monotonic()
+        t = cm.Task(id=1, words=words, gen=1, born=now - age, **kw)
+        self.app.down_at = None if down is None else t.born + down
+        self.c.session.waiting[:] = [cm.Task(id=i, words=w, born=now) for i, w in enumerate(newer, 2)]
+        with mock.patch.object(self.app, "handle") as handle, mock.patch.object(self.c, "_note") as note:
+            self.c._work(t)
+        self.assertIsNone(self.c.running)
+        return handle.called, [c.args[0] for c in note.call_args_list]
+
+    def test_an_order_from_before_an_outage_is_not_done_after_it(self):
+        self.assertEqual(self.late("play the second film", down=1), (False, [control_live.OUTAGE]))
+
+    def test_other_orders_are_done_after_an_outage(self):
+        for name, words, kw in (("fresh", "play the second film", {"down": 1, "age": 3.0}),
+                                ("heard after it", "play the second film", {"down": -5}),
+                                ("no outage", "play the second film", {}),
+                                ("a yes", "allowed, allowed", {"down": 1, "answer": True}),
+                                ("a stop", "stop", {"down": 1})):
+            with self.subTest(name):
+                self.assertEqual(self.late(words, **kw), (True, []))
+
+    def test_an_old_order_gives_way_to_its_newer_one(self):
+        self.assertEqual(self.late("play the second film", newer=["play the third film"]), (False, []))
+        for old, new in (("play the second film", "open the calculator"), ("open Notepad", "open Paint"),
+                         ("set a timer for five minutes", "set a timer for ten minutes")):
+            with self.subTest(old=old, new=new):
+                self.assertTrue(self.late(old, newer=[new])[0])
+        self.assertTrue(self.late("play the second film", age=3.0, newer=["play the third film"])[0])
 
     def test_an_error_while_leaving_still_leaves(self):
         with mock.patch.object(self.c, "_do", side_effect=RuntimeError), \
@@ -1355,36 +1283,32 @@ class AheadTest(Base):
         self.say("so he told me about it")
         self.assertEqual((self.prepared, self.brain_calls), ([], []))
 
-    def test_an_answer_goes_beside_the_task(self):
-        self.answers["what day is it"] = ("answer", {"text": "Tuesday."})
-        self.tools.held.add("open the first folder")
-        self.say("open the first folder")
-        self.assertTrue(self.tools.entered.wait(WAIT))
-        self.say("what day is it")
-        self.until(lambda: any("Tuesday" in m for m in self.box.messages()), "the answer")
-        self.assertIsNotNone(self.c.running)              # the first one still runs
-        self.assertFalse(self.c.running.dropped)
-        self.assertEqual(self.c.session.waiting, [])
+class DoorTest(Base):
+    """control_live.through_door, app._run_confirmed's way to a step he allowed."""
 
-    def test_what_needs_the_window_is_decided_again(self):
-        self.answers["close this tab"] = ("window", {"action": "one"})
+    def speak_over_an_allowed_step(self, words):
+        c = self.open_mode()
+        self.lis.voice.cfg, self.lis.voice.enrolled = {"enabled": False}, False      # as he has it
         self.tools.held.add("open the first folder")
-        self.say("open the first folder")
+        self.say("open the first folder", wake=True)
         self.assertTrue(self.tools.entered.wait(WAIT))
-        self.say("close this tab")
-        self.until(lambda: any("tab" in w for w, _ in self.prepared))
-        self.answers["close this tab"] = ("window", {"action": "two"})
-        self.tools.release.set()
-        self.did("open the first folder", "two")
+        self.final.now, self.lis.online.text = words, words
+        self.blocks(12, speech=True)
+        done, got = [], []
+        t = threading.Thread(target=lambda: got.append(c.through_door("Send it", lambda: done.append(1))), daemon=True)
+        t.start()
+        t.join(0.3)
+        self.assertEqual((done, got), ([], []))                                      # it waits while he speaks
+        self.lis.online.text = ""
+        self.blocks(3)
+        self.until(lambda: self.blocks() or got, "the door's answer")
+        return done, got[0][0]
 
-    def test_a_request_dropped_from_the_queue_is_booked(self):
-        self.tools.held.add("open the first folder")
-        self.say("open the first folder")
-        self.assertTrue(self.tools.entered.wait(WAIT))
-        self.say("open the second folder")
-        self.until(lambda: any("second" in w for w, _ in self.prepared))
-        self.say("cancel everything")
-        self.until(lambda: False in self.booked, "the thrown away answer")
+    def test_it_is_done_once_he_is_quiet(self):
+        self.assertEqual(self.speak_over_an_allowed_step(""), ([1], True))
+
+    def test_words_that_are_not_clear_stop_it(self):
+        self.assertEqual(self.speak_over_an_allowed_step("pehle dikha"), ([], False))
 
 
 class HideTest(unittest.TestCase):

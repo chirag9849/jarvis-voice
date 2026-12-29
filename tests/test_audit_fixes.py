@@ -4,95 +4,10 @@ to"): every example on the commands page went through the real decision; these a
 ones that went wrong. Pure functions only, no Claude, no real windows."""
 import unittest
 
-from jarvis import brain, commands, commands_page, history, labels, routines, vocab
-
-CTX = ("Right now: Playing: Spotify (Metro Boomin - Lock On Me). Paused: YouTube in Brave "
-       "(I got invited to rate NEW CS2 Gamemodes, it was Cinema). YouTube videos open in "
-       "Brave: SIDEMEN AMONG US GTA 6 EDITION")
-
-
-class SpendTillDateTest(unittest.TestCase):
-    def test_his_words_are_the_tracker(self):
-        self.assertEqual(commands.match("How much have we spent till date?", "model"),
-                         ("spend", {"period": "all"}))
-        self.assertEqual(brain.sanity_check("How much have we spent till date?",
-                                            "web_search", {"query": "x"})[0], "spend")
-
-
-class DictionaryTest(unittest.TestCase):
-    ENTS = [vocab.Entry(name="Moneyvest", spoken="moneyvest", kind="youtube")] \
-        if hasattr(vocab, "Entry") else []
-
-    def test_same_hearings_are_never_rewritten(self):
-        ents = [vocab.Entry("Moneyvest", "YouTube channel", "Moneyvest"),
-                vocab.Entry("GabzitoHD", "YouTube channel", "Gabzito HD")]
-        for t in ("put on Money Heist on Netflix", "play the newest MKBHD video",
-                  "aage ka episode chalao"):
-            self.assertEqual(brain.dictionary_hearings(t, t, ents), (t, t))
-            self.assertEqual(brain.dictionary_hearings(t, None, ents), (t, None))
-
-    def test_differing_hearings_still_get_the_dictionary(self):
-        ents = [vocab.Entry("Kesariya", "song by Arijit Singh", "Kesariya")]
-        got = brain.dictionary_hearings("Play Kesari on Spotify.",
-                                        "Play Kesariya on Spotify.", ents)
-        self.assertIn("Kesariya", got[0])
-
-
-class AfterClaudeTest(unittest.TestCase):
-    def test_a_title_with_no_site_goes_to_the_drives(self):
-        self.assertEqual(
-            brain.sanity_check("open Modern Family season 2 episode 5", "netflix_open",
-                               {"title": "Modern Family season 2 episode 5"}),
-            ("open_place", {"query": "Modern Family season 2 episode 5", "kind": "any"}))
-
-    def test_open_my_email_opens_the_mailbox(self):
-        bad = {"subject": "<UNKNOWN>", "body": "<UNKNOWN>"}
-        self.assertEqual(brain.sanity_check("open my email", "email_draft", bad),
-                         ("open_app", {"name": "email"}))
-        self.assertEqual(brain.sanity_check("open Gmail", "email_draft", bad),
-                         ("open_app", {"name": "Gmail"}))
-        self.assertEqual(brain.sanity_check("email Rohan that I'm late", "email_draft",
-                                            {"subject": "Late", "body": "I'm late",
-                                             "name": "Rohan"})[0], "email_draft")
-
-    def test_a_whole_message_is_sent_not_just_opened(self):
-        tool, args = brain.sanity_check("send I'm on my way to Mom", "whatsapp_open",
-                                        {"contact": "Mom"})
-        self.assertEqual(tool, "screen_task")
-        self.assertEqual((args["message"], args["to"], args["app"]),
-                         ("I'm on my way", "Mom", "whatsapp"))
-        for t in ("send a message to Mom", "open chat with Mom", "check messages from Mom",
-                  "send this to my email"):
-            self.assertIsNone(brain.chat_message(t), t)
-
-    def test_open_a_wikipedia_page_is_a_search(self):
-        self.assertEqual(brain.sanity_check("Open the Wikipedia page on Dragon Ball Z.",
-                                            "web_search",
-                                            {"query": "Wikipedia Dragon Ball Z"})[0],
-                         "web_search")
-
-    def test_to_do_list_title(self):
-        self.assertEqual(brain.sanity_check("put the bill split on my to-do list",
-                                            "add_task", {"title": "put the bill split"}),
-                         ("add_task", {"title": "Bill split"}))
-
-    def test_a_described_video_is_not_the_paused_one(self):
-        play = {"action": "play", "app": "youtube"}
-        self.assertEqual(brain.sanity_check("continue the cooking video", "media", play,
-                                            context=CTX), ("video", {"query": "cooking"}))
-        self.assertEqual(brain.sanity_check("play the Sidemen video", "media", play,
-                                            context=CTX), ("video", {"query": "sidemen"}))
-        for t in ("continue the CS2 video", "resume the video", "continue the paused video"):
-            self.assertEqual(brain.sanity_check(t, "media", play, context=CTX),
-                             ("media", play), t)
+from jarvis import commands_page, history, labels, routines
 
 
 class FeatureLanesTest(unittest.TestCase):
-    def test_not_now_button(self):
-        self.assertEqual(labels.match("click Not now", "click Not now")[1]["name"],
-                         "not now")
-        self.assertEqual(labels.match("click Play now", None)[1]["name"], "play")
-
     def test_reopen_closed_tab_is_not_history(self):
         self.assertIsNone(history.match("reopen the tab I closed", None))
         self.assertIsNotNone(history.match("reopen the PDF from this morning", None))
@@ -111,15 +26,6 @@ class FeatureLanesTest(unittest.TestCase):
 class LogSweep27NovTest(unittest.TestCase):
     """Misses found in his 24-27 Nov log (Telegram and voice)."""
 
-    def test_pc_vol_is_volume(self):
-        self.assertEqual(brain.sanity_check("Pc vol to 45", "volume",
-                                            {"direction": "set", "level": 45})[0], "volume")
-
-    def test_behind_is_a_direction(self):
-        args = {"app": "netflix", "action": "back", "seconds": 60}
-        self.assertEqual(brain.sanity_check("Netflix put 1 minute behind", "app_control",
-                                            args), ("app_control", args))
-
     def test_numbers_off_in_his_words(self):
         for t in ("Remove numbers from screen", "Don't show numbers on screen"):
             self.assertEqual(labels.match(t, None), ("labels", {"op": "hide"}), t)
@@ -135,36 +41,6 @@ class LogSweep27NovTest(unittest.TestCase):
         inst.clock = lambda: 500.0                                 # timed out
         with mock.patch.object(labels, "_inst", inst):
             self.assertIsNone(labels.match("Press five.", None))
-
-
-class NetflixTitleAndDrivesTest(unittest.TestCase):
-    def test_title_after_play_netflix(self):
-        self.assertEqual(brain.sanity_check("Play Netflix, Brooklyn Nine-Nine.", "media",
-                                            {"action": "play", "app": "netflix"}),
-                         ("netflix_open", {"title": "Brooklyn Nine-Nine"}))
-        for t in ("play Netflix", "Play Netflix on the third monitor",
-                  "play netflix full screen", "Play Netflix."):
-            self.assertIsNone(brain.netflix_title_in(t), t)
-
-    def test_episode_on_his_drives_plays_the_file(self):
-        from unittest import mock
-        from jarvis import files
-        idx = mock.Mock()
-        idx.search = lambda q, kind, limit, any_drive=False: (
-            ["F:/Hannibal S01E04.mkv"] if "hannibal" in q.lower() else [])
-        with mock.patch.object(files, "SHARED", idx):
-            self.assertEqual(
-                brain.sanity_check("Play Hannibal season 1, episode 4.", "netflix_open",
-                                   {"title": "Hannibal season 1 episode 4"}),
-                ("open_place", {"query": "Hannibal season 1 episode 4", "kind": "file"}))
-            # Not on the drives, or Netflix named: Netflix.
-            args = {"title": "Dark season 2 episode 1"}
-            self.assertEqual(brain.sanity_check("Play Dark season 2 episode 1",
-                                                "netflix_open", args)[0], "netflix_open")
-            args = {"title": "Hannibal season 1 episode 4"}
-            self.assertEqual(brain.sanity_check("Play Hannibal season 1 episode 4 on "
-                                                "Netflix", "netflix_open", args)[0],
-                             "netflix_open")
 
 
 class MostUsedTest(unittest.TestCase):

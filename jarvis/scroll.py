@@ -3,7 +3,7 @@ times between 19:30 and 20:01 while "Scroll tab" only ever scrolled Brave: "if I
 it to scroll, it basically means whatever is open right now on the screen is something
 you scroll one ... full page notch").
 
-Action `scroll {direction: "down" | "up", pages: 1-10, amount: "page" | "bit"}`:
+Action `scroll {direction: "down" | "up" | "left" | "right", pages: 1-10, amount: "page" | "bit"}`:
 
 - the window in front (GetForegroundWindow), whatever app it is. Not Jarvis's own window,
   not the desktop / taskbar, not a video player (the wheel changes the volume there), not
@@ -14,7 +14,10 @@ Action `scroll {direction: "down" | "up", pages: 1-10, amount: "page" | "bit"}`:
   (the same as jarvis.eyes). His own clicks / keys still stop a command: the wheel is
   software input, which jarvis.inputwatch ignores;
 - one "page" = enough notches for ~85% of the window's height at ~100 px a notch (scaled
-  by the window's DPI), at least 3; "bit" = 3 notches. `pages` repeats it.
+  by the window's DPI), at least 3; "bit" = 3 notches. `pages` repeats it;
+- left and right: the wheel sideways where his pointer is, as one row of many is meant (the
+  middle when it is outside the window). Most places don't go sideways, so the strip around
+  that point is compared before and after, and it says so when nothing moved.
 
 Fixed phrases only (a design rule): the whole request must be a scroll request ("scroll",
 "scroll down a bit", "scroll the page up", "page down", "neeche scroll karo", "keep
@@ -45,6 +48,8 @@ MIN_NOTCHES = 3
 MAX_NOTCHES = 25            # per page
 BIT_NOTCHES = 3
 MAX_PAGES = 10
+WAYS = ("down", "up", "left", "right")
+STRIP_PX = 150              # sideways: this much above and below the pointer is compared
 PAGE_GAP_S = 0.12           # between pages (smooth-scrolling apps)
 SETTLE_S = 0.05             # wheel delivered before the cursor goes back
 
@@ -88,6 +93,8 @@ _NUM = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven":
 _PIECES = [
     ("down", r"down(?:wards?)?|downward|neeche|niche|neche|nichey|nichhe|nichay|neechay"),
     ("up", r"up(?:wards?)?|upward|upar|uppar|oopar|ooper|upper"),
+    ("left", r"(?:to(?:wards)? the )?left|baa?ye(?:in|n)?"),
+    ("right", r"(?:to(?:wards)? the )?right|daa?ye(?:in|n)?"),
     # "do baar" (twice) before the Hindi "kar do"
     ("times", rf"(?:by )?(?P<n>{_N}|do) (?:more )?(?:times?|baar|bar)"),
     ("times", r"(?P<w>twice|thrice|once)"),
@@ -118,7 +125,7 @@ _GO_PAGE = re.compile(rf"^(?:go|move|jump) (?P<d>down|up) (?:by )?(?P<n>{_N}) pa
 
 def _norm(text: str) -> str:
     from .commands import normalize
-    return normalize(text or "")
+    return normalize(re.sub(r"\bright now\b", "now", text or "", flags=re.I))      # normalize leaves "right" of it
 
 
 def _count(word: str | None) -> int | None:
@@ -145,7 +152,7 @@ def _pieces(words: str, got: dict) -> bool:
             if not m:
                 continue
             g = m.groupdict()
-            if kind in ("down", "up"):
+            if kind in WAYS:
                 if got["dir"] not in (None, kind):
                     return False                     # "scroll up down"
                 got["dir"] = kind
@@ -269,6 +276,7 @@ class _Win32:
             u.IsIconic.argtypes = [wintypes.HWND]
             u.IsWindowVisible.argtypes = [wintypes.HWND]
             u.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+            u.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
             u.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
             u.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
             u.WindowFromPoint.argtypes = [wintypes.POINT]
@@ -297,26 +305,14 @@ class _Win32:
 
     def exe_of(self, pid: int) -> str:
         """The process's .exe name, lower case ("" when it can't be read)."""
+        from .games import WinSources
+        return os.path.basename(WinSources().path_of(pid) or "").lower()
+
+    def title(self, hwnd: int) -> str:
         import ctypes
-        from ctypes import wintypes
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        k32.OpenProcess.restype = wintypes.HANDLE
-        k32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD,
-                                                   wintypes.LPWSTR,
-                                                   ctypes.POINTER(wintypes.DWORD)]
-        k32.CloseHandle.argtypes = [wintypes.HANDLE]
-        h = k32.OpenProcess(0x1000, False, pid)      # PROCESS_QUERY_LIMITED_INFORMATION
-        if not h:
-            return ""
-        try:
-            buf = ctypes.create_unicode_buffer(1024)
-            size = wintypes.DWORD(len(buf))
-            if not k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
-                return ""
-            return os.path.basename(buf.value).lower()
-        finally:
-            k32.CloseHandle(h)
+        buf = ctypes.create_unicode_buffer(1024)
+        self._user32().GetWindowTextW(hwnd, buf, 1024)
+        return buf.value
 
     def class_name(self, hwnd: int) -> str:
         import ctypes
@@ -364,30 +360,15 @@ class _Win32:
     def set_cursor(self, x: int, y: int) -> None:
         self._user32().SetCursorPos(int(x), int(y))
 
-    def wheel(self, notches: int) -> int:
-        """`notches` wheel steps where the cursor is: + up, - down. Returns events sent."""
+    def picture(self, box: tuple[int, int, int, int]):
+        from .eyes import capture
+        return capture(box)
+
+    def wheel(self, notches: int, sideways: bool = False) -> int:
+        """`notches` wheel steps where the cursor is: + up, - down; sideways + right, - left. Returns events sent."""
         import ctypes
-        from ctypes import wintypes
 
-        class MOUSEINPUT(ctypes.Structure):
-            _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG),
-                        ("mouseData", wintypes.DWORD), ("dwFlags", wintypes.DWORD),
-                        ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
-
-        class KEYBDINPUT(ctypes.Structure):
-            _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD),
-                        ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD),
-                        ("dwExtraInfo", ctypes.c_size_t)]
-
-        class HARDWAREINPUT(ctypes.Structure):
-            _fields_ = [("uMsg", wintypes.DWORD), ("wParamL", wintypes.WORD),
-                        ("wParamH", wintypes.WORD)]
-
-        class _U(ctypes.Union):
-            _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
-
-        class INPUT(ctypes.Structure):
-            _fields_ = [("type", wintypes.DWORD), ("u", _U)]
+        from .agent import INPUT, _MOUSEINPUT
 
         n = abs(int(notches))
         if not n:
@@ -396,7 +377,8 @@ class _Win32:
         arr = (INPUT * n)()
         for k in range(n):
             arr[k].type = 0                          # INPUT_MOUSE
-            arr[k].u.mi = MOUSEINPUT(0, 0, ctypes.c_uint32(delta).value, 0x0800, 0, 0)
+            arr[k].u.mi = _MOUSEINPUT(0, 0, ctypes.c_uint32(delta).value,
+                                       0x1000 if sideways else 0x0800, 0, 0)
         u = self._user32()
         timing.effect()
         u.SendInput.argtypes = [ctypes.c_uint, ctypes.c_void_p, ctypes.c_int]
@@ -430,6 +412,11 @@ def notches_for(height_px: int, dpi: int = 96, amount: str = "page") -> int:
     return max(MIN_NOTCHES, min(MAX_NOTCHES, int(n)))
 
 
+def _way(direction) -> str:
+    d = str(direction or "down").lower()
+    return d if d in WAYS else "down"
+
+
 def _point_in(win, hwnd: int, left: int, top: int, w: int, h: int, pid: int):
     """A point in the client area that really is this window (not something on top of
     it): the middle, else the middle of the upper or lower third."""
@@ -444,7 +431,7 @@ def _point_in(win, hwnd: int, left: int, top: int, w: int, h: int, pid: int):
 def run(direction: str = "down", pages: int = 1, amount: str = "page", win=None) -> str:
     """Scroll the window in front. Returns the line for the box."""
     win = win or WIN
-    direction = "up" if str(direction).lower() == "up" else "down"
+    direction = _way(direction)
     amount = "bit" if str(amount).lower() == "bit" else "page"
     try:
         pages = max(1, min(int(pages or 1), MAX_PAGES))
@@ -468,26 +455,37 @@ def run(direction: str = "down", pages: int = 1, amount: str = "page", win=None)
     left, top, w, h = win.client_rect(hwnd)
     if w <= 0 or h <= 0:
         return "I couldn't find where to scroll in that window."
-    point = _point_in(win, hwnd, left, top, w, h, pid)
+    saved, side = win.get_cursor(), direction in ("left", "right")
+    x, y = saved
+    here = side and left <= x < left + w and top <= y < top + h and win.root_at(x, y) == hwnd
+    point = saved if here else _point_in(win, hwnd, left, top, w, h, pid)
     if point is None:
         return "Something is over the window in front, so I didn't scroll."
-    each = notches_for(h, win.dpi(hwnd), amount)
-    sign = 1 if direction == "up" else -1
-    saved = win.get_cursor()
-    sent = 0
+    each = notches_for(w if side else h, win.dpi(hwnd), amount)
+    sign = 1 if direction in ("up", "right") else -1
+    sent, moved = 0, True
+    strip = (left, max(top, point[1] - STRIP_PX), left + w, min(top + h, point[1] + STRIP_PX))
     try:
         win.set_cursor(*point)
+        if side:
+            win.sleep(PAGE_GAP_S)                    # what the pointer lights up isn't the scroll
+            was = win.picture(strip)
         for p in range(pages):
             if p:
                 win.sleep(PAGE_GAP_S)
-            sent += win.wheel(sign * each)
-        win.sleep(SETTLE_S)
+            sent += win.wheel(sign * each, True) if side else win.wheel(sign * each)
+        win.sleep(PAGE_GAP_S * 2 if side else SETTLE_S)
+        if side:
+            now = win.picture(strip)
+            moved = was is None or now is None or was.shape != now.shape or (was != now).mean() > 0.01
     finally:
         win.set_cursor(*saved)
     log.info("scroll %s: %d x %d notches (%s) in %s at %s, sent %d", direction, pages, each,
              amount, exe or win.class_name(hwnd), point, sent)
     if sent == 0:
         return "Windows didn't take the scroll (that window may be running as admin)."
+    if not moved:
+        return f"Nothing moved {direction} there: it is at its end, or your pointer isn't on something that goes sideways."
     how = "a bit" if amount == "bit" else ("" if pages == 1 else f"{pages} pages")
     return f"Scrolled {direction}{' ' + how if how else ''}."
 
@@ -497,7 +495,7 @@ def plan(name: str, args: dict | None = None):
         return None
     from .tools import Plan
     a = dict(args or {})
-    direction = "up" if str(a.get("direction") or "down").lower() == "up" else "down"
+    direction = _way(a.get("direction"))
     amount = "bit" if str(a.get("amount") or "page").lower() == "bit" else "page"
     try:
         pages = max(1, min(int(a.get("pages") or 1), MAX_PAGES))
@@ -515,9 +513,10 @@ def plan(name: str, args: dict | None = None):
 COMMANDS = [
     {"bucket": "apps", "action": "scroll", "title": "Scroll the window in front",
      "say": ["scroll", "scroll down", "scroll up", "scroll down a bit",
-             "scroll down 3 pages", "page down", "neeche scroll karo"],
+             "scroll down 3 pages", "page down", "neeche scroll karo", "scroll right"],
      "does": "Scrolls whatever window is in front by about one page (down unless you say "
-             "up), with the mouse wheel over its middle. The cursor goes back where it was.",
+             "up), with the mouse wheel over its middle. The cursor goes back where it was. "
+             "Left and right move the row that your pointer is on.",
      "notes": ["fixed phrase", "Hindi works", "works from Telegram too",
                "never while a game runs"]},
 ]

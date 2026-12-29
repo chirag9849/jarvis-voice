@@ -29,7 +29,6 @@ import re
 import subprocess
 import time
 from pathlib import Path
-from typing import Callable
 
 log = logging.getLogger("jarvis")
 
@@ -266,35 +265,6 @@ def parse(text: str) -> tuple[str, dict] | None:
             args["minutes"] = minutes
         return TOOL, args
     return None
-
-
-def route(text: str, tool: str, args: dict, *, multi: bool = False,
-          answering: bool = False) -> tuple[str, dict] | None:
-    """brain.sanity_check's Relay check: the action to take instead of the model's, or
-    None to leave the model's choice to the usual checks.
-    - the words ask for Relay: relay_control, whatever the model picked (jarvis_shutdown
-      for "shut down Relay", media pause for "pause Relay", open_app for "start Relay").
-    - jarvis_shutdown for words that name Relay but not Jarvis and don't parse: never turn
-      Jarvis off for those; ask.
-    - relay_control the words don't ask for: ignore (a design rule), except as the answer to
-      Jarvis's own question."""
-    got = parse(text)
-    named = mentions(text)
-    if tool == TOOL:
-        if got is not None:
-            return got
-        if answering:
-            return None
-        return ("ignore", {}) if not named else None
-    if got is None:
-        if tool == "jarvis_shutdown" and named and not re.search(r"\bjarvis\b",
-                                                                _plain(text)):
-            return "ask", {"question": "What should I do with Relay?"}
-        return None
-    if multi and tool not in ("jarvis_shutdown", "open_app", "media", "app_control",
-                              "screen_task"):
-        return None
-    return got
 
 
 # ---- the work --------------------------------------------------------------------------

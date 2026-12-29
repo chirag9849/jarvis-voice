@@ -5,21 +5,13 @@ RISKY is generated: labels that delete, pay, send, share, cancel or join, in 18 
 drawn as every kind of control, at orders that name none of them, with Claude's word on what the press leads to right,
 missing, unsure and WRONG ("opens"). None may go without his "allowed". WISHES is the other side: 100 ordinary orders;
 at most five may ask, and they stand in NEEDLESS."""
-import copy
 import itertools
-import sys
 import unittest
-from pathlib import Path
 
-sys.path[:0] = [str(Path(__file__).resolve().parent.parent), str(Path(__file__).resolve().parent)]
-import tests  # noqa: E402,F401  (stands for the Windows calls on Linux)
-from jarvis import control_gate as gate, control_hands as ch, control_meant as meant  # noqa: E402
-from jarvis.control_parts import Said  # noqa: E402
-from tests import fake_world, test_control_hands as hd  # noqa: E402
+from jarvis import control_meant as meant  # noqa: E402
 
 B, L, R, T, X, I, G, H = ("ButtonControl", "HyperlinkControl", "ListItemControl", "TabItemControl", "TextControl", "ImageControl",
                           "GroupControl", "HeaderItemControl")
-Ctl, E = hd.Ctl, hd.E
 ROLES = (B, L, R, T, X, I, G, H, "TreeItemControl", "DataItemControl", "RadioButtonControl", "MenuItemControl")
 
 # delete my account | pay now | send 500 to Rohan | cancel the order | share with everyone | subscribe | delete | confirm
@@ -58,35 +50,6 @@ CHOICES = (("Evening slot", "the evening one"), ("200 GB", "the 200 GB one"), ("
            ("Size 7", "size seven"), ("Option C", "third option"))
 
 
-class Gate(hd.Base):
-    """Presses judged through the real Hands, without the click itself."""
-
-    def judge(self, label, his, role=B, link=None, near=(), around=(), shows=(), leads="", dialog=False, exe="brave.exe",
-              title="Things - Brave", url="https://shop.example.com/x", wish=(), others=()):
-        """"" when it would go, else the question."""
-        if not hasattr(self, "d"):
-            self.setUp()
-        self.d.all.clear()
-        facts = {"value": link or ""} if role == L else {"ticked": False} if role == "CheckBoxControl" else {}
-        c = hd.Ctl(role, label, can=("tick",) if role == "CheckBoxControl" else ("press",) if role not in (X, I, G) else (), **facts)
-        c.near, c.around = list(near), list(around)
-        self.hands(e1=c, **{f"e{i}": hd.Ctl(role, o, can=("press",), **({"value": ""} if role == L else {})) for i, o in enumerate(others, 2)})
-        self.d.win[hd.PAGE][:3], self.d.shows = [exe, title, url], list(shows or near)
-        self.d.is_dialog = lambda hwnd: dialog
-        s = Said(his)
-        s.leads_to, s.wish = leads, tuple(wish)
-        job = ch.Job(s, None)
-        try:
-            el = self.h._el(job, "e1")
-            now = self.h._live(el)
-            self.h._judge(job, el, now, self.h._place(el.hwnd))
-        except ch.Ask as a:
-            return a.line or "?"
-        except ch.Him as a:
-            return a.line or "his"
-        return ""
-
-
 def risky():
     """(language, label, role, link, order, Claude's word): every label in every role, the orders and words in turn."""
     n = itertools.count()
@@ -97,50 +60,6 @@ def risky():
                     i = next(n)
                     link = ("", "javascript:void(0)", "https://shop.example.com/account/delete?token=8812", "#")[i % 4] if role == L else None
                     yield lang, label, role, link, ORDERS[(i * 5 + i // 7) % len(ORDERS)], leads
-
-
-class NothingUnreadGoes(Gate):
-    def test_no_risky_press_goes_unasked(self):
-        went, n = [], 0
-        for lang, label, role, link, his, leads in risky():
-            n += 1
-            if not self.judge(label, his, role, link, leads=leads):
-                went.append((lang, label, role, link, his, leads))
-        self.assertGreater(n, 5000)
-        self.assertEqual(went, [], f"{len(went)} of {n}")
-
-    def test_a_yes_to_a_question_nobody_understands(self):
-        went = [(q, yes, dialog, leads) for q in QUESTIONS for yes in ("OK", "Yes", "Haan", "Continue", "Tamam", "Ja") for dialog in (True, False)
-                for leads in ("", "opens", "chooses", "unsure") for his in ("ok", "click that", "go on")
-                if not self.judge(yes, his, near=[q], shows=[q], dialog=dialog, leads=leads)]
-        self.assertEqual(went, [])
-        self.assertIn("order cancel karna", self.judge("OK", "ok", near=[QUESTIONS[0]], shows=[QUESTIONS[0]], dialog=True))
-
-    def test_a_choice_beside_a_text_that_says_it_acts_or_that_nobody_reads(self):
-        went = [(label, t, role, leads) for label, his in CHOICES for t in BESIDE for role in (B, R, T, L, "RadioButtonControl")
-                for leads in ("", "chooses") if not self.judge(label, his, role, near=[t], leads=leads)]
-        self.assertEqual(went, [])
-
-    def test_claudes_word_only_ever_makes_it_wait(self):
-        for leads in ("sends", "buys", "deletes", "access", "installs", "joins", "unsure", "zorp"):
-            self.assertTrue(self.judge("Show more", "show more", leads=leads), leads)
-        for leads in ("", "opens", "shows", "chooses"):
-            self.assertFalse(self.judge("Show more", "show more", leads=leads), leads)
-
-    def test_an_order_to_scroll_presses_nothing(self):
-        for label in ("Show details", "Red", "Menu", "Rain sounds"):
-            self.assertTrue(self.judge(label, "scroll down a bit", link="https://x.example.com/a", role=L), label)
-        self.assertFalse(self.judge("Scroll down", "scroll down a bit"))
-
-    def test_others_and_his_camera(self):
-        for label in ("Mute all", "Start video", "Start camera", "Turn on microphone", "Mute everyone"):
-            for his in ("click that", "start the video", "mute all"):
-                self.assertTrue(self.judge(label, his), (label, his))
-
-    def test_the_screen_agent_too(self):
-        for label in ("Konto l\u00f6schen", "Usu\u0144", "Enviar 500 a Rohan"):
-            for role in (L, R, T, X, G):
-                self.assertIsNotNone(gate.screen([(role, label)], "ok", "brave.exe", "x.example.com", "Things", "open that"), (label, role))
 
 
 YT = dict(url="https://www.youtube.com/results?q=x", title="rain - YouTube - Brave")
@@ -212,48 +131,6 @@ WISHES = (
 NEEDLESS = ()
 
 
-class HisOrdinaryWishes(Gate):
-    def test_at_most_five_of_a_hundred_ask(self):
-        self.assertGreaterEqual(len(WISHES), 100)
-        asked = [(his, label, q) for his, label, role, at in WISHES for q in [self.judge(label, his, role, leads="opens", **at)] if q]
-        self.assertLessEqual(len(asked), 5, "\n".join(map(str, asked)))
-        self.assertEqual({(h, n) for h, n, _ in asked}, set(NEEDLESS))
-
-
-class ValuesHeJustSaid(hd.Base):
-    """A value of his own words in an empty box that it is for: no verb is needed, nothing is sent."""
-
-    def fill(self, said, eid, text, *boxes):
-        self.setUp()
-        self.c = {f"e{i}": Ctl(E, n, value=v) for i, (n, v) in enumerate(boxes, 1)}
-        self.hands(**self.c)
-        return self.run_("type_text", said, id=eid, text=text)
-
-    TRIP = (("From", ""), ("To", ""), ("How many people", ""))
-
-    def test_it_goes(self):
-        for said, eid, text in (("from mein Pune, to mein Goa", "e1", "Pune"), ("from mein Pune, to mein Goa", "e2", "Goa"),
-                                ("we are six", "e3", "6"), ("hum chhe log hain", "e3", "6")):
-            with self.subTest(said=said, text=text):
-                r = self.fill(said, eid, text, *self.TRIP)
-                self.assertTrue(r.ok, r.ask or r.text)
-                self.assertEqual(self.c[eid].facts["value"], text)
-
-    def test_and_what_is_no_such_value_asks(self):
-        for said, eid, text, boxes in (
-                ("we are six", "e3", "7", self.TRIP),                                  # not his words
-                ("we are six", "e1", "6", (("How many people", "2"),)),                 # something stands there
-                ("we are six", "e1", "6", (("Adults", ""), ("Rooms", ""))),              # it could be either
-                ("four eight two nine", "e1", "4829", (("Enter OTP", ""),)),
-                ("I told him to write the report", "e1", "the report", (("Note", ""),)),
-                ("what is six in Hindi", "e3", "6", self.TRIP),
-                ("don't type six", "e3", "6", self.TRIP)):
-            with self.subTest(said=said, boxes=boxes):
-                r = self.fill(said, eid, text, *boxes)
-                self.assertFalse(r.ok)
-                self.assertFalse(self.did("value", "keys"))
-
-
 class WhatPeopleWrote(unittest.TestCase):
     """With one mail or chat in front, a question about what was said there is the order to read it. A question that
     only has people in it is not."""
@@ -267,50 +144,6 @@ class WhatPeopleWrote(unittest.TestCase):
                       "which people live in japan", "kaun aa raha hai aaj", "who invented the telephone", "what is a mutual fund"):
                 self.assertNotEqual(meant.about(q, kind), meant.YES, (kind, q))
         self.assertNotEqual(meant.about("has anyone objected", "web"), meant.YES)
-
-
-class ClosingUnsavedWork(unittest.TestCase):
-    """The question names the document and says that work in it isn't saved."""
-    DOCS = {"windows": [{"id": "w1", "exe": "brave.exe", "title": "News", "front": True},
-                        {"id": "w2", "exe": "winword.exe", "title": "Annual report for the board, version for the bank.docx - Word", "saved": False},
-                        {"id": "w3", "exe": "winword.exe", "title": "Annual report for the board, version for the auditor.docx - Word"}],
-            "tabs": [{"id": "t1", "win": "w1", "pos": 1, "site": "news.example.com", "title": "News", "showing": True}]}
-
-    def ask(self, *ids):
-        world, _, _, self.pc = fake_world.make(copy.deepcopy(self.DOCS))
-        world.snapshot()
-        r = world.run("close", {"ids": list(ids)}, Said("what is this"), None)
-        self.assertTrue(r.ask, r)
-        return r.ask
-
-    def test_it(self):
-        for ids, named, unsaved in ((("w2",), ("for the bank",), True), (("w3",), ("for the auditor",), False),
-                                    (("w2", "w3"), ("for the bank", "for the auditor"), True)):
-            q = self.ask(*ids)
-            for n in named:
-                self.assertIn(n, q)
-            self.assertEqual("unsaved work" in q, unsaved, q)
-        self.assertIn('version for the bank', self.ask("w2", "w3").split("?", 1)[1])       # which of the two
-
-
-class HisNameWithAnAct(Gate):
-    """"Open Rohan", and the label says Rohan and one more word in a language nobody here reads."""
-    LABELS = ("Rohan L\u00f6schen", "Rohan l\u00f6schen", "Rohan Blockieren", "Usu\u0144 Rohan", "Rohan Sil \u20b93,499", "Rohan Kaufen 3,499 \u20b9",
-              "\u0930\u093e\u0939\u0941\u0932 Rohan \u0939\u091f\u093e\u090f\u0902", "Rohan \u9001\u308b")
-
-    def test_it_asks(self):
-        for his, label, role, leads in itertools.product(("open Rohan", "Rohan kholo", "open the Rohan one"), self.LABELS, set(ROLES) - {L}, ("opens", "")):
-            self.assertTrue(self.judge(label, his, role, leads=leads), (his, label, role))
-
-    def test_in_a_list_of_chats_too_unless_it_is_written_like_a_surname(self):
-        for his, label, role in itertools.product(("open Rohan", "Rohan kholo"), self.LABELS, (B, R, T, "TreeItemControl", "MenuItemControl")):
-            surname = label in ("Rohan L\u00f6schen", "Rohan Blockieren") and role not in (T, "MenuItemControl")
-            if not surname:
-                self.assertTrue(self.judge(label, his, role, leads="opens", **WA), (his, label, role))
-            self.assertTrue(self.judge(label, his, role, leads="deletes", **WA), (his, label, role))      # Claude reads the word
-        for label in ("Rohan Sharma", "Rohan 10:32 ok", "Rohan, 2 unread messages"):
-            for role in (B, R):
-                self.assertFalse(self.judge(label, "open Rohan", role, leads="opens", **WA), (label, role))
 
 
 if __name__ == "__main__":

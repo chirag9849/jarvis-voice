@@ -8,10 +8,9 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
-from jarvis import brain, vocab
+from jarvis import vocab
 
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("mine_heard_as",
@@ -120,23 +119,6 @@ class Hints(Temp):
         for t in ("open clad", "text Claudia", "send a telegrams", "read the Telegraph",
                   "upload it to the cloud"):
             self.assertEqual(vocab.rewrite(t, self.ents)[0], t)
-
-
-class BrainSees(Temp):
-    def test_the_brain_gets_the_hint(self):
-        b = brain.Brain.__new__(brain.Brain)
-        b.cfg = {}
-        seen = {}
-
-        def ask(prompt, t, **kw):
-            seen.update(prompt=prompt, text=t, **kw)
-            return "ignore", {}
-        b._ask_model = ask
-        mem = SimpleNamespace(known_names=lambda: [], names_for_prompt=lambda: [],
-                              as_prompt=lambda: "(nothing saved yet)")
-        b.decide("OpenCloud.", mem, alt="Open clod")
-        self.assertEqual(seen["text"], "Open Cloud.")
-        self.assertIn("Claude (app, misheard like this on his mic before", seen["prompt"])
 
 
 def r(cid, **h):

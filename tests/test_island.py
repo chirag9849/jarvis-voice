@@ -1,9 +1,9 @@
-"""The glass island (2026-11-17 redesign), without putting anything on screen: window
+"""The box as an island (2026-11-17 redesign), without putting anything on screen: window
 calls and the layered-window update are replaced by fakes."""
 import tempfile
-import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from jarvis import island, overlay
@@ -47,7 +47,7 @@ class IslandDrawTest(unittest.TestCase):
         a = img.getchannel("A")
         self.assertEqual(a.getpixel((0, 0)), 0)                  # corner: see-through
         mid = a.getpixel((img.width // 2, img.height // 2))
-        self.assertGreater(mid, 200)                             # body: glass
+        self.assertGreater(mid, 200)                             # body: solid
         faded = isl.frame(st, lay.w, lay.h, t=1.0, opacity=0.5, lay=lay)
         self.assertLess(faded.getchannel("A").getpixel((img.width // 2, img.height // 2)), mid)
 
@@ -79,7 +79,7 @@ class OverlayStateTest(unittest.TestCase):
             self.addCleanup(p.stop)
         self.ov = overlay.Overlay({"position": "bottom", "screen": "active", "margin": 28,
                                    "opacity": 1.0,
-                                   "live_glass": False})   # never read the real screen
+                                   overlay.CAPTURE_KEY: False})   # never read the real screen
         self.addCleanup(self.ov.root.destroy)
 
     def pump(self, n=40):
@@ -130,26 +130,56 @@ class OverlayStateTest(unittest.TestCase):
         self.assertTrue(ov._visible)
         self.assertEqual(ov.st.text, "Didn't catch that.")
 
-    def test_control_mode_stays_visible(self):
-        """While control mode is on, hiding the box leaves a small one (jarvis.control_live)."""
-        ov = self.ov
-        ov.message("Next: open YouTube")
-        self.pump()
-        ov.steady("Control mode is on")
-        self.pump()
-        self.assertEqual(ov.st.text, "Next: open YouTube")       # not over what it says now
-        done = ov.hide()
-        self.pump()
-        self.assertTrue(done.is_set() and ov._visible)
-        self.assertEqual((ov.st.status, ov.st.text), ("Control mode", "Control mode is on"))
-        ov.working("Working on it", "open YouTube")
-        self.pump()
-        self.assertEqual(ov.st.text, "open YouTube")
-        ov.hide()
-        self.pump()
-        ov.steady(None)
-        self.pump(60)
-        self.assertFalse(ov._visible)
+    def test_control_mode_shrinks_to_a_logo_and_opens_for_an_order(self):
+        """Control mode is on: the notice, then a small round logo; an order opens the box, a
+        question stays, and it is gone when the mode ends (design note)."""
+        ov, logo = self.ov, round(44 * 1.25)
+        now = [1000.0]
+        with mock.patch.object(overlay, "time", SimpleNamespace(monotonic=lambda: now[0])):
+            def run(seconds):
+                for _ in range(round(seconds / 0.05)):
+                    self.pump(1)
+                    now[0] += 0.05
+            ov.steady("Control mode is on")
+            ov.hide()
+            run(1.2)
+            self.assertEqual((ov.st.mode, ov.st.text), ("message", "Control mode is on"))
+            run(1.5)
+            self.assertEqual(ov.st.mode, "logo")
+            self.assertEqual(ov.rect[2:], (logo, logo))
+            self.assertAlmostEqual(ov.rect[0] + logo / 2, 960, delta=1)      # bottom centre
+            a, b = self.frames[-1], None
+            run(0.6)
+            b = self.frames[-1]
+            self.assertEqual(a, b)                                 # same place and size
+            ov.partial("open youtube")                             # no "Hey Jarvis"
+            run(0.5)
+            self.assertEqual((ov.st.mode, ov.st.text), ("listening", "open youtube"))
+            self.assertGreater(ov.rect[2], logo)
+            ov.working("Working on it", "open youtube")
+            run(0.5)
+            self.assertEqual(ov.st.mode, "thinking")
+            ov.hide()
+            run(1.0)
+            self.assertEqual((ov.st.mode, ov.rect[2]), ("logo", logo))
+            ov.question("Which one?", ["Paint", "Calculator"])
+            run(60)
+            self.assertEqual(ov.st.mode, "answer")
+            ov.clear()
+            run(1.0)
+            self.assertEqual(ov.st.mode, "logo")
+            ov.steady(None)
+            run(1.0)
+            self.assertFalse(ov._visible)
+
+    def test_the_logo_moves_and_loops(self):
+        for theme in island.THEME_NAMES:
+            isl = island.Island(1.5, theme=theme)
+            a, b = isl.logo(0.0), isl.logo(isl.LOGO_S / 4)
+            self.assertEqual(a.size, (isl.logo_d + 2 * isl.pad,) * 2)
+            self.assertNotEqual(a.tobytes(), b.tobytes())          # it moves
+            self.assertIs(isl.logo(isl.LOGO_S), a)                 # drawn once, then repeated
+            self.assertNotEqual(isl.logo(0.0, level=1.0).tobytes(), a.tobytes())  # he speaks
 
 
 
@@ -219,12 +249,10 @@ class IslandWhileWorkingTest(unittest.TestCase):
 
 
 class ThemeAndScreensTest(unittest.TestCase):
-    def test_sui_theme_draws_and_differs(self):
+    def test_the_box_is_black_and_blocky(self):
         st = island.State("done", "Got it", "Play Dark on Netflix", action="▶  Netflix  ·  Dark")
-        g = island.Island(1.25, theme="glass")
         s = island.Island(1.25, theme="sui")
-        lg, ls = g.layout(st), s.layout(st)
-        self.assertGreater(ls.w, lg.w - 5)                       # room for the blocks
+        ls = s.layout(st)
         img = s.frame(st, ls.w, ls.h, t=1.0, lay=ls)
         # The body's typical pixel, not one point: a single probe lands on a letter when
         # the font differs (Linux / Mac have no Segoe UI).
@@ -238,11 +266,11 @@ class ThemeAndScreensTest(unittest.TestCase):
         from pathlib import Path
         with tempfile.TemporaryDirectory() as d, \
                 mock.patch.object(overlay, "_settings_file", return_value=Path(d) / "s.json"):
-            self.assertEqual(overlay._saved_theme({}), "glass")
+            self.assertEqual(overlay._saved_theme({}), "sui")
             overlay._save_theme("sui")
             self.assertEqual(overlay._saved_theme({}), "sui")
             overlay._save_theme("nonsense")
-            self.assertEqual(overlay._saved_theme({}), "glass")
+            self.assertEqual(overlay._saved_theme({}), "sui")
 
     def test_owner_screen_numbers(self):
         from jarvis import control
@@ -295,12 +323,9 @@ class ThemeAndScreensTest(unittest.TestCase):
         self.assertEqual(order, ["open", "move ChatGPT 3"])
         self.assertIn("screen 3", plan.label)
 
-    def test_theme_action(self):
+    def test_theme_is_a_tool_only_with_two_looks(self):
         from jarvis import tools
-        t = tools.Tools.__new__(tools.Tools)
-        t.set_theme = mock.Mock(return_value="sui")
-        self.assertIn("Sui", t.plan("theme", {"name": "next"}).run())
-        t.set_theme.assert_called_once_with("next")
+        self.assertEqual("theme" in [s["name"] for s in tools.SPECS], len(island.THEME_NAMES) > 1)
 
 
 
@@ -341,7 +366,8 @@ class RealWindowsCallsTest(unittest.TestCase):
                 mock.patch.object(overlay, "update_layered", side_effect=spy), \
                 mock.patch.object(eyes, "capture", side_effect=gray):   # never the real screen
             ov = overlay.Overlay({"position": "bottom", "screen": "active", "margin": 28,
-                                  "opacity": 1.0, "live_glass": True})
+                                  "opacity": 1.0, overlay.CAPTURE_KEY: True,
+                                  "theme": island.THEME_NAMES[-1]})       # the one that reads
             try:
                 hwnd = ov._hwnd()
                 for _ in range(2):                                 # show, hide, show again
@@ -363,7 +389,7 @@ class RealWindowsCallsTest(unittest.TestCase):
                 ov.root.destroy()
 
     def test_screen_number_badges_really_show(self):
-        ov = overlay.Overlay({"live_glass": False})
+        ov = overlay.Overlay({overlay.CAPTURE_KEY: False})
         try:
             ov.identify([{"handle": None, "rect": self.OFF, "number": 2, "name": "middle"}],
                         seconds=0.5)

@@ -9,6 +9,7 @@ import numpy as np
 
 from jarvis import labels as L
 from jarvis import labels_window as LW
+from jarvis import target as target_
 from jarvis import tools
 
 WIN = (0, 0, 1600, 1000)
@@ -196,24 +197,6 @@ class MatchTest(unittest.TestCase):
             self.assertEqual(got[1]["op"], "click", s)
             self.assertEqual(got[1]["n"], n, s)
 
-    def test_ordinals_boxes_names(self):
-        self.assertEqual(L.match("open the third link")[1],
-                         {"op": "click", "n": 3, "ordinal_kind": "link", "name": ""})
-        self.assertEqual(L.match("click the second button")[1]["ordinal_kind"], "button")
-        self.assertEqual(L.match("open the last link")[1]["n"], -1)
-        self.assertEqual(L.match("teesra link kholo")[1]["n"], 3)
-        self.assertEqual(L.match("click the first search result")[1]["ordinal_kind"], "link")
-        box = L.match("click the text box")[1]
-        self.assertEqual((box["ordinal_kind"], box["n"], box["name"]), ("box", 0, ""))
-        self.assertEqual(L.match("click on the search box")[1]["name"], "search")
-        self.assertEqual(L.match("click in the search bar")[1]["name"], "search")
-        self.assertEqual(L.match("click Play")[1]["name"], "play")
-        self.assertEqual(L.match("click on Subscriptions")[1]["name"], "subscriptions")
-        self.assertEqual(L.match("click the like button")[1]["name"], "like")
-        self.assertEqual(L.match("press the like button")[1]["name"], "like")
-        self.assertEqual(L.match("click play on youtube")[1]["name"], "play")
-        self.assertEqual(L.match("watch later pe click karo")[1]["name"], "watch later")
-
     def test_not_requests(self):
         for s in ("he said click 7", "I clicked the link yesterday", "don't click that",
                   "click here", "click the link below", "click the link in the description",
@@ -227,8 +210,6 @@ class MatchTest(unittest.TestCase):
         self.assertIsNone(L.match("click 17", alt="click 70"))
         self.assertIsNone(L.match("click 17", alt="Lick seventeen times"))
         self.assertIsNotNone(L.match("click 17", alt="Click seventeen."))
-        self.assertIsNone(L.match("click like", alt="click bike"))
-        self.assertIsNotNone(L.match("click like", alt="Click Like."))
         # show / hide change nothing on the page: the first hearing is enough
         self.assertEqual(L.match("show numbers", alt="so numbers")[1]["op"], "show")
 
@@ -353,13 +334,9 @@ class TargetsTest(unittest.TestCase):
             L.Target("Play", "button", "ButtonControl", (100, 50, 160, 70)),
             L.Target("Play all", "button", "ButtonControl", (200, 50, 260, 70)),
             L.Target("Sports", "link", "HyperlinkControl", (10, 90, 60, 110))])
-        self.assertEqual(L.by_ordinal(ts, 3, "link").name, "Sports")
-        self.assertEqual(L.by_ordinal(ts, -1, "link").name, "Sports")
-        self.assertIsNone(L.by_ordinal(ts, 4, "link"))
         self.assertEqual(L.by_name(ts, "play")[0].name, "Play")         # exact beats prefix
         self.assertEqual(L.by_name(ts, "play all")[0].name, "Play all")
         self.assertEqual(L.by_number(ts, 2).name, "Search")
-        self.assertEqual([t.name for t in L.boxes(ts, "search")], ["Search"])
 
 
 # ---- DPI and the tag layout ---------------------------------------------------------------------------
@@ -484,6 +461,7 @@ class FlowTest(unittest.TestCase):
         self.assertIsInstance(got, tools.Confirm)
         self.assertEqual(got.question, "Click 'Like' on YouTube? Say 'allowed, allowed'.")
         self.assertEqual(got.kind, "like")
+        self.assertTrue(got.at_once)
         self.assertEqual(desk.clicks, [])
         done = got.resume()
         self.assertTrue(done.startswith("Clicked"), done)
@@ -492,7 +470,7 @@ class FlowTest(unittest.TestCase):
         inst, desk, _, _ = make()
         inst.show()
         c = inst.click_number(target(inst, "Subscribe").n)
-        self.assertIsInstance(c, tools.Confirm)
+        self.assertFalse(c.at_once)
         desk._url = "youtube.com.evil.example/watch"
         from jarvis import agent
         self.assertEqual(c.resume(), agent.CHANGED_MSG)
@@ -510,7 +488,15 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(c.resume(), agent.CHANGED_MSG)
         self.assertEqual(desk.clicks, [])
 
-    def test_close_tab_needs_ok(self):
+    def test_which_buttons_go_at_once(self):
+        for name in ("Like", "like this video along with 1,234 other people", "Dislike this video", "Follow @aman",
+                     "Unfollow", "Save", "Save to playlist", "Add to Liked Songs", "Watch later", "Bookmark"):
+            self.assertTrue(L.FREE_LABEL.match(name), name)
+        for name in ("Subscribe", "Unsubscribe", "Save password", "Don't save", "Save and send", "Add to cart",
+                     "Follow and share location", "Like and subscribe", "Close"):
+            self.assertFalse(L.FREE_LABEL.match(name), name)
+
+    def test_close_tab_goes_at_once(self):
         inst, desk, _, _ = make()
         inst.show()
         close = next(t for t in inst.shown.targets if t.name == "Close")
@@ -518,6 +504,7 @@ class FlowTest(unittest.TestCase):
         self.assertIsInstance(got, tools.Confirm)
         self.assertEqual(got.kind, "close")
         self.assertIn("Close 'Home - YouTube'", got.question)
+        self.assertTrue(got.at_once)
 
     def test_chat_and_mail_are_look_only(self):
         for url, exe in (("web.whatsapp.com/", "brave.exe"), ("", "whatsapp.exe"),
@@ -537,45 +524,14 @@ class FlowTest(unittest.TestCase):
         self.assertIsInstance(got, L.Restricted)
         self.assertEqual(win.shows, [])
 
-    def test_third_link_and_text_box(self):
-        elems = [el("HyperlinkControl", f"Result {i}", (20, 100 + 60 * i, 400, 130 + 60 * i))
-                 for i in range(5)] + [el("EditControl", "Search", (20, 20, 600, 50)),
-                                       el("ButtonControl", "Go", (620, 20, 680, 50))]
-        desk = FakeDesk(exe="explorer.exe", url="", title="Help", elems=elems, ocr_lines=[])
-        inst, desk, _, _ = make(desk)
-        got = inst.click_ordinal(3, "link")
-        self.assertEqual(got, "Clicked 5, 'Result 2'.")             # numbers: box, Go first
-        self.assertEqual(desk.clicks[-1][:2], (210, 235))
-        got = inst.click_ordinal(0, "box")
-        self.assertEqual(got, "Clicked 1, 'Search'.")
-        self.assertIn("I see 5", inst.click_ordinal(9, "link"))
-
-    def test_ocr_text_is_never_counted_as_links_unasked(self):
-        # No real link is exposed: which words are the third link can't be told, so numbers.
-        inst, desk, win, _ = make()
-        got = inst.click_ordinal(3, "link")
-        self.assertIn("can't tell which is the third link", got)
-        self.assertEqual(desk.clicks, [])
-        self.assertTrue(win.shows)
-
-    def test_many_text_boxes_asks_for_a_number(self):
-        elems = [el("EditControl", "First name", (20, 20, 300, 50)),
-                 el("EditControl", "Last name", (20, 70, 300, 100))] + \
-                [el("ButtonControl", f"B{i}", (400, 10 + 40 * i, 460, 40 + 40 * i))
-                 for i in range(8)]
-        desk = FakeDesk(exe="app.exe", url="", title="Form", elems=elems, ocr_lines=[])
-        inst, desk, win, _ = make(desk)
-        got = inst.click_ordinal(0, "box")
-        self.assertIn("There are 2 text boxes", got)
-        self.assertEqual(desk.clicks, [])
-        self.assertTrue(win.shows)                               # tags up to pick from
-
     def test_click_by_name(self):
         inst, desk, _, _ = make()
         got = inst.click_named("play")
         self.assertTrue(got.startswith("Clicked"), got)
         self.assertIn("Play", got)
-        self.assertIn("couldn't find", inst.click_named("rewind"))
+        miss = inst.click_named("rewind")
+        self.assertIn("couldn't find", miss)
+        self.assertIsInstance(miss, tools.Failed)      # so the small agent goes on
         c = inst.click_named("like")
         self.assertIsInstance(c, tools.Confirm)
 
@@ -661,6 +617,97 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(inst.shown.targets[0].name, "B0")
 
 
+class SceneDesk(FakeDesk):
+    """A desk that also has control mode's reader (control_see.See.scene) and can tell the page from the browser."""
+
+    def __init__(self, items=(), shut="", complete=True, page=(), **kw):
+        super().__init__(**kw)
+        self.elems += list(page)
+        self.got = target_.Scene(100, view=PAGE, items=list(items), shut=shut, complete=complete)
+
+    def scene(self, hwnd):
+        return self.got
+
+    def outside_page(self, x, y):
+        return y < PAGE[1]
+
+
+def item(name, role, rect, **kw):
+    return target_.Item(f"e{rect[0]}{rect[1]}", name, role, rect, **kw)
+
+
+class SceneTest(unittest.TestCase):
+    ITEMS = [item("Inside Job", "link", (0, 300, 260, 440)), item("Inside Job", "link", (260, 300, 520, 440)),
+             item("Paradise PD", "link", (520, 300, 780, 440)), item("Trailer", "group", (20, 500, 200, 540)),
+             item("Start game", "text", (300, 500, 420, 520), source="ocr"),
+             item("Greyed", "button", (20, 600, 90, 620), enabled=False), item("Far", "link", (1700, 300, 1900, 440), off=True)]
+
+    def test_the_page_comes_from_the_scene(self):
+        inst, desk, _, _ = make(SceneDesk(self.ITEMS, page=[el("HyperlinkControl", "Old", (900, 300, 990, 320)),
+                                                            el("EditControl", "Card number", (900, 400, 990, 420))]))
+        inst.show()
+        self.assertEqual(desk.ocr_calls, 0)
+        page = [t.name for t in inst.shown.targets if t.rect[1] >= PAGE[1]]
+        self.assertEqual(page, ["Inside Job", "Inside Job", "Paradise PD", "Card number", "Trailer", "Start game"])
+        self.assertIn("Back", [t.name for t in inst.shown.targets])         # the browser's own bars stay
+        self.assertIsInstance(inst.click_number(target(inst, "Card number").n), L.Restricted)
+        second = [t for t in inst.shown.targets if t.name == "Inside Job"][1]
+        desk.elems.append(el("HyperlinkControl", "Inside Job", second.rect))
+        self.assertEqual(inst.click_number(second.n), f"Clicked {second.n}, 'Inside Job'.")
+        self.assertEqual(desk.clicks, [(390, 370, 1)])
+
+    def test_what_only_the_picture_shows_is_clicked_while_it_is_still_there(self):
+        inst, desk, _, _ = make(SceneDesk(self.ITEMS))
+        inst.show()
+        desk.page_same = False
+        self.assertEqual(inst.click_named("start game"), L.PAGE_CHANGED)
+        desk.page_same = True
+        self.assertTrue(inst.click_named("start game").startswith("Clicked"))
+
+    def test_its_own_reading_where_the_scene_gives_less(self):
+        for kw in ({"shut": "I don't read this page"}, {"items": self.ITEMS, "complete": False}, {}):
+            inst, desk, _, _ = make(SceneDesk(**kw))
+            inst.show()
+            self.assertEqual(desk.ocr_calls, 1, kw)
+            self.assertIn("Shorts", [t.name for t in inst.shown.targets])
+
+    def test_the_browsers_own_bars_are_not_the_page(self):
+        """"Click the Netflix tab" was refused because the page in front was a chat (26 Dec 2026)."""
+        for url in ("web.whatsapp.com/", "mail.google.com/mail/u/0/#inbox", "youtube.com/paid_memberships"):
+            inst, desk, _, _ = make(SceneDesk(shut="private", url=url, page=[el("HyperlinkControl", "Asha", (20, 300, 200, 320))]))
+            desk.elems.insert(0, el("TabItemControl", "Netflix", (260, 0, 500, 40)))
+            self.assertIsInstance(inst.click_named("asha"), L.Restricted, url)
+            self.assertEqual(desk.clicks, [])
+            self.assertTrue(inst.click_named("netflix").startswith("Clicked"), url)
+            self.assertEqual(desk.clicks, [(380, 20, 1)])
+            self.assertIsInstance(inst.click_named("close"), tools.Confirm)     # judged like on any page
+        # Windows doesn't say that it stands outside the page, or it stands where the page is: as strict as before.
+        for desk in (FakeDesk(url="web.whatsapp.com/"), SceneDesk(shut="private", url="web.whatsapp.com/", content=None)):
+            inst, desk, _, _ = make(desk)
+            self.assertIsInstance(inst.click_named("back"), L.Restricted)
+        inst, desk, _, _ = make(SceneDesk(shut="private", url="web.whatsapp.com/", content=WIN))
+        self.assertIsInstance(inst.click_named("back"), L.Restricted)
+
+
+class OutsidePageTest(unittest.TestCase):
+    def ask(self, *up):
+        """up: (control type, class) of what is at the point and around it."""
+        c = None
+        for typ, cls in reversed(up):
+            c = mock.Mock(ControlTypeName=typ, ClassName=cls, GetParentControl=mock.Mock(return_value=c))
+        auto = mock.Mock(ControlFromPoint=mock.Mock(return_value=c))
+        with mock.patch.dict("sys.modules", uiautomation=auto):
+            return L.Desktop(ocr=mock.Mock()).outside_page(5, 5)
+
+    def test_only_when_the_window_is_reached_and_no_page_is_on_the_way(self):
+        top = ("WindowControl", "Chrome_WidgetWin_1")
+        self.assertTrue(self.ask(("TabItemControl", "Tab"), ("PaneControl", ""), top))
+        self.assertFalse(self.ask(("TabItemControl", ""), ("DocumentControl", ""), ("PaneControl", ""), top))
+        self.assertFalse(self.ask(("PaneControl", "Chrome_RenderWidgetHostHWND"), top))
+        self.assertFalse(self.ask(("TabItemControl", "Tab")))
+        self.assertFalse(self.ask())
+
+
 class PlaceNameTest(unittest.TestCase):
     """A friendly name only at the site's own address; every other address shows itself."""
 
@@ -730,8 +777,6 @@ class ModuleTest(unittest.TestCase):
         p = L.plan("labels", {"op": "click", "n": 1})
         self.assertEqual(p.label, "Click 1")
         self.assertTrue(p.run().startswith("Clicked 1"))
-        p = L.plan("labels", {"op": "click", "n": 3, "ordinal_kind": "link"})
-        self.assertEqual(p.label, "Click the third link")
         self.assertEqual(L.plan("labels", {"op": "hide"}).run(), "Numbers hidden.")
         self.assertTrue(L.targets(100))
         self.assertIsInstance(L.click_named("like"), tools.Confirm)

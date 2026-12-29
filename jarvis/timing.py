@@ -227,7 +227,7 @@ class Times:
             next((k for k in ENDS if end.startswith(k)), "other")
         source = str(entry.get("source") or entry.get("lane") or "none")
         if source == "model":
-            source = "claude" if entry.get("brain") == "claude" else "backup"
+            source = "claude" if entry.get("brain") == "claude" else "none"
         out = {"v": VERSION, "t": time.strftime("%Y-%m-%d %H:%M:%S"), "source": "live",
                "path": self.path, "lane": source,
                "tool": re.sub(r"[^a-z0-9_]", "", str(entry.get("tool") or ""))[:40] or None,
@@ -277,21 +277,19 @@ def last_voiced(audio, rate: int = 16000, times: float = 1.6, share: float = 0.1
 def lane_choice(text: str, mode: str = "model") -> str | None:
     """What the free local lanes make of these words, as a string to compare, or None. Only
     their tables: nothing runs, nothing is logged, no lane's own last decision changes."""
-    from . import commands, fastlane, habits, quicklane, wincontrol
+    from . import commands, fastlane, quicklane, wincontrol
+
+    def same(name: str, args: dict) -> str:
+        return f"{name} {sorted((k, str(v).lower().strip()) for k, v in args.items())}"
     got = commands.match(text, mode)
     if got is not None:
-        return "rule " + habits._action_id(got[0], got[1])
+        return "rule " + same(*got)
     if fastlane.enabled():
         req = fastlane.parse(text)
         if req is not None:
             return f"fast {req.lane} {req.app} {req.kind} {req.value} {req.direction}"
-    tab = habits.table() if habits.enabled() else None
-    if tab is not None:
-        hit = tab.lookup(habits.phrase(text))
-        if hit is not None and habits.safe_words(text):
-            return habits._action_id(hit.tool, hit.args)
     got = wincontrol.match(text) or quicklane._decide_one(text)
-    return None if got is None else habits._action_id(got[0], got[1])
+    return None if got is None else same(got[0], got[1])
 
 
 def begin(follow: bool = False, again: bool = False, way=None) -> Times | None:
@@ -363,13 +361,6 @@ def effect() -> None:
         t.mark("effect")
 
 
-def forbid(why: str) -> None:
-    """The replay's second net (its actions are never called in the first place): from now
-    on every stamped place raises instead of sending anything."""
-    global _guard
-    _guard = why
-
-
 def saw(ok: bool | None) -> None:
     """The running action looked at what it did: it is so (True), it isn't (False)."""
     t = _running()
@@ -388,36 +379,11 @@ def retry(why: str) -> None:
     t = current()
     if t is not None:
         t.retries[why] = t.retries.get(why, 0) + 1
-        if why == "second_try" and t.verdicts:
-            t.verdicts.pop()                     # the second go decides
 
 
 def over(times: Times | None) -> None:
     if times is not None:
         times.mark("end_all")
-
-
-def later():
-    """A check that ends after the command: call the returned function once with True,
-    False or None; the record waits for it."""
-    t = _running()
-    if t is None:
-        return lambda ok: None
-    t._later = True
-
-    def seen(ok: bool | None) -> None:
-        with _write_lock:
-            if not t._later:
-                return
-            t._later = False
-            if ok is not None and t.verdicts:
-                t.verdicts[-1] = bool(ok)
-            row = t._row
-            if row is None:
-                return                           # the command isn't over: finish() writes
-            row["result"] = t.result(row["end"])
-        _write(row)
-    return seen
 
 
 def shown(mode: str) -> None:

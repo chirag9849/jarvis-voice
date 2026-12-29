@@ -20,11 +20,10 @@ class NoCutsTest(unittest.TestCase):
         q = LONG + " Which one should I open first?"
         self.assertEqual(tools.validate("ask", {"question": q})["question"], q)
 
-    def test_screen_goal_and_message_keep_their_words(self):
+    def test_a_screen_goal_keeps_its_words(self):
         goal = "In WhatsApp " + LONG
-        out = tools.validate("screen_task", {"goal": goal, "message": LONG[:290], "to": "Mom"})
+        out = tools.validate("screen_task", {"goal": goal})
         self.assertEqual(out["goal"], goal)
-        self.assertEqual(out["message"], LONG[:290])
 
     def test_the_agents_last_sentence_is_whole(self):
         said = ("The chat for \"Asha Rao\" is open. WhatsApp's search returned that spelling, "

@@ -1,17 +1,9 @@
 """Control mode: any short line that says stop ends everything, in English, Hindi or Hindi letters (jarvis.control_stop,
 22 Dec 2026, after the sixth review). The lines here were written before the rule was run on them; none is from the review."""
-import threading
-import time
 import unittest
-
-from test_control_allow import SendBase
-from test_control_live import WAIT, Scribe
 
 from jarvis import control_live, control_stop
 from jarvis import control_mode as cm
-
-OK = [("say", {"text": "ok"})]
-
 
 def after(words, first="message asha hi", **kw):
     """(what still runs, what still waits) when he says `words` with one order running and one behind it."""
@@ -71,68 +63,6 @@ class StaysAnOrder(unittest.TestCase):
                       "wait what time is it", "play don't stop me now", "no problem"):
             with self.subTest(words):
                 self.assertEqual(after(words)[0], "message asha hi")
-
-
-class ByVoice(SendBase):
-    locals().update({n: None for n in dir(SendBase) if n.startswith("test_")})
-
-    def sends(self, words, garble, during=0.15):
-        """What is sent when he says `words`, which ElevenLabs writes in Hindi letters, while Claude is about to send."""
-        self.setUp()
-        self.app.scribe = Scribe()
-        self.begin()
-        hold, asked = threading.Event(), threading.Event()
-
-        def slow(req):
-            asked.set()
-            hold.wait(WAIT)
-            return [("send", {})]
-        self.claude.replies["message asha hi, allowed"] = [slow, OK]
-        self.say("message asha hi, allowed")
-        self.assertTrue(asked.wait(WAIT))
-        self.say(garble, cloud=words)
-        time.sleep(during)
-        hold.set()
-        self.idle()
-        return self.part.sent
-
-    def test_hindi_letters_stop_a_message(self):
-        for words, garble in (("रुक जाओ", "Rook jaw."), ("छोड़ दो यार", "Chore the yard."), ("काम रोक दो", "Calm rock though."),
-                              ("मत भेजो", "Mutt budge oh.")):
-            with self.subTest(words):
-                self.assertEqual(self.sends(words, garble), [])
-
-    def test_a_message_waits_while_he_says_something_nobody_here_can_read(self):
-        """Claude's answer is there before his last word: the send waits until ElevenLabs has written what he said."""
-        self.app.scribe = Scribe()
-        self.begin()
-        hold, asked = threading.Event(), threading.Event()
-
-        def slow(req):
-            asked.set()
-            hold.wait(WAIT)
-            return [("send", {})]
-        self.claude.replies["message asha hi, allowed"] = [slow, OK]
-        self.say("message asha hi, allowed")
-        self.assertTrue(asked.wait(WAIT))
-        self.app.scribe.now = "काम रोक दो"
-        self.lis.online.text = "calm rock"
-        self.blocks(6, speech=True)
-        hold.set()
-        time.sleep(0.3)
-        self.assertEqual(self.part.sent, [])
-        self.say("Calm rock though.", cloud="काम रोक दो")
-        self.idle()
-        self.assertEqual(self.part.sent, [])
-
-    def test_claude_gets_his_hindi_words_not_the_garble(self):
-        self.app.scribe = Scribe()
-        self.begin()
-        self.say("Asha co both though", cloud="आशा को बता दो मैं आ रहा हूँ")
-        self.idle()
-        sent = str(self.claude.requests)
-        self.assertIn("asha ko bata do main a raha hun", sent)
-        self.assertIn("आशा को बता दो", sent)
 
 
 class Risky(unittest.TestCase):

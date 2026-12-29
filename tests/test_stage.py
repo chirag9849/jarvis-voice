@@ -7,7 +7,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from jarvis import brain, control, extras, habits, quicklane, selflearn, stage, tools
+from jarvis import brain, control, extras, quicklane, stage, tools
 
 class Win:
     def __init__(self, hwnd, exe, title, screen, zoomed=False, full=False, mini=False, refuse=False,
@@ -122,9 +122,7 @@ class Base(unittest.TestCase):
                   mock.patch.object(extras, "MODULES", ("wincontrol", "stage", "pccontrol")),
                   mock.patch.object(quicklane, "_ON", True) if hasattr(quicklane, "_ON") else
                   mock.patch.object(quicklane, "enabled", lambda: True),
-                  mock.patch.object(brain, "taught_first", lambda *a: False),
-                  mock.patch.object(habits, "enabled", lambda: False),
-                  mock.patch.object(selflearn, "enabled", lambda: False)):
+                  mock.patch.object(brain, "taught_first", lambda *a: False)):
             p.start()
             self.addCleanup(p.stop)
         stage.enable({}, hooks=self.hooks)
@@ -203,25 +201,14 @@ class Words(Base):
         self.assertIsNone(stage.match("open Audacity on the third monitor"))
         self.use(desk())
         self.assertFalse(stage.match("open Audacity on the third monitor", "open Audacity on the first monitor"))
-        with mock.patch.object(habits, "enabled", lambda: True), \
-                mock.patch.object(habits, "decide", lambda *a, **k: ("open_app", {})):
-            self.assertFalse(stage.match("open Audacity on the third monitor"))
 
     def test_by_name(self):
         for text, name in (("shift Audacity to the third monitor", "audacity"),
                            ("move the cloud flare app to screen 3", "cloud flare")):
             self.assertEqual(extras.match(text), ("move_windows", {"which": "name", "name": name,
                                                                    "screen": "3"}))
-        # quicklane's and habits' own apps keep their way
+        # quicklane's own apps keep their way
         self.assertIsNone(extras.match("shift Brave to the third monitor"))
-        with mock.patch.object(habits, "enabled", lambda: True), \
-                mock.patch.object(habits, "decide", lambda *a, **k: ("window", {})):
-            self.assertIsNone(extras.match("shift Audacity to the third monitor"))
-        # "cloud" is his habit for the Claude app: not the same window as Cloudflare
-        with mock.patch.object(habits, "enabled", lambda: True), mock.patch.object(
-                habits, "decide", lambda t, a=None: ("window", {}) if "cloud to" in t else None):
-            self.assertIsNone(extras.match("shift Cloudflare to the third monitor",
-                                           "shift cloud to the third monitor"))
         # two that fit: which one is Claude's to say
         self.world.wins.append(Win(6, "obs64.exe", "Audacity help", 1))
         self.assertIsNotNone(extras.match("shift Audacity to the third monitor"))     # the program wins

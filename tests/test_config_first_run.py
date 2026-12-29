@@ -42,7 +42,6 @@ class FirstRunConfigTest(unittest.TestCase):
 
     def test_no_config_toml_uses_the_example(self):
         cfg = self.load(self.root())
-        self.assertEqual(cfg["llm"]["backend"], "claude")
         self.assertIsInstance(cloud_brain.make_brain(cfg["llm"]), cloud_brain.ClaudeBrain)
         self.assertFalse(cfg["second_brain"]["enabled"])
         self.assertIn("overlay", cfg)                    # defaults still fill the rest

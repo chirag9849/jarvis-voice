@@ -1,26 +1,7 @@
-"""Draws Jarvis's box: a small glass island at the bottom of the screen, like the iPhone's
-Dynamic Island, in Apple's "Liquid Glass" style.
-
-Design note: "fully liquid glass ... like a dynamic island, but at the bottom ...
-quite a bit smaller ... some sort of animation"; then "generally glassmorphism with a sort
-of liquid glass effect ... the primary majority color should be a very neutral tone,
-greyish ... At the bottom, a small wave with these purple and all colors to give it a
-slight tint"; then (21:05, picked the light one): "it's still not liquid glass ...
-especially the edges are wrong ... the shadow" and "the wave: slightly Gaussian-blurred,
-a slight wave, simple animation".
-
-How Liquid Glass gets its look (WWDC25 "Meet Liquid Glass"; web re-creations such as
-kube.io's "Liquid Glass in the Browser" and LogRocket's CSS/SVG guide):
-  - no outline: the edge is a rounded bevel of thick glass. Near the rim the background
-    is bent inward (lensing): pixels there show content from further in, so straight
-    lines behind it curve at the edge.
-  - a specular highlight that follows the bevel: bright where the edge faces the light
-    (top-left), a fainter reflection on the opposite edge (bottom-right).
-  - the body: what's behind, blurred and a little more vivid, under a light frost; the
-    tint adapts so text stays readable (dark text on light, light text on dark).
-  - a very soft, wide, faint shadow.
-This draws one frame (Pillow + numpy). `backdrop` is what's behind the island (captured by
-jarvis.overlay); without it, the glass is a plain frosted pill.
+"""Draws Jarvis's box: a small island at the bottom of the screen, like the iPhone's
+Dynamic Island, in the "Sui" look (design note, from the Sui brand identity on
+Behance): black, electric blue to white stepped ("blocky") gradients that slide, a fine
+dot grid, grain, light type with monospace labels. This draws one frame (Pillow + numpy).
 """
 from __future__ import annotations
 
@@ -32,21 +13,10 @@ from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from . import wintext
 
-# The wave's colours, from the owner's picture.
-VIOLET = np.array((124, 92, 246), np.float32)
-PINK = np.array((236, 112, 180), np.float32)
-ICE = np.array((140, 190, 255), np.float32)
-WARN = np.array((246, 140, 96), np.float32)        # errors: warm orange
-RED = np.array((236, 64, 64), np.float32)          # restricted (design note): red
-WAVE = [VIOLET, PINK, ICE, VIOLET]
-FROST = np.array((246, 246, 250), np.float32)      # the frost over the backdrop
-PLAIN = np.array((232, 232, 238), np.float32)      # body colour when nothing is behind
-DARK_TEXT = ((24, 24, 32, 255), (58, 58, 72, 255), (76, 29, 149, 255))
-LIGHT_TEXT = ((250, 250, 253, 255), (222, 222, 232, 225), (236, 226, 255, 255))
 FONTS = Path("C:/Windows/Fonts")
 
 
@@ -175,7 +145,7 @@ def _not_before_mark(piece: str, n: int) -> int:
 
 @dataclass
 class State:
-    mode: str = "idle"           # listening | thinking | done | message
+    mode: str = "idle"           # listening | thinking | done | message | answer | logo
     status: str = ""             # small label ("Listening", "Got it", "Jarvis asks")
     text: str = ""               # the main line(s)
     action: str = ""             # what will happen ("▶ Netflix · Dark")
@@ -206,7 +176,8 @@ class Layout:
     status: str = ""             # the status line as drawn (adds "1/3" when paged)
 
 
-@lru_cache(maxsize=24)
+# 4, not more: a springing box has a new size every frame, and after long answers 24 of each held 140 MB.
+@lru_cache(maxsize=4)
 def _shape(w: int, h: int, r: int):
     """Distance inside the rounded shape (px, >0 inside) and the outward edge direction
     (nx, ny) at every pixel: what the bevel, lensing and highlights are built from."""
@@ -220,9 +191,9 @@ def _shape(w: int, h: int, r: int):
     return -outside, gx / n, gy / n, x, y
 
 
-@lru_cache(maxsize=24)
+@lru_cache(maxsize=4)
 def _shadow(W: int, H: int, w: int, h: int, r: int, p: int, s: float) -> Image.Image:
-    """A very soft, wide, faint shadow plus a faint closer one, like iOS glass."""
+    """A very soft, wide, faint shadow plus a faint closer one."""
     sh = Image.new("L", (W, H), 0)
     ImageDraw.Draw(sh).rounded_rectangle((p, p + round(4 * s), p + w, p + h + round(4 * s)),
                                          r, fill=46)
@@ -237,18 +208,12 @@ def _shadow(W: int, H: int, w: int, h: int, r: int, p: int, s: float) -> Image.I
     return out
 
 
-THEME_NAMES = ("glass", "sui")
-# The "Sui" theme (design note, from the Sui brand identity on Behance): black,
-# electric blue to white stepped ("blocky") gradients that slide, a fine dot grid, grain,
-# light type with monospace labels.
 SUI_BLUE = np.array((30, 108, 255), np.float32)
 SUI_NAVY = np.array((8, 22, 70), np.float32)
 SUI_WHITE = np.array((238, 242, 250), np.float32)
-SUI_GREY = np.array((140, 150, 168), np.float32)
 SUI_BLACK = np.array((4, 5, 9), np.float32)
 
 
-@lru_cache(maxsize=8)
 def _dots(w: int, h: int, step: int) -> np.ndarray:
     """The dot grid (1 on a dot), Sui's dot-matrix texture."""
     g = np.zeros((h, w), np.float32)
@@ -294,18 +259,30 @@ def _sui_ramp(v: np.ndarray) -> np.ndarray:
 
 class Island:
     """Sizes in physical pixels for one screen scale `s` (1.0 = 100%, 1.25 = 125%).
-    theme: "glass" (light Liquid Glass) or "sui" (black, blocky blue gradients)."""
+    theme "sui": black, blocky blue gradients (another look overrides the hooks)."""
     MAX_LINES = 3                # lines of text at the small width; more = widen first
     SHRINK = 0.82                # the one font step when even the full screen is too small
     PAGE_S = 6.0                 # last resort: seconds each page of text stays up
+    BIG_PX = 110_000             # a box bigger than this takes the cheaper drawing
+    UNDER = 0                    # extra room under an answer's text, at 100%
+    margin = 0                   # how much of the screen around the box a look wants to see
+    STEP_WORDS = (167, 139, 250, 255)     # a step card's title
+    LOGO_FPS, LOGO_N = 12, 36    # control mode's logo: redraws a second, frames in one breath
+    LOGO_S = LOGO_N / LOGO_FPS
 
-    def __init__(self, s: float = 1.0, max_w: int | None = None, theme: str = "glass",
+    def __new__(cls, *args, theme: str = "sui", **kwargs):
+        if cls is Island and ownlook and theme == ownlook.NAME:
+            cls = ownlook.Box
+        return super().__new__(cls)
+
+    def __init__(self, s: float = 1.0, max_w: int | None = None, theme: str = "sui",
                  screen_w: int | None = None, screen_h: int | None = None):
         self.s = s
-        self.theme = theme if theme in THEME_NAMES else "glass"
+        self.theme = theme if theme in THEME_NAMES else "sui"
         self.pad = round(16 * s)              # room around the island for the soft shadow
-        self.margin = round(14 * s)           # extra backdrop around it (blur + lensing)
-        self.h0 = round(40 * s)               # compact height (iPhone island ~37 pt)
+        self.h0 = round(46 * s)               # compact height
+        self.logo_d = round(44 * s)           # control mode's round logo
+        self._logos: dict = {}                # its frames, drawn once
         self.min_w = round(190 * s)
         self.max_w = min(round(420 * s), max_w or 10**6)     # small: wraps, not wide
         # Long text (design note: "it gets cut off ... it can even increase in
@@ -314,27 +291,35 @@ class Island:
         sw = screen_w or max_w or self.max_w
         self.wide_w = max(self.max_w, round(0.9 * sw))
         self.max_h = max(self.h0 * 2, round(0.9 * screen_h)) if screen_h else 10**6
-        self.orb = round(18 * s)
-        self.right_extra = 0
+        self.orb = round(18 * s)              # room left of the words for the mark
+        self.right_extra = round(64 * s)      # room for the sliding blue blocks
         self.vpad = round(24 * s)
         self.f_status, self.f_text, self.f_action = self._fonts(1.0)
-        if self.theme == "sui":
-            self.h0 = round(46 * s)
-            self.vpad = round(24 * s)
-            self.right_extra = round(64 * s)      # room for the sliding blue blocks
         self._cache: dict = {}       # layouts
         self.screen_h = screen_h or 1040
         self._answers: dict = {}     # answer layouts (control mode)
-        self._kids: dict = {}        # low-resolution helper islands, by factor
 
     def _fonts(self, k: float):
         """(status, text, action) fonts, all scaled by k (1.0 = the normal size)."""
         s = self.s * k
-        if self.theme == "sui":
-            return (mono_font(round(12 * s)), font(round(16 * s), "regular"),
-                    mono_font(round(13 * s)))
-        return (font(round(12 * s), "semibold"), font(round(16 * s), "semibold"),
-                font(round(13 * s), "regular"))
+        return (mono_font(round(12 * s)), font(round(16 * s), "regular"),
+                mono_font(round(13 * s)))
+
+    # ---- control mode's logo (design note: the steady box took too much room) ------
+
+    def logo(self, t: float, level: float = 0.0, opacity: float = 1.0) -> Image.Image:
+        """The settled logo's frame at time t. One breath is drawn once, then repeated."""
+        k, v = int(t * self.LOGO_FPS) % self.LOGO_N, min(3, round(level * 3))
+        img = self._logos.get((k, v, opacity))
+        if img is None:
+            st, d = State("logo", level=v / 3), self.logo_d
+            img = self._logos[k, v, opacity] = self.frame(st, d, d, k / self.LOGO_FPS, opacity,
+                                                          lay=self.layout(st))
+        return img
+
+    def _mark_x(self, w: int) -> int:
+        """How far left the mark moves so that it ends up in the middle of the round logo."""
+        return min(0, w // 2 - round(25 * self.s))
 
     # ---- layout --------------------------------------------------------------------
 
@@ -422,6 +407,8 @@ class Island:
         pages (Layout.pages > 1, the caller picks `page` over time)."""
         if st.mode == "answer":                   # control mode's written answers
             return self.answer_layout(st, page)
+        if st.mode == "logo":
+            return Layout(self.logo_d, self.logo_d, [], [], 0, 0, 0, 0, 0)
         if st.error and st.status in ("Jarvis", "Restricted"):     # say it failed, in words
             st = replace(st, status="Blocked" if st.restricted else "Couldn't do that")
         full = bool(getattr(st, "full", False))
@@ -467,234 +454,7 @@ class Island:
     # ---- drawing ------------------------------------------------------------------------
 
     def radius(self, h: int) -> int:
-        if self.theme == "sui":
-            return round(5 * self.s)              # blocky
-        # A pill while compact; an iPhone-island-like rounded card when it grows.
-        return min(h // 2, round(22 * self.s)) if h > self.h0 + 4 else h // 2
-
-    def frame(self, st: State, w: int, h: int, t: float, opacity: float = 1.0,
-              shimmer: float = -1.0, lay: Layout | None = None,
-              backdrop: Image.Image | None = None,
-              dark_text: bool | None = None) -> Image.Image:
-        """One frame of a w x h island (may differ from the layout while it springs) at
-        time t (s). shimmer 0..1: a light sweep (a result arrived). backdrop: what's
-        behind the island plus `margin` px all round. dark_text: None = pick by the glass.
-        The frame is (w + 2 pad) x (h + 2 pad); the island sits at (pad, pad)."""
-        s, p = self.s, self.pad
-        W, H = w + 2 * p, h + 2 * p
-        r = self.radius(h)
-        if self.theme == "sui":
-            return self._sui_frame(st, w, h, r, t, opacity, shimmer, lay)
-        out = _shadow(W, H, w, h, r, p, s).copy()       # very soft, wide, faint
-
-        f = self._quality(w, h)
-        if f > 1:
-            rgb, alpha, lum = self._glass_lo(st, w, h, t, shimmer, backdrop, f)
-        else:
-            rgb, alpha, lum = self._glass(st, w, h, r, t, shimmer, backdrop)
-        glass = Image.fromarray(np.concatenate([rgb, alpha[..., None]], 2).astype(np.uint8), "RGBA")
-        out.alpha_composite(glass, (p, p))
-        dark = (lum > 0.58) if dark_text is None else dark_text
-        if isinstance(lay, AnswerLayout) and lay.accent is not None:
-            self._answer_text(out, p, p, w, h, lay, dark)
-        elif isinstance(lay, AnswerLayout):       # the orb sits beside the label, on top
-            self._orb(out, st, p, p, min(h, 2 * lay.head_cy), t, dark)
-            self._answer_text(out, p, p, w, h, lay, dark)
-        else:
-            self._orb(out, st, p, p, h, t, dark)
-            self._text(out, st, p, p, w, h, lay, dark)
-        if opacity < 1.0:
-            al = np.asarray(out.getchannel("A"), np.float32) * max(0.0, opacity)
-            out.putalpha(Image.fromarray(al.astype(np.uint8)))
-        self.last_luminance = lum
-        return out
-
-    BIG_PX = 110_000             # a box bigger than this is drawn at lower resolution
-
-    def _quality(self, w: int, h: int) -> int:
-        """1 = full resolution (every box today's size). A big box (long text, up to 90%
-        of the screen wide) has its glass body drawn at 1/f size and scaled up, keeping the
-        frame time near a small box's (2026-11-18). Text is always drawn at full size."""
-        area = w * h
-        return 1 if area <= self.BIG_PX else min(6, math.ceil(math.sqrt(area / 30_000)))
-
-    def _glass_lo(self, st, w, h, t, shimmer, backdrop, f):
-        """_glass at 1/f size (a child island at scale s / f), scaled back up."""
-        kid = self._kids.get(f)
-        if kid is None:
-            kid = self._kids[f] = Island(self.s / f, theme=self.theme)
-        wl, hl = max(8, w // f), max(8, h // f)
-        bl = None
-        if backdrop is not None:
-            ml = kid.margin
-            bl = backdrop.resize((wl + 2 * ml, hl + 2 * ml), Image.BILINEAR)
-        rgb, alpha, lum = kid._glass(st, wl, hl, kid.radius(hl), t, shimmer, bl)
-        im = Image.fromarray(np.clip(rgb, 0, 255).astype(np.uint8), "RGB").resize(
-            (w, h), Image.BICUBIC)
-        am = Image.fromarray(np.clip(alpha, 0, 255).astype(np.uint8), "L").resize(
-            (w, h), Image.BICUBIC)
-        return np.asarray(im, np.float32), np.asarray(am, np.float32), lum
-
-    def _glass(self, st, w, h, r, t, shimmer, backdrop):
-        """(rgb float, alpha, mean luminance 0..1) of the glass body, edge included."""
-        s = self.s
-        d, nx, ny, x, y = _shape(w, h, r)
-        bevel = min(h * 0.42, 15 * s)
-        edge = np.clip(1.0 - d / bevel, 0.0, 1.0)            # 1 at the rim, 0 inside
-        inside = np.clip(d + 0.5, 0.0, 1.0)                  # anti-aliased coverage
-        if backdrop is not None:
-            m = self.margin
-            b = backdrop.convert("RGB")
-            b = b.filter(ImageFilter.GaussianBlur(7 * s))
-            b = ImageEnhance.Color(b).enhance(1.45)          # glass makes colour livelier
-            src = np.asarray(b, np.float32)
-            # Lensing: near the rim, sample from further in (the bevel bends the light).
-            shift = edge ** 2.4 * bevel * 0.85
-            sx = np.clip(x - nx * shift + m - 0.5, 0, src.shape[1] - 1.001)
-            sy = np.clip(y - ny * shift + m - 0.5, 0, src.shape[0] - 1.001)
-            x0, y0 = sx.astype(np.int32), sy.astype(np.int32)
-            fx, fy = (sx - x0)[..., None], (sy - y0)[..., None]
-            behind = (src[y0, x0] * (1 - fx) * (1 - fy) + src[y0, x0 + 1] * fx * (1 - fy)
-                      + src[y0 + 1, x0] * (1 - fx) * fy + src[y0 + 1, x0 + 1] * fx * fy)
-            frost = 0.92                  # nearly solid: readable whatever is behind
-            col = behind * (1 - frost) + FROST * frost
-            col = col * 1.04 + 4
-            a = np.full((h, w), 255.0, np.float32)
-        else:
-            col = np.broadcast_to(PLAIN, (h, w, 3)).copy()
-            a = np.full((h, w), 235.0, np.float32)
-        # Thickness: the glass darkens a touch towards its lower edge.
-        col *= (1.0 - 0.07 * (edge ** 2) * np.maximum(ny, 0))[..., None]
-        # A soft light drifting slowly inside (the "liquid").
-        u, v = x / w, y / h
-        cx, cy = 0.5 + 0.42 * math.sin(t * 0.45), 0.3 + 0.12 * math.cos(t * 0.6)
-        blob = np.exp(-(((u - cx) * w / max(h, 1)) ** 2 + ((v - cy) * 1.8) ** 2) * 0.9)
-        col += (255 - col) * (blob * 0.06)[..., None]
-        # The wave: a slight, soft, blurred band of colour along the bottom.
-        col = self._wave(col, w, h, t, st.error, warn=_warn(st))
-        # Specular highlights following the bevel: strong where the rim faces the light
-        # (top-left), a fainter reflection opposite (bottom-right). No outline.
-        lit = np.maximum(0.0, -(nx * 0.42 + ny * 0.91))
-        back = np.maximum(0.0, nx * 0.42 + ny * 0.91) * 0.45
-        spec = edge ** 5 * (0.75 * lit ** 1.5 + back)
-        rim = np.exp(-((d - 0.9 * s) / (0.9 * s)) ** 2) * (0.30 + 0.70 * lit + 0.5 * back)
-        light = np.clip(spec * 0.85 + rim * 0.75, 0, 1)
-        col += (255 - col) * light[..., None]
-        if 0.0 <= shimmer <= 1.0:
-            band = (u * w + v * h * 0.6) / (w + h * 0.6)
-            sweep = np.exp(-((band - (shimmer * 1.4 - 0.2)) / 0.06) ** 2) * 0.28
-            col += (255 - col) * sweep[..., None]
-        col = np.clip(col, 0, 255)
-        if st.error:                    # a 2px rim, so a failure isn't told by words alone
-            rim = np.clip(2 * s - d + 0.5, 0.0, 1.0)[..., None]
-            col = col * (1 - rim) + np.array(_glass_warn(st, True)[:3], np.float32) * rim
-        lum = float(np.mean(col[..., 0] * 0.3 + col[..., 1] * 0.59 + col[..., 2] * 0.11)) / 255
-        return col, a * inside, lum
-
-    def _wave(self, col: np.ndarray, w: int, h: int, t: float, error: bool,
-              warn: np.ndarray = WARN) -> np.ndarray:
-        """Two gentle sine waves along the bottom, Gaussian-blurred into a soft glow,
-        coloured violet -> pink -> icy blue, drifting slowly."""
-        s = self.s
-        # The wave sits in the bottom strip only, and its size follows a normal box's
-        # height, not a tall one's (2026-11-18, long text: a 500 px box would get a 160 px
-        # band, and the whole-box maths made big frames slow). Short boxes: as before.
-        hw = min(h, round(self.h0 * 1.9))
-        sh = min(h, round(hw * 0.34 + 14 * s))             # rows the wave can touch
-        y0 = h - sh
-        y, x = np.mgrid[y0:h, 0:w].astype(np.float32)
-        u = x / max(1, w - 1)
-        cycles = max(1.0, w / (hw * 2.2))
-        m = np.zeros((sh, w), np.float32)
-        for amp, speed, phase, level, weight in ((0.07, 0.9, 0.0, 0.74, 1.0),
-                                                 (0.05, -0.6, 2.1, 0.80, 0.7)):
-            line = (h - hw) + hw * (level + amp * np.sin(2 * math.pi * cycles * u
-                                                         + t * speed + phase))
-            m = np.maximum(m, weight * (y > line))
-        m = np.asarray(Image.fromarray((m * 255).astype(np.uint8)).filter(
-            ImageFilter.GaussianBlur(4.5 * s)), np.float32) / 255
-        if error:
-            wcol = np.broadcast_to(warn, (sh, w, 3))
-        else:
-            f = ((u + t * 0.05) % 1.0) * (len(WAVE) - 1)
-            i = np.clip(f.astype(int), 0, len(WAVE) - 2)
-            k = (f - i)[..., None]
-            stops = np.stack(WAVE)
-            wcol = stops[i] * (1 - k) + stops[i + 1] * k
-        a = (m * 0.30)[..., None]
-        out = col.copy() if y0 else None
-        if out is None:
-            return col * (1 - a) + wcol * a
-        out[y0:] = col[y0:] * (1 - a) + wcol * a
-        return out
-
-    def _orb(self, out: Image.Image, st: State, x0: int, y0: int, h: int, t: float,
-             dark: bool) -> None:
-        """A small glowing dot: pulses with the voice while listening, circles while
-        thinking, still when done; orange on errors."""
-        s = self.s
-        size = self.orb
-        if st.error:
-            _error_icon(out, st, x0 + round(16 * s) + size / 2, y0 + h / 2, s,
-                        _glass_warn(st, dark))
-            return
-        cx, cy = x0 + round(16 * s) + size / 2, y0 + h / 2 - round(1 * s)
-        if st.mode == "listening":
-            pulse, spin = 1.0 + 0.45 * min(1.0, st.level * 1.6), 1.4
-        elif st.mode == "thinking":
-            pulse, spin = 1.0 + 0.1 * math.sin(t * 6), 5.0
-        else:
-            pulse, spin = 1.0, 0.6
-        k = 3
-        R = int(size * 1.9)
-        im = Image.new("RGBA", (R * k, R * k), (0, 0, 0, 0))
-        d = ImageDraw.Draw(im)
-        cols = [tuple(int(c) for c in _warn(st))] * 3 if st.error else \
-            [tuple(int(c) for c in c3) for c3 in (VIOLET, PINK, ICE)]
-        rad = size * 0.32 * pulse
-        for i, c in enumerate(cols):
-            ang = t * spin + i * 2.094
-            px = R / 2 + math.cos(ang) * size * 0.14
-            py = R / 2 + math.sin(ang) * size * 0.14
-            d.ellipse(((px - rad) * k, (py - rad) * k, (px + rad) * k, (py + rad) * k),
-                      fill=c + (200,))
-        im = im.resize((R, R), Image.LANCZOS).filter(ImageFilter.GaussianBlur(size * 0.12))
-        out.alpha_composite(im, (round(cx - R / 2), round(cy - R / 2)))
-        core = Image.new("RGBA", (R, R), (0, 0, 0, 0))
-        cr = size * 0.19 * (0.9 + 0.1 * pulse)
-        ImageDraw.Draw(core).ellipse((R / 2 - cr, R / 2 - cr, R / 2 + cr, R / 2 + cr),
-                                     fill=(255, 255, 255, 240))
-        out.alpha_composite(core.filter(ImageFilter.GaussianBlur(size * 0.05)),
-                            (round(cx - R / 2), round(cy - R / 2)))
-
-    def _text(self, out: Image.Image, st: State, x0: int, y0: int, w: int, h: int,
-              lay: Layout | None, dark: bool) -> None:
-        text_c, dim_c, accent_c = DARK_TEXT if dark else LIGHT_TEXT
-        lay = lay or self.layout(st)
-        clip = Image.new("RGBA", (w, h), (0, 0, 0, 0))     # text stays inside while it springs
-        d = ImageDraw.Draw(clip)
-        dy = (h - lay.h) // 2
-        f_status, f_text, f_action = lay.f_status or self.f_status, lay.f_text or self.f_text, \
-            lay.f_action or self.f_action
-        if st.status:
-            _draw_line(d, (lay.text_x, lay.status_y + dy), lay.status or st.status, f_status,
-                       dim_c)
-        col = dim_c if st.dim_text else (_glass_warn(st, dark) if st.error else text_c)
-        for i, line in enumerate(lay.lines):
-            _draw_line(d, (lay.text_x, lay.text_y + dy + i * lay.line_h), line, f_text, col)
-        for i, line in enumerate(lay.action_lines):
-            y = lay.action_y + dy + i * round(f_action.size * 1.3)
-            x = lay.text_x
-            sym = line[:1]
-            if _symbol_lead(line):
-                # Symbols (▶ ♫ 🔊) aren't in Segoe UI: draw them with Segoe UI Symbol.
-                f_sym = symbol_font(f_action.size)
-                d.text((x, y), sym, font=f_sym, fill=accent_c)
-                x += round(f_sym.getlength(sym))
-                line = line[1:]
-            _draw_line(d, (x, y), line, f_action, accent_c)
-        out.alpha_composite(clip, (x0, y0))
-
+        return round(5 * self.s)              # blocky
 
     # ---- written answers and questions (control mode, 2026-12-22) -------------------------
 
@@ -704,11 +464,26 @@ class Island:
 
     def _answer_fonts(self):
         s = self.s
-        if self.theme == "sui":
-            return (mono_font(round(12 * s)), font(round(16 * s), "regular"),
-                    font(round(16 * s), "semibold"), mono_font(round(13 * s)))
-        return (font(round(12 * s), "semibold"), font(round(16 * s), "regular"),
-                font(round(16 * s), "bold"), font(round(13 * s), "semibold"))
+        return (mono_font(round(12 * s)), font(round(16 * s), "regular"),
+                font(round(16 * s), "semibold"), mono_font(round(13 * s)))
+
+    def _cased(self, word: str) -> str:
+        """A label or chip as this look writes it."""
+        return word.upper()
+
+    def _answer_inks(self, dark: bool) -> dict:
+        return {"text": (244, 246, 252, 255), "dim": (176, 186, 208, 255),
+                "accent": (110, 165, 255, 255), "error": SUI_RED_RGB + (255,)}
+
+    def _thin(self, accent: tuple) -> tuple:
+        """A thin card's title: its colour, lightened to show on black."""
+        return tuple(min(255, c + 70) for c in accent[:3]) + (255,)
+
+    def _label(self, d, lay: "AnswerLayout", inks: dict) -> None:
+        """An answer's label: the white tag with a blue triangle."""
+        fs = lay.f_status
+        _sui_tag(d, lay.text_x, lay.status_y, round(fs.size * 1.4), self._cased(lay.status),
+                 fs, self.s, SUI_BLUE)
 
     def answer_layout(self, st: State, page: int = 0) -> "AnswerLayout":
         """A written answer or question: a fixed comfortable column, bigger line spacing,
@@ -761,7 +536,7 @@ class Island:
 
         part = self.QUESTION_PART if e.get("question") else self.ANSWER_PART
         vpad = round(12 * s)
-        under = 0 if self.theme == "sui" else round(7 * s)     # the wave's room
+        under = round(self.UNDER * s)
         cap = (round(part * self.screen_h) - under - 2 * vpad - head_h - small_h
                - round(4 * s))
         cap = max(cap, 3 * line_h)
@@ -780,7 +555,7 @@ class Island:
 
         note_w = column
         note_rows = _wrap_runs(note.split(), fsmall, fsmall, note_w) if note else []
-        head_w = (_tlen(fs, st.status.upper() if self.theme == "sui" else st.status)
+        head_w = (_tlen(fs, self._cased(st.status))
                   + (fsmall.getlength(chip.upper()) if chip else 0) + 60 * s + self.right_extra)
         content = max([r[4] for r in rows] + [w for _, w, _ in note_rows] + [head_w, 0])
         if pages > 1:
@@ -908,24 +683,19 @@ class Island:
     def _card_image(self, lay: "AnswerLayout", w: int, h: int, dark: bool) -> Image.Image:
         """The card's band, rim, words and countdown bar, inside the box's shape."""
         s, r = self.s, self.radius(h)
-        sui = self.theme == "sui"
         accent = lay.accent + (255,)
-        if sui:
-            text_c, dim_c = (244, 246, 252, 255), (176, 186, 208, 255)
-            red = SUI_RED_RGB + (255,)
-        else:
-            text_c, dim_c = (DARK_TEXT if dark else LIGHT_TEXT)[:2]
-            red = (190, 36, 36, 255) if dark else (255, 150, 150, 255)
+        inks = self._answer_inks(dark)
+        text_c, dim_c, red = inks["text"], inks["dim"], inks["error"]
         # a title on the band is white, except on amber, where black reads better
         light_accent = sum(a * b for a, b in zip(lay.accent, (0.3, 0.59, 0.11))) > 140
         title = ((20, 16, 4, 255) if light_accent else (255, 255, 255, 255)) if lay.band \
             else accent
         if not lay.band and lay.accent == CARD_COLOURS["stopped"]:
             title = text_c
-        elif not lay.band and sui:                      # thin colours must show on black
-            title = tuple(min(255, c + 70) for c in lay.accent) + (255,)
+        elif not lay.band:
+            title = self._thin(accent)
         if not lay.band and lay.accent == CARD_COLOURS["step"]:      # violet words
-            title = (167, 139, 250, 255) if sui else (76, 29, 149, 255)
+            title = self.STEP_WORDS
         cols = {"text": text_c, "say": text_c, "ask": text_c, "dim": dim_c, "error": red, "title": title}
         img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         d = ImageDraw.Draw(img)
@@ -956,7 +726,6 @@ class Island:
         """Label, state chip, the answer and its foot. Anchored to the box's top, so a
         growing answer rides up smoothly and new lines appear underneath. Drawn once per
         layout (a long answer is many words; frames come 24 times a second)."""
-        sui = self.theme == "sui"
         if lay.accent is not None:
             out.alpha_composite(self._card_image(lay, w, h, dark), (x0, y0))
             return
@@ -964,24 +733,13 @@ class Island:
         cached = getattr(self, "_answer_img", None)
         if cached is None or cached[0] != key or cached[2] is not lay:
             s = self.s
-            if sui:
-                cols = {"text": (244, 246, 252, 255), "dim": (176, 186, 208, 255),
-                        "accent": (110, 165, 255, 255), "error": SUI_RED_RGB + (255,)}
-            else:
-                text_c, dim_c, accent_c = DARK_TEXT if dark else LIGHT_TEXT
-                red = (190, 36, 36, 255) if dark else (255, 150, 150, 255)
-                cols = {"text": text_c, "dim": dim_c, "accent": accent_c, "error": red}
+            cols = self._answer_inks(dark)
             img = Image.new("RGBA", (lay.w, lay.h), (0, 0, 0, 0))
             d = ImageDraw.Draw(img)
-            fs, fsmall = lay.f_status, lay.f_action
-            if sui:                                # the white tag with a blue triangle
-                label = lay.status.upper()
-                tx, ty = lay.text_x, lay.status_y
-                _sui_tag(d, tx, ty, round(fs.size * 1.4), label, fs, s, SUI_BLUE)
-            else:
-                _draw_line(d, (lay.text_x, lay.status_y), lay.status, fs, cols["accent"])
+            fsmall = lay.f_action
+            self._label(d, lay, cols)
             if lay.chip:                           # listening / working, beside the label
-                word = lay.chip.upper() if sui else lay.chip
+                word = self._cased(lay.chip)
                 cx = lay.w - lay.right - self.right_extra - fsmall.getlength(word)
                 d.text((cx, lay.status_y), word, font=fsmall, fill=cols["dim"])
                 r, cy = 3.2 * s, lay.status_y + fsmall.size * 0.68
@@ -997,10 +755,19 @@ class Island:
         clip.paste(cached[1], (0, 0))
         out.alpha_composite(clip, (x0, y0))
 
-    # ---- the Sui theme --------------------------------------------------------------------
+    # ---- the box ------------------------------------------------------------------------
 
-    def _sui_frame(self, st, w, h, r, t, opacity, shimmer, lay) -> Image.Image:
+    def frame(self, st: State, w: int, h: int, t: float, opacity: float = 1.0,
+              shimmer: float = -1.0, lay: Layout | None = None,
+              backdrop: Image.Image | None = None,
+              dark_text: bool | None = None) -> Image.Image:
+        """One frame of a w x h island (may differ from the layout while it springs) at
+        time t (s). shimmer 0..1: a light sweep (a result arrived). The frame is
+        (w + 2 pad) x (h + 2 pad); the island sits at (pad, pad). backdrop, dark_text: for
+        a look that shows what's behind it; this one is solid."""
         s, p = self.s, self.pad
+        logo = st.mode == "logo"
+        r = h // 2 if logo else self.radius(h)
         W, H = w + 2 * p, h + 2 * p
         out = _shadow(W, H, w, h, r, p, s).copy()
         y, x = np.mgrid[0:h, 0:w].astype(np.float32)
@@ -1012,7 +779,7 @@ class Island:
         # the blocks live in is computed: a wide box was 10x slower (2026-11-18).
         # A written answer is read for a while: the blocks stay up beside its label.
         card = isinstance(lay, AnswerLayout) and lay.accent is not None
-        band = (0 if card or st.error else min(h, lay.text_y - round(5 * s)) if isinstance(lay, AnswerLayout)
+        band = (0 if card or logo or st.error else min(h, lay.text_y - round(5 * s)) if isinstance(lay, AnswerLayout)
                 else h)
         rows = max(4, round(band / (self.h0 * 0.3))) if band else 0
         row_h = band / max(1, rows)
@@ -1073,7 +840,9 @@ class Island:
             a = np.asarray(body.getchannel("A"), np.float32) * np.asarray(mask, np.float32) / 255
         body.putalpha(Image.fromarray(a.astype(np.uint8)))
         out.alpha_composite(body, (p, p))
-        if isinstance(lay, AnswerLayout) and lay.accent is not None:
+        if logo:
+            self._sui_meter(out, st, p + self._mark_x(w), p, h, t)
+        elif isinstance(lay, AnswerLayout) and lay.accent is not None:
             self._answer_text(out, p, p, w, h, lay, False)
         elif isinstance(lay, AnswerLayout):
             self._sui_meter(out, st, p, p, min(h, 2 * lay.head_cy), t)
@@ -1106,6 +875,9 @@ class Island:
                 v = 0.25 + 0.75 * min(1.0, st.level * 1.6) * (0.6 + 0.4 * math.sin(t * 9 + i * 1.7))
             elif st.mode == "thinking":
                 v = 0.3 + 0.6 * (0.5 + 0.5 * math.sin(t * 7 - i * 0.9))
+            elif st.mode == "logo":           # breathing, a little higher while he speaks
+                v = min(1.0, 0.72 + 0.22 * math.sin(2 * math.pi * t / self.LOGO_S - i * 0.9)
+                        + 0.4 * st.level)
             else:
                 v = (0.45, 0.8, 0.6, 0.35)[i]
             steps = max(1, round(v * 6))
@@ -1165,7 +937,7 @@ class AnswerLayout(Layout):
 
 
 CARD_COLOURS = {"step": (112, 80, 232), "money": (232, 160, 0), "delete": (206, 32, 40),
-                "hand": (0, 140, 126), "stopped": (60, 66, 82), "expired": (96, 100, 112)}
+                "stopped": (60, 66, 82), "expired": (96, 100, 112)}
 
 
 _ITEM = re.compile(r"^(?:(\d{1,2})[.)]|([-*\u2022]))\s+(.*)$")
@@ -1445,19 +1217,6 @@ def _error_icon(out, st: State, cx: float, cy: float, s: float, colour: tuple) -
     out.alpha_composite(im.resize((n, n), Image.LANCZOS), (round(cx - n / 2), round(cy - n / 2)))
 
 
-def _warn(st: State) -> np.ndarray:
-    """The error colour: red for a refused (restricted) request, else orange."""
-    return RED if getattr(st, "restricted", False) else WARN
-
-
-def _glass_warn(st: State, dark: bool) -> tuple:
-    """The error words on glass: deep on light glass (the orb's own orange is too pale to
-    read there), pale on dark glass."""
-    if getattr(st, "restricted", False):
-        return (164, 14, 14, 255) if dark else (255, 150, 150, 255)
-    return (138, 44, 0, 255) if dark else (255, 186, 150, 255)
-
-
 def _sui_warn(st: State) -> tuple:
     return SUI_RED_RGB if getattr(st, "restricted", False) else SUI_WARN_RGB
 
@@ -1492,7 +1251,7 @@ DOTS_W, DOTS_H = 46, 20          # the "..." pill at 100% scaling, pixels
 DOTS_HZ = 1.4                    # pulses a second
 
 
-def dots_pill(s: float = 1.0, theme: str = "glass", t: float = 0.0,
+def dots_pill(s: float = 1.0, theme: str = "sui", t: float = 0.0,
               opacity: float = 1.0) -> Image.Image:
     """The small "..." pill shown on the other screens while the island is up (owner
     2026-11-28: "a very small triple-dot thing on the other monitors ... to just signify
@@ -1500,13 +1259,9 @@ def dots_pill(s: float = 1.0, theme: str = "glass", t: float = 0.0,
     k = 3                                         # drawn 3x larger, then scaled down
     w, h = max(24, round(DOTS_W * s)), max(10, round(DOTS_H * s))
     W, H = w * k, h * k
-    if theme == "sui":
-        body, edge, dot = (4, 5, 9), (46, 60, 92), tuple(int(c) for c in SUI_BLUE)
-        body_a = 235
-    else:
-        body, edge, dot = tuple(int(c) for c in PLAIN), (150, 150, 166), \
-            tuple(int(c) for c in VIOLET)
-        body_a = 230
+    body, edge, dot, body_a = (4, 5, 9), (46, 60, 92), tuple(int(c) for c in SUI_BLUE), 235
+    if ownlook and theme == ownlook.NAME:
+        body, edge, dot, body_a = ownlook.DOTS
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     d.rounded_rectangle((0, 0, W - 1, H - 1), radius=H // 2, fill=body + (body_a,),
@@ -1525,3 +1280,10 @@ def dots_pill(s: float = 1.0, theme: str = "glass", t: float = 0.0,
         arr[..., 3] = (arr[..., 3].astype(np.float32) * max(0.0, opacity)).astype(np.uint8)
         img = Image.fromarray(arr, "RGBA")
     return img
+
+
+# A second look may sit in a file beside this one; not every copy of the code has it.
+ownlook = None
+if Path(__file__).with_name("ownlook.py").exists():
+    from . import ownlook
+THEME_NAMES = ("sui", ownlook.NAME) if ownlook else ("sui",)

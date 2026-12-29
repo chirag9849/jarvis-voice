@@ -54,18 +54,10 @@ class ContractTests(unittest.TestCase):
 
     def test_jarvis_own_suite_json(self):
         part = contract.validate(json.loads((ROOT / "suite.json").read_text(encoding="utf-8")), ROOT)
-        o = part.options[0]
-        self.assertEqual((o["id"], o["default"], o["show_if"]), ("backup_brain", False, "nvidia"))
-        self.assertEqual(o["add"][0][-1], "--backup")
-        self.assertEqual(o["remove"][-1][-1], "--remove-backup")
-        self.assertIn("NVIDIA", o["about"])
-        # the config key is set by the same helper both ways, and nothing else is touched
-        sets = [c for c in o["add"] + o["remove"] if "set_config.py" in " ".join(c)]
-        self.assertEqual([c[2:] for c in sets], [["llm", "backup", "on_demand"], ["llm", "backup", "off"]])
-        self.assertTrue((ROOT / "scripts" / "set_config.py").is_file())
-        # the friend's own start has no backup brain: the example config says off, and setup_models gets no --backup
-        self.assertNotIn("--backup", [a for c in part.setup for a in c])
-        self.assertIn('backup = "off"', (ROOT / "config.example.toml").read_text(encoding="utf-8"))
+        self.assertEqual([o["id"] for o in part.options], ["control_mode"])       # the backup brain went 2026-12-29
+        self.assertEqual(part.setup[-1][-1], "--remove-backup")                   # and an update removes its files
+        self.assertNotIn("backup", (ROOT / "config.example.toml").read_text(encoding="utf-8").split("[llm]")[1]
+                         .split("\n[")[0])
 
     def test_jarvis_first_steps_are_voice_then_wake_training(self):
         part = contract.validate(json.loads((ROOT / "suite.json").read_text(encoding="utf-8")), ROOT)
@@ -193,6 +185,23 @@ class InstallTests(OptionBase):
         self.install_opt(options=None)                             # installing the app again without a tick
         self.assertEqual(self.option_runs(), [])
         self.assertEqual(State(self.ctx().layout).part("jarvis")["options"], {"backup_brain": True})
+
+
+    def test_an_update_after_the_option_is_gone_goes_through_and_removes_its_files(self):
+        self.install_opt()                                          # a friend who had ticked it
+        new = json.loads((ROOT / "suite.json").read_text(encoding="utf-8"))
+        folder = next(self.root.rglob("jarvis/suite.json"))
+        data = json.loads(folder.read_text(encoding="utf-8"))
+        data.pop("options")
+        data["setup"] = new["setup"]
+        folder.write_text(json.dumps(data), encoding="utf-8")
+        self.world.ran.clear()
+        code, _ = run_cli(["apply", "--select", "jarvis"], self.world, self.root)      # what an update runs
+        self.assertEqual(code, 0)
+        self.assertIn(["scripts/setup_models.py", "--remove-backup"], self.option_runs())
+        self.assertFalse([r for r in self.option_runs() if "--backup" in r or "backup" in r[1:]])
+        card, _ = self.card()
+        self.assertEqual(card["options"], [])
 
 
 class ChangeLaterTests(OptionBase):
@@ -333,7 +342,7 @@ class SwitchTests(OptionBase):
         self.assertEqual(o["config_key"], "control_mode.enabled")
         self.assertNotIn("can be set up later", o["about"])           # the window puts these words before it
         self.assertNotIn("Brave", o["about"])
-        self.assertIn("Claude key", o["about"])                       # it says that it costs more
+        self.assertIn("your own keys", o["about"])                    # it says that it costs more
         import tomllib
         example = tomllib.loads((ROOT / "config.example.toml").read_text(encoding="utf-8"))
         self.assertIs(example["control_mode"]["enabled"], False)
@@ -417,7 +426,7 @@ class SwitchTests(OptionBase):
                 contract._after_install([{**step, "option": bad}], {"a"})
         part = contract.validate(json.loads((ROOT / "suite.json").read_text(encoding="utf-8")), ROOT)
         self.assertEqual({i["id"]: i.get("option") for i in part.after_install},
-                         {"voice": None, "wake": None, "control-voice": "control_mode"})
+                         {"voice": None, "wake": None, "control-voice": "control_mode", "tour": None})
 
     def test_a_config_key_is_a_section_and_a_key(self):
         for bad in ("enabled", "a.b.c", "", 3, "../x.y"):

@@ -2,6 +2,7 @@
 media list (25 Dec 2026). Fakes only: no real window, screen or sound."""
 from __future__ import annotations
 
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -11,9 +12,11 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from jarvis import control, livestate, media, pace, pcaudio, pccontrol, stage, tg_buttons, tools
-from jarvis.confirm import _PROBLEM
 from jarvis.media import Session
 from test_primary_monitor import Screens
+
+# what a window action says when it didn't happen
+_PROBLEM = re.compile(r"couldn't|could not|didn't|did not|isn't|not found|can't|cannot|failed|wasn't|not open", re.I)
 
 RATES = {1: 144, 2: 240, 3: 60}
 
@@ -194,13 +197,6 @@ class Moving(Base):
         self.use(d, world=World(d, game=True, exe="cs2.exe"))
         self.assertRegex(control.move_front_to(3, 0), _PROBLEM)
         self.assertEqual(d.screen, 1)
-
-    def test_by_its_id_there_already_is_not_moved(self):
-        self.use(Desk(screen=3))
-        wc = mock.Mock()
-        wc.foreground.return_value, wc.exe_of.return_value, wc.windows.return_value = 5, "vlc.exe", []
-        self.assertEqual(livestate.window_op("move", monitor=3, world=livestate._World(), wc=wc),
-                         "VLC is already on screen 3.")
 
 
 class FullScreen(Base):

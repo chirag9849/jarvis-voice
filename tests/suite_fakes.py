@@ -76,6 +76,16 @@ class FakeWorld(World):
         self.vc_installs = 0
         self.free = None                  # free disk space in MB (None: nobody can say)
         self.browser_exe = ""             # the browser World.browser finds
+        self.notices: list = []           # notifications asked for: dict(icon, xml, command)
+        self.notify_ok = True
+        self.notices_forgotten = 0
+
+    def notify(self, icon, xml, command):
+        self.notices.append({"icon": icon, "xml": xml, "command": command})
+        return self.notify_ok
+
+    def notify_forget(self):
+        self.notices_forgotten += 1
 
     def platform(self): return self._platform
     def browser(self): return self.browser_exe

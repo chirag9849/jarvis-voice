@@ -385,7 +385,7 @@ class Access:
 
 
 NOTICE = (
-    "Once activated, Nova checks with the invite server about once an hour.",
+    "Once activated, Nova checks with the invite server about once an hour, and when you start an app.",
     "It sends only your invite id, a scrambled ID of this PC and a random number.",
     "The person who invited you can switch your access off.",
     f"If Nova cannot check for {LEASE_DAYS} days (for example with no internet), it switches off until it can.",

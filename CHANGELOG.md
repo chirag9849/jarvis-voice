@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.1.9 (2026-12-29): a much smaller brain that checks its own work
+
+- A much smaller brain: Jarvis looks at the screen, acts, looks again, and says "done" only when it sees the result.
+- One "allowed" is enough when it asks before a step. Likes, follows and saves need none. After it, Jarvis can also press Submit on an ordinary form, Archive and "I agree". It still never pays, deletes, emails or posts.
+- Control mode: the box shrinks to a small moving logo until you give an order or it has a question.
+- Gone: the backup brain on your PC, the nightly review, and the shortcuts Jarvis used to learn from your past commands. When Claude can't be reached, Jarvis says so and does nothing. Pause, volume, timers and the other instant commands still work.
+- Because Claude now reads the screen to act, an order that is not an instant command sends the text of the window in front to Claude.
+- On a page: "play the second one" or "play episode 13" picks what is there, on Netflix, Prime Video, Hotstar, YouTube and Spotify. Adverts are not counted.
+- A misheard app or folder name settles on what is on your PC. Half an order is asked about, not guessed. Orders said before an outage are not done after it.
+- Telegram: one keyboard under each reply, built from what you really use, with Pause and Next after a song or video and timer buttons after a timer.
+- The box has one look now.
+- A first-time tour with pictures shows what Jarvis can do, step by step, and lists every command. "Show me the tour" opens it any time.
+- First start: one card shows how to begin, and trouble with the microphone, key, credit or internet is said in plain words.
+- Nova: setup is one file, `Nova-Setup.exe`, with clearer steps. Jarvis can start without a Claude key. A Windows notification tells you when a newer version is here. Updating removes the old backup brain's download (about 3 GB).
+- Safety: Jarvis asks before a risky press on a page. Page watch and summaries stay away from private addresses.
+
 ## v0.1.8 (2026-12-25): more that Jarvis does by itself, and many fixes
 
 - Windows: "shift everything to the third monitor", one window by its name, "put Excel on the left and Brave on the right". "Undo that" / "put it back" takes back the last window, screen, sound or volume change.
@@ -24,7 +40,7 @@
 
 - Control mode (`[control_mode]`, off until you switch it on): say "Hey Jarvis, open control mode" and keep talking. Jarvis opens, clicks, types, reads pages and moves files, order after order, and you can add to an order or correct it while it runs. "Terminate" stops everything at once, "exit control mode" ends it.
 - The first time a card says what it does, what goes to Claude and what it costs. The same words again switch it on. "Turn control mode off for good" switches it off. Without a Claude key it says so and where to add one.
-- Cost: about $0.10 for 100 orders with your own Claude key (measured; long pages cost more). It tells you at every 50 rupees and stops using Claude at `limit_rs` (500 rupees) a month. "Set the control mode limit to 300" changes that, "no limit for control mode" removes it.
+- Cost: with your own Claude key, about $3 (275 rupees) a month at 20 orders a day, half of them in control mode (measured on 28 Dec 2026; long pages cost more). It tells you at every 50 rupees and stops using Claude at `limit_rs` (500 rupees) a month. "Set the control mode limit to 300" changes that, "no limit for control mode" removes it.
 - It waits for "allowed" before it sends, posts, books, installs, deletes or pays (`asks = "careful"`). Paying and deleting for good also need your own saved voice; without one they are refused, with the way to save it. In a call every order needs "Hey Jarvis" (`calls = "wake"`).
 - Passwords, codes and card numbers are blanked before anything goes to Claude, also in window and tab titles. Bank pages and other private pages are never sent as pictures.
 - It hears for free with the English model on your PC. With an ElevenLabs key it hears names, accents and Hindi better, up to a set amount a session and a day.

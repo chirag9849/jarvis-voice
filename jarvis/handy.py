@@ -33,8 +33,9 @@ import sqlite3
 import time
 from pathlib import Path
 
-from . import wispr
-from . import timing
+from . import timing, wispr
+from .commands import normalize_or_empty as _norm
+from .wispr import _down, _up
 
 log = logging.getLogger("jarvis")
 
@@ -114,20 +115,6 @@ def running() -> bool:
     import psutil
     return any((p.info["name"] or "").lower() == "handy.exe"
                for p in psutil.process_iter(["name"]))
-
-
-def _down(keys: list[int]) -> None:
-    from . import inputwatch
-    inputwatch.own("key")
-    for k in keys:
-        wispr.user32.keybd_event(k, 0, 0, 0)
-        time.sleep(0.02)
-
-
-def _up(keys: list[int]) -> None:
-    for k in reversed(keys):
-        wispr.user32.keybd_event(k, 0, 2, 0)
-        time.sleep(0.02)
 
 
 def history_text(since: float, db: Path | None = None) -> str | None:
@@ -251,6 +238,11 @@ def dictate(listener, cancel=None, say=None, silence_s: float = SILENCE_S,
                        lambda: wispr.send_dictated(target, text, app), kind="chat")
     if pasted and wispr.is_mail(target):
         return f"It's in the email: \"{text}\". You press Send on email."
+    if not pasted:
+        return f"Handy wrote \"{text}\", but I couldn't see it arrive. It's in Handy's history."
+    from . import typer
+    if typer.takes_text() is False:
+        return f"Handy wrote \"{text}\", but there's no text box here. Click one and press Ctrl + V."
     return f"Handy typed: \"{text}\""
 
 
@@ -267,11 +259,6 @@ _FORMS = [
 _RX = [re.compile(rf"^{_POL}(?:{p})(?: please| now| for me)?$") for p in _FORMS]
 _NOT = re.compile(r"\b(?:handy (?:man|tool|guide|cam)|come in handy|close|stop|quit|exit|"
                   r"settings|update)\b")
-
-
-def _norm(text: str) -> str:
-    from .commands import normalize
-    return normalize(text or "")
 
 
 def _one(t: str) -> bool:

@@ -689,12 +689,19 @@ def _unblank_after_start(win) -> None:
 UNBLANK_ON = False
 
 
-def wait_opened(stop=None, *, sleep=time.sleep, clock=time.monotonic) -> str | None:
+def wait_opened(stop=None, *, page: bool = True, sleep=time.sleep, clock=time.monotonic) -> str | None:
     """"Open Spotify" just started it (tools._launch_app): the box says "Starting
     Spotify" until its UI is drawn, then its window comes to the front (it takes the
     front itself while starting; nothing else is brought up meanwhile). None when it's
-    ready, else a line for the box."""
+    ready, else a line for the box. page False: the window is enough (to place it, say)."""
     _say("Starting Spotify")
+    if not page:
+        end = clock() + READY_TIMEOUT
+        while (win := _find_window()) is None and clock() < end:
+            _check_stop(stop)
+            sleep(READY_POLL)
+        _unblank_after_start(win)
+        return None if win is not None else "Spotify didn't open."
     r = wait_ready(stop=stop, sleep=sleep, clock=clock)
     if r.win is not None:
         _bring_to_front(r.win)
@@ -837,113 +844,12 @@ def list_rows(grid) -> list:
             if r.ControlTypeName == "DataItemControl" and (r.Name or "").strip()]
 
 
-def _grid_named(win, rx):
-    """The song list on screen whose own name matches `rx`, else None."""
-    for c, _ in _descend(win, skip=_SKIP_SUBTREES + ("Related music videos",)):
-        name = (c.Name or "").strip()
-        if c.ControlTypeName == "DataGridControl" and not _side_grid(name) \
-                and rx.search(name):
-            return c
-    return None
-
-
 def library_row_rx(name: str):
     """A library row of his list `name`, whole: the plain name, or the name followed by
     what Spotify adds ("Playlist • owner", and on the collapsed sidebar "Pinned
     Downloaded Playlist • owner"). "Hindi" is never "Hindi Hits"."""
     return re.compile(r"(?i)^" + re.escape(name.strip()) +
                       r"(?: (?:Pinned|Downloaded|Playlist)\b.*)?$")
-
-
-def _open_list(win, name: str, timeout: float, sleep, clock):
-    """The song grid of his library list `name` ("Liked Songs", a playlist), opened from
-    the library the way one click on it does (never Play); None if it isn't there. The
-    list is known by the song grid's own name: the page's title adds "- playlist by ..."
-    and, while a song plays, is the song's name."""
-    from . import playlists
-    found = playlists.resolve(name.lower())    # "meetha pani" -> the list "Meetha Paani"
-    if found:
-        name = found[0]
-    if re.match(r"(?i)^liked", name):
-        row = grid = LIKED
-    else:
-        exact = re.escape(name.strip())
-        # A name of his must match whole ("Hindi" isn't "Hindi Hits"); others by start.
-        grid = re.compile(rf"(?i)^{exact}" + ("$" if name in playlists.LISTS else ""))
-        row = library_row_rx(name) if name in playlists.LISTS else \
-            re.compile(rf"(?i)^{exact}")
-    if name in playlists.LISTS and row is not LIKED:
-        # One shared, proven way to show one of his lists (play_from_list's `_show_list`:
-        # the page's own wait after the click, the window looked up again each time).
-        try:
-            win, shown = _show_list(win, name, sleep, clock)
-        except LookupError:
-            return None
-        grid = re.compile(rf"(?i)^{re.escape(shown)}$")
-    else:
-        end = clock() + timeout
-        while not current_page(win) and clock() < end:
-            _check_stop()
-            sleep(0.3)                         # a Spotify just started: let it draw
-        if _grid_named(win, grid) is None:
-            if not open_from_library(win, row, sleep=sleep):
-                return None
-    # A new deadline once the list is clicked: looking it up in the library can take
-    # longer than `timeout` (audit 2026-12-04: the old one had run out by then, so a list
-    # that had opened was reported as "couldn't open").
-    end = clock() + max(timeout, LIST_TIMEOUT)
-    while clock() < end:
-        _check_stop()
-        win = _find_window() or win
-        try:
-            g = _grid_named(win, grid)
-            if g is not None and list_rows(g):
-                return g
-        except Exception:                      # the page is being re-made (a COM error)
-            log.debug("spotify: page not ready", exc_info=True)
-        sleep(0.3)
-    return None
-
-
-def play_nth(n: int, list_name: str | None = None, timeout: float = 10.0,
-             sleep=time.sleep, clock=time.monotonic) -> str:
-    """Play the Nth song of a song list with that row's own Play button (owner
-    2026-11-18 10:59: "play the third song on the list" pressed play on whatever was
-    there). list_name ("Liked Songs", a playlist of his): opened from the library first
-    (11:08: "the third song on my liked songs" played Home's third tile). None: the song
-    list showing (a playlist, Liked Songs, an album, search results). Starts Spotify if
-    it isn't running, never taking the focus while it starts. Returns the row's name;
-    raises LookupError when there's no such list or fewer than n rows."""
-    win = _open_window()
-    if win is None:
-        raise LookupError("Spotify didn't open")
-    if list_name:
-        grid = _open_list(win, list_name, timeout, sleep, clock)
-        if grid is None:
-            raise LookupError(f"couldn't open {list_name!r} from the library")
-        name = grid.Name or ""
-        return _play_row(grid, n, sleep=sleep,
-                         regrid=lambda: track_grid(win, name) or None)
-    end = clock() + timeout
-    grid = None
-    while True:
-        try:
-            grid = track_grid(win)
-            if grid is not None and list_rows(grid):
-                break
-            if current_page(win) and clock() > end - timeout + 2.0:
-                grid = None
-                break                          # a page with no song list (Home's tiles)
-        except Exception:
-            log.debug("spotify page not ready", exc_info=True)
-        if clock() >= end:
-            break
-        _check_stop()
-        sleep(0.3)
-    if grid is None:
-        raise LookupError("no song list on Spotify's page")
-    name = grid.Name or ""
-    return _play_row(grid, n, sleep=sleep, regrid=lambda: track_grid(win, name) or None)
 
 
 def _nth_row(rows: list, n: int, at_top: bool | None):

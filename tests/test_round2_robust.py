@@ -9,7 +9,7 @@ import time
 import unittest
 from pathlib import Path
 
-from jarvis import guardian, habits, routines, spend, timers, typer
+from jarvis import guardian, routines, spend, tg_buttons, timers, typer
 from jarvis.memory import Memory
 
 
@@ -94,7 +94,7 @@ class HabitsDeepLogLine(unittest.TestCase):
     def test_deep_args_line_is_skipped(self):
         deep = "-" * 100000 + "1"
         line = "2026-12-01 10:00:00,000 INFO telegram 'next' -> media {'action': %s}\n" % deep
-        habits.telegram_rows([line])
+        tg_buttons.telegram_rows([line])
 
 
 class SpendLedgerOddLines(unittest.TestCase):

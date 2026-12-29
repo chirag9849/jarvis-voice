@@ -9,7 +9,7 @@ from unittest import mock
 
 import numpy as np
 
-from jarvis import app, autostart, cloud_brain, config, credit, enroll, firstrun, listener, micwatch, spend, wake_train
+from jarvis import app, autostart, cloud_brain, commands_page, config, credit, enroll, firstrun, listener, micwatch, spend, wake_train
 from jarvis.config import DEFAULTS
 from tests.test_autostart import CFG, Clock
 from tests.test_robustness import FakeOverlay
@@ -115,6 +115,41 @@ class Card(Folder):
         self.assertEqual(ear.overlay.messages, [])
 
 
+class Tour(Folder):
+    """The tour opens by itself once: on a friend's PC (the public copy), when the microphone first works."""
+
+    def start(self, friend=True):
+        """One start of Jarvis with a working microphone. What it opened."""
+        opened, card = [], firstrun.CARD if firstrun.is_first(Card.CFG) else ""
+        with mock.patch.object(config, "EXAMPLE_FALLBACK", friend), mock.patch.object(firstrun, "threading", Now), \
+                mock.patch.object(commands_page, "FILE", self.data / "commands.html"):
+            commands_page.enable({}, opener=lambda url, title: opened.append(url))
+            self.addCleanup(commands_page.disable)
+            self.ear(card=card)._run(None)
+        return [url.rsplit("/", 1)[1] for url in opened]
+
+    def test_opens_at_the_first_start_and_never_again(self):        # seen, skipped or closed: it is the start that counts
+        self.assertEqual([self.start(), self.start(), self.start()], [["commands.html#tour"], [], []])
+
+    def test_never_by_itself_on_the_authors_own(self):
+        self.assertEqual(self.start(friend=False), [])
+
+    def test_not_after_an_update_of_a_jarvis_in_use(self):
+        (self.data / "command_log.jsonl").write_text("{}\n", encoding="utf-8")
+        self.assertEqual(self.start(), [])
+
+    def test_a_folder_that_keeps_nothing_opens_it_at_no_start(self):      # else it would open at every one
+        with mock.patch.object(firstrun, "_marker", lambda: self.data / "none" / "x"), self.assertLogs("jarvis", "WARNING"):
+            self.assertEqual(self.start(), [])
+
+
+class Now:
+    """threading, on the spot."""
+    @staticmethod
+    def Thread(target, daemon):                                         # noqa: N802
+        return types.SimpleNamespace(start=target)
+
+
 class Microphone(Folder):
     def test_a_mic_that_never_worked_is_said_soon_and_one_that_did_keeps_its_time(self):
         for worked, soonest, latest in ((False, 8, 14), (True, 30, 36)):
@@ -218,32 +253,13 @@ class Claude(unittest.TestCase):
         err = RuntimeError("Claude isn't ready")
         err.__cause__ = self.CASES[0][0]
         self.assertEqual(self.failed(None, err), '"order pizza"\n' + cloud_brain.TROUBLE["key"])
-        self.assertNotIn("backup", self.failed(None, ValueError("x")))
-        self.assertIn("both failed", self.failed("a backup brain", err))         # the owner's set-up: as before
+        self.assertIn("nothing was done", self.failed(None, ValueError("x")))
 
     def brain(self):
         for p in (mock.patch.object(spend, "paused", lambda api: False), mock.patch.object(credit, "mark_empty")):
             p.start()
             self.addCleanup(p.stop)
         return cloud_brain.ClaudeBrain(dict(LLM))
-
-    def test_an_order_waits_while_claude_gets_ready(self):
-        b = self.brain()
-        b._claude_starting = True
-
-        def up():
-            b.claude_ok, b._claude_starting = True, False
-        threading.Timer(0.2, up).start()
-        with mock.patch.object(b, "_begin_state"), mock.patch.object(b, "_ask_claude", lambda *a: ("media", {})):
-            self.assertEqual(b._decide("pause", None, {}, {}), ("media", {}))
-
-    def test_terminate_ends_that_wait_and_the_cause_is_kept(self):
-        b = self.brain()
-        b._claude_starting, b.cancel, b.start_error = True, threading.Event(), self.CASES[0][0]
-        b.cancel.set()
-        with self.assertRaises(RuntimeError) as e:
-            b._decide("pause", None, {}, {})
-        self.assertEqual(cloud_brain.trouble(e.exception), cloud_brain.TROUBLE["key"])
 
     def test_after_a_start(self):
         b = self.brain()
@@ -252,8 +268,6 @@ class Claude(unittest.TestCase):
         self.assertEqual(b.start_trouble(), cloud_brain.TROUBLE["credit"])
         b.no_key = True
         self.assertEqual(b.start_trouble(), cloud_brain.NO_KEY_START)
-        b.backup = "a backup brain"                                 # the owner's set-up: nothing new
-        self.assertIsNone(b.start_trouble())
 
 
 class SetupWindows(Folder):

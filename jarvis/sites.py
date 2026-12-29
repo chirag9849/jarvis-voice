@@ -215,12 +215,6 @@ def whole_name(text: str | None) -> str | None:
     return _named(clean(text)) if text else None
 
 
-def of_page(url: str | None = None, title: str | None = None, among=None) -> str | None:
-    """The address when it is known, else the title."""
-    site = of_url(url, among) if url else None
-    return site if site is not None else of_title(title, among)
-
-
 def name(site: str | None) -> str:
     """How the box names a site ("Prime Video")."""
     return NAMES.get(site or "", (site or "").replace("_", " ").title())

@@ -252,8 +252,7 @@ class RestrictedBoxTest(OverlayStateTest):
 
 class RedTest(unittest.TestCase):
     def test_restricted_is_red_in_both_themes(self):
-        self.assertIs(island._warn(island.State(error=True, restricted=True)), island.RED)
-        self.assertIs(island._warn(island.State(error=True)), island.WARN)
+        self.assertEqual(island._sui_warn(island.State(error=True)), island.SUI_WARN_RGB)
         self.assertEqual(island._sui_warn(island.State(restricted=True)), island.SUI_RED_RGB)
         for theme in island.THEME_NAMES:
             isl = island.Island(1.0, theme=theme) if "theme" in \
@@ -266,29 +265,6 @@ class RedTest(unittest.TestCase):
 
 
 # ---- 2026-11-18 03:55: like asks first, the screen fallback's goal, Spotify, spend ----------
-class LikeAsksFirstTest(unittest.TestCase):
-    def test_like_this_video_becomes_a_screen_task(self):
-        from jarvis import brain
-        for app in ("youtube", "spotify", ""):
-            tool, args = brain.sanity_check("like this video", "app_control",
-                                            {"app": app, "action": "like"})
-            self.assertEqual(tool, "screen_task", app)
-            self.assertEqual(agent.easy_request(args["goal"]), "account")
-
-
-class ScreenGoalTest(unittest.TestCase):
-    def test_his_words_unless_they_miss_the_decided_name(self):
-        from jarvis.tools import Tools
-        g = Tools._screen_goal
-        self.assertEqual(g("Turn on the case on Spotify.", "spotify_play",
-                           {"query": "Kesariya", "kind": "track"}), "play Kesariya on Spotify")
-        self.assertEqual(g("play kesariya on spotify please", "spotify_play",
-                           {"query": "Kesariya"}), "play kesariya on spotify please")
-        self.assertEqual(g("turn on captions and make it full screen", "app_control",
-                           {"app": "youtube", "action": "captions"}),
-                         "turn on captions and make it full screen")
-        self.assertEqual(g(None, "spotify_play", {"query": "Kesariya"}),
-                         "play Kesariya on Spotify")
 
 
 class FakeCtrl:

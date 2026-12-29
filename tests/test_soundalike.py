@@ -66,5 +66,19 @@ class WindowTest(unittest.TestCase):
         self.assertFalse(s.same_spelling("things school", "Think School"))
 
 
+class PartOfAName(unittest.TestCase):
+    """28 Dec 2026: "my headphones which are WXM4" named one device by a part of its model number."""
+    OUT = ["Headset (QX-2000AB3 Stereo)", "Loud Stick IV", "Speakers (Realtek(R) Audio)", "Realtek Digital Output",
+           "Caf\u00e9 Bar"]
+
+    def test_the_only_name_it_is_in(self):
+        for said, want in (("the headphones which are QXAB3", 0), ("loud stick 4", 1), ("digital", 3), ("cafe bar", 4)):
+            self.assertEqual(s.pick_device(said, self.OUT), self.OUT[want], said)
+
+    def test_two_that_fit_or_none(self):
+        for said in ("realtek", "banana 4", "qx nine", "headphones", "my speakers"):
+            self.assertIsNone(s.pick_device(said, self.OUT), said)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -33,11 +33,11 @@ no webhook, nothing listening on this PC.
 Off until `enable()`; `start(hooks)` starts the threads only when a token is set.
 
 2026-11-27 (owner: "show me some options based on whatever I last asked ... so that I
-can just tap on them"; "speak to my Telegram bot"): every reply carries tap buttons
-(`jarvis.tg_buttons`: choices for a question, else follow-ups for what just ran, from
-`AppHooks.last_remote`); a tap (callback_query, his chat only, a button made in the last
-30 min) runs its words like typed ones. /menu = remote buttons, /start = his usual
-commands as a keyboard, /help. A voice note or audio file (`jarvis.tg_voice`: getFile +
+can just tap on them"; "speak to my Telegram bot"): every command reply carries tap buttons
+(`jarvis.tg_buttons`: choices for a question, else one reply keyboard rebuilt from what he
+did last, by voice or Telegram, and does most; 2026-12-29); a tap (callback_query, his chat
+only, a button made in the last 30 min) runs its words like typed ones. /menu = remote
+buttons, /start = that keyboard, /help. A voice note or audio file (`jarvis.tg_voice`: getFile +
 `Api.download`, then ElevenLabs Scribe or local Whisper) is shown back ("Heard: ...")
 and run like typed words; forwarded ones never run.
 
@@ -69,7 +69,7 @@ import types
 import unicodedata
 from pathlib import Path
 
-from .config import DATA_DIR
+from .config import DATA_DIR, load_dict, save_json
 
 log = logging.getLogger("jarvis.telegram")
 
@@ -382,23 +382,12 @@ def _is_away_real() -> bool:
         return False
 
 
-def _load() -> dict:
-    try:
-        d = json.loads(FILE.read_text(encoding="utf-8"))
-        return d if isinstance(d, dict) else {}
-    except Exception:
-        return {}
-
-
 def _save(d: dict) -> None:
-    FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(d, indent=1), encoding="utf-8")
-    os.replace(tmp, FILE)
+    save_json(FILE, d)
 
 
 def paired_chat() -> int | None:
-    c = _load().get("chat_id")
+    c = load_dict(FILE).get("chat_id")
     return int(c) if isinstance(c, int) else None
 
 
@@ -1030,8 +1019,8 @@ def _windows_real() -> list[tuple[str, str]]:
 
 
 def _locked_real() -> bool:
-    from .control_watch import WinEvents
-    return WinEvents()._locked()
+    from .pccontrol import is_locked
+    return is_locked()
 
 
 def _monitors_real() -> list[dict]:
@@ -1410,7 +1399,7 @@ def _voice():
 
 
 def _buttons_for(text: str, out: str, hooks) -> dict | None:
-    """Choices when the reply asks which one; else follow-ups for what just ran."""
+    """Choices when the reply asks which one; else the keyboard, rebuilt for this reply."""
     b = _buttons()
     if b is None:
         return None
@@ -1564,9 +1553,9 @@ def _handle_voice(cid: int, msg: dict, clock: float) -> None:
 
 
 HELP = ("Send a command as you'd say it (\"pause the music\", \"play Brooklyn Nine-Nine\"), "
-        "or hold the mic and send a voice note. After each reply, tap a button to run what "
-        "fits next. /menu: remote control buttons. /move: move a window to another screen. "
-        "/start: your usual commands as a keyboard. \"stop\" ends what runs, \"status\" says how "
+        "or hold the mic and send a voice note. The buttons below the chat change with each "
+        "reply: what fits next, then what you do most. /menu: remote control buttons. /move: "
+        "move a window to another screen. /start: bring the buttons up to date. \"stop\" ends what runs, \"status\" says how "
         "Jarvis is doing, \"send me a screenshot\" (or \"of screen 2\") sends the screens. A photo "
         "or document you send is saved in Downloads\\Phone.")
 SHARE_HELP = (" Share a link to file it in Second Brain; \"save: ...\" keeps words, the caption "
@@ -1582,13 +1571,8 @@ def _slash(cid: int, text: str) -> None:
         said, kb = b.move_panel()
         _reply(cid, said, kb)
     elif word in ("/start", "/keyboard") and b is not None:
-        home = b.home_keyboard()
-        if home:
-            _reply(cid, "Your usual commands are on the keyboard below the chat. Tap one to "
-                        "run it, type a command, or send a voice note.", home)
-        else:
-            _reply(cid, "Not enough history yet for your own keyboard. /menu has remote "
-                        "buttons.")
+        _reply(cid, "Tap a button below the chat to run it, type a command, or send a voice "
+                    "note.", b.home_keyboard())
     elif word == "/help":
         _reply(cid, HELP + (SHARE_HELP if _st.get("brain") is not None else ""))
     else:

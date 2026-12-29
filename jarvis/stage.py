@@ -31,6 +31,8 @@ import threading
 import time
 from dataclasses import dataclass
 
+from . import winfocus
+
 log = logging.getLogger("jarvis.stage")
 
 ACTIONS = frozenset({"move_windows",
@@ -459,11 +461,8 @@ def _match_half(text: str, other: str | None, a, b):
 def _elsewhere(text: str, alt: str | None) -> bool:
     """A lane after this one has its own answer for these words, or he taught a rule about
     them: they keep their way."""
-    from . import brain, habits, quicklane, selflearn
-    return bool(brain.taught_first(text, alt) or
-                quicklane.enabled() and quicklane.decide(text, alt) or
-                habits.enabled() and habits.decide(text, alt) or
-                selflearn.enabled() and selflearn.decide(text, alt))
+    from . import brain, quicklane
+    return bool(brain.taught_first(text, alt) or quicklane.enabled() and quicklane.decide(text, alt))
 
 
 def _ours_last() -> bool:
@@ -573,13 +572,6 @@ def match(text: str, alt: str | None = None):
     return "move_windows", {"which": "name", "name": a.name, "screen": a.screen}
 
 
-def whole_only(hit: tuple, words: str) -> bool:
-    """Not as one part of a longer sentence (jarvis.split): "... and put it back" may be talk
-    or about that sentence. Moved windows keep their own words there."""
-    return hit == ("move_windows", {"which": "back"}) and not (
-        _last and _last["tool"] in ACTIONS and _BACK.fullmatch(_norm(words)))
-
-
 # ---- moving --------------------------------------------------------------------------------
 
 @dataclass
@@ -640,12 +632,8 @@ def _show_on(rows: list[Row], screens: set) -> str:
 
 
 def _there(hwnd: int, number: int) -> bool:
-    for i in range(11):         # moves are posted: up to a second for the program to do it
-        if WORLD.screen_of(hwnd, WORLD.screens()) == number:
-            return True
-        if i < 10:
-            WORLD.sleep(0.1)
-    return False
+    # Moves are posted: up to a second for the program to do it.
+    return winfocus.seen(lambda: WORLD.screen_of(hwnd, WORLD.screens()) == number, 1.0, WORLD.sleep, 0.1)
 
 
 def _spot(hwnd: int, number: int | None, mons: list[dict]) -> tuple | None:
@@ -674,7 +662,8 @@ def _touched(s: Saved, mons: list[dict]) -> bool:
 
 def _shift(r: Row, number: int, mons: list[dict], front: bool) -> Saved | None:
     """Move one window; its old place when it really is on the new screen, else None."""
-    if WORLD.hung(r.hwnd):
+    from . import control
+    if WORLD.hung(r.hwnd) or control.as_admin(r.hwnd):
         return None
     s = _saved(r, number, mons)
     if s is None:
@@ -716,7 +705,7 @@ def _move(which: str, spec: str, name: str = "") -> str:
     stay = _show_on(rows, {number})
     if stay:
         return stay
-    from . import games
+    from . import control, games
     # A DJ program isn't "played" (games.CARD_ONLY) but a set runs on it: only by name.
     dj = [r for r in todo if which == "all" and r.exe in games.CARD_ONLY]
     alone = [r for r in todo if r not in dj and (_own_screen(r) or WORLD.game(r))]
@@ -739,10 +728,13 @@ def _move(which: str, spec: str, name: str = "") -> str:
     if stopped:
         return f"Stopped: {len(moved)} of {_windows(len(todo))} moved." + \
             (" Say undo to put them back." if moved else "")
-    out = []
+    out, mons = [], WORLD.screens()
+    if moved:
+        WORLD.sleep(0.1)                  # a program may put its window straight back
+        refused += [s for s in moved if WORLD.screen_of(s.hwnd, mons) != number]
+        moved = [s for s in moved if s not in refused]
     if moved:
         out.append(f"Moved {moved[0].app if single else _windows(len(moved))} to screen {number}.")
-    from . import control
     admin = [r for r in refused if control.as_admin(r.hwnd)]
     if admin:
         out.append(control.admin_line(_names(admin[:1])))
@@ -753,7 +745,6 @@ def _move(which: str, spec: str, name: str = "") -> str:
         out.append(f"I left {_names(alone)} alone: full screen or a game.")
     if dj:
         out.append(f"I left {_names(dj)} alone: a DJ program.")
-    mons = WORLD.screens()
     behind = {o for h, o in WORLD.dialogs({s.hwnd for s in moved})
               if WORLD.screen_of(h, mons) != number}
     if behind:
@@ -770,7 +761,8 @@ def _half_of(hwnd: int, number: int) -> str:
 
 def _to_half(r: Row, side: str, number: int, mons: list[dict]) -> tuple[Saved | None, bool]:
     """(its old place when it moved at all, does it fill that half now?)"""
-    if WORLD.hung(r.hwnd):
+    from . import control
+    if WORLD.hung(r.hwnd) or control.as_admin(r.hwnd):
         return None, False
     if _half_of(r.hwnd, number) == side:
         return None, True
@@ -781,11 +773,7 @@ def _to_half(r: Row, side: str, number: int, mons: list[dict]) -> tuple[Saved | 
     done = False
     try:
         WORLD.snap(r.hwnd, side, work)
-        for i in range(11):               # posted: up to a second for the program to do it
-            done = _half_of(r.hwnd, number) == side
-            if done or i == 10:
-                break
-            WORLD.sleep(0.1)
+        done = winfocus.seen(lambda: _half_of(r.hwnd, number) == side, 1.0, WORLD.sleep, 0.1)
     except Exception as e:
         log.info("stage: %s didn't go to its half (%s)", r.exe, type(e).__name__)
     mons = WORLD.screens()
@@ -834,23 +822,27 @@ def _halves(want: dict, spec: str) -> str:
         if done:
             there[side] = r
         else:
-            refused.append(f"{r.app} didn't go to the {side} half.")
+            refused.append(winfocus.admin_line(r.hwnd, r.app, f"move it. Win + {side} arrow does.") or
+                           f"{r.app} didn't go to the {side} half.")
     # Both on top of what covered them; the one he was in keeps the keyboard.
     for r in sorted(there.values(), key=lambda r: r.hwnd == front):
         WORLD.bring_up(r.hwnd)
+    if there:
+        WORLD.sleep(0.1)                  # a program may put its window straight back
+    for side, r in list(there.items()):
+        if _half_of(r.hwnd, number) != side:
+            del there[side]
+            refused.append(f"{r.app} went to the {side} half and moved itself back.")
     said = [f"{r.app} is on the {side} half" for side, r in there.items()]
     return " ".join(([f"{' and '.join(said)} of screen {number}."] if said else []) + refused)
 
 
 def _home(s: Saved) -> bool:
     """Is it really back in its old place on the same screen (half_windows)?"""
-    for i in range(11):
+    def ok() -> bool:
         rect, zoomed = _spot(s.hwnd, s.was, WORLD.screens()) or ((), None)
-        if zoomed == s.zoomed and (zoomed or all(abs(a - b) <= 10 for a, b in zip(rect, s.rect))):
-            return True
-        if i < 10:
-            WORLD.sleep(0.1)
-    return False
+        return zoomed == s.zoomed and (zoomed or all(abs(a - b) <= 10 for a, b in zip(rect, s.rect)))
+    return winfocus.seen(ok, 1.0, WORLD.sleep, 0.1)
 
 
 def _return(moved: list[Saved]) -> tuple[int, list[Saved], list[Saved], bool]:

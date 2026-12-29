@@ -17,6 +17,7 @@ from unittest import mock
 
 import numpy as np
 
+from tests.fakesmall import FakeSmall  # noqa: E402
 from jarvis import app as app_mod
 from jarvis import listener
 from jarvis.memory import Memory
@@ -200,6 +201,7 @@ def make_app(tmp: str | Path, brain=None, tools=None, dry_run: bool = False):
     a.memory = Memory(tmp / "memory.json")
     a.overlay = FakeOverlay()
     a.brain = brain if brain is not None else FakeBrain()
+    a.small = FakeSmall(a)
     a.tools = tools if tools is not None else FakeTools()
     a.listener = None
     a.whisper = None
@@ -210,12 +212,10 @@ def make_app(tmp: str | Path, brain=None, tools=None, dry_run: bool = False):
     a._pending = None
     a.follow_up = None
     a._cancel = threading.Event()
-    a._ctx = None
     a._wake_paused_at = 0.0
     a._wake_paused = None
     a._duck = None
     # Never read the owner's real windows / tabs / media for the "Right now" line.
-    a._context_now = lambda: None
     a.prefetch_context = lambda: None
     a.shutdowns = []
     a.shutdown = lambda: a.shutdowns.append(1)     # never os._exit in a test

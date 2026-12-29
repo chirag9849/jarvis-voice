@@ -13,7 +13,6 @@ import anthropic
 import httpx2 as httpx
 
 from jarvis import autostart, cloud_brain, eyes, files, listener, summarize, timing, voiceid
-from jarvis.brain import Brain
 import test_robustness
 import test_timing
 from test_timing import events, sse
@@ -140,24 +139,6 @@ class ClaudeTest(unittest.TestCase):
         b.cancel.set()
         threading.Timer(0.3, self.gate.set).start()
         self.assertIn("resp", self.ask(b, client))
-
-    def test_after_terminate_nothing_else_is_asked(self):
-        b, _ = self.brain()
-        b.claude_ok, b.backup = True, None
-
-        def decide(*a, **k):
-            b.cancel.set()
-            raise anthropic.APITimeoutError(request=None)
-        with mock.patch.object(Brain, "decide", decide):
-            self.assertEqual(b._decide("play something", None, {}, {}), ("ignore", {}))
-
-    def test_a_start_without_internet_tries_claude_again_without_a_backup(self):
-        b, _ = self.brain()
-        b.claude_ok, b.backup = False, None
-        with mock.patch.object(b, "_retry_claude") as again:
-            with self.assertRaises(RuntimeError):
-                b._decide("play something", None, {}, {})
-        again.assert_called_once()
 
 
 class SummaryTest(unittest.TestCase):

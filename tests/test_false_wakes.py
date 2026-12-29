@@ -9,7 +9,7 @@ from unittest import mock
 
 import numpy as np
 
-from jarvis import brain, listener, wakelearn
+from jarvis import listener, wakelearn
 from jarvis.loopback import STEP_S, EchoJudge
 
 
@@ -249,8 +249,10 @@ class UnsureWakeTest(ListenerSoundCheckTest):
         lis._audio = []
         lis.vad = SimpleNamespace(accept_waveform=lambda x: None, is_speech_detected=lambda: True,
                                   empty=lambda: True)
-        lis.online = SimpleNamespace(is_ready=lambda s: False, get_result=lambda s: "so then he")
-        lis._stream = SimpleNamespace(accept_waveform=lambda r, x: None)
+        lis._live = SimpleNamespace(partial="so then he", error=None, feed=lambda a: None)
+        lis._live_fed = True
+        lis.ear = SimpleNamespace(heard=lambda stream, x: False)
+        lis._stream = None
         lis._partial, lis._speech_at, lis._quiet_since = "", None, None
         lis._t0 = 1e18                                            # never times out here
         lis.stop_word = "terminate"
@@ -293,72 +295,6 @@ class LearnOnlySureWakesTest(unittest.TestCase):
             self.assertEqual(len(L._pos), 1)
 
 
-class WordsMustAskForItTest(unittest.TestCase):
-    """Every false wake that acted on 2026-11-17, and the real commands around them."""
-    CTX = ("Right now: Paused: Spotify (Don Toliver - You). YouTube videos open in Brave "
-           "(* = the tab on screen): SIDEMEN FIRST TO ESCAPE THE MANSION")
-
-    def test_false_wakes_do_nothing(self):
-        for said, tool, args in (
-                ("action here.", "media", {"action": "play", "app": "spotify"}),
-                ("DNF please.", "app_control", {"app": "youtube", "action": "previous"}),
-                ("He joined us.", "youtube_play", {"query": "SIDEMEN FIRST TO ESCAPE THE MANSION"}),
-                ("Let's try another one. Could Sarah's plan B really have been this painless?",
-                 "youtube_play", {"query": "Sarah's plan B painless"})):
-            self.assertEqual(brain.sanity_check(said, tool, args, self.CTX), ("ignore", {}),
-                             said)
-
-    def test_real_commands_still_act(self):
-        for said, tool, args, alt in (
-                ("Layer Netflix.", "media", {"action": "play", "app": "netflix"}, None),
-                ("Please fortify.", "media", {"action": "play", "app": "spotify"}, None),
-                ("Plain access.", "media", {"action": "play", "app": "netflix"}, "Play Net"),
-                ("Full screen the YouTube video.", "app_control",
-                 {"app": "youtube", "action": "full_screen"}, None),
-                ("that sidemen thing, the mansion one", "youtube_play",
-                 {"query": "SIDEMEN FIRST TO ESCAPE THE MANSION"}, None),
-                ("is it gonna rain today", "web_search", {"query": "rain today"}, None)):
-            got = brain.sanity_check(said, tool, dict(args), self.CTX, alt=alt)
-            self.assertEqual(got[0], tool, said)
-        # Changed 2026-11-18 (owner via the coordinator): reminders aren't built, so
-        # Jarvis says so instead of saving one as a fact that never fires.
-        # Changed 2026-11-19 (owner: "It should be able to now that I have linked
-        # everything"): a reminder is a task through the Guardian; timers / alarms
-        # still can't.
-        self.assertEqual(brain.sanity_check("remind me to call mom at 5", "remember",
-                                            {"text": "call mom at 5"}, self.CTX),
-                         ("add_task", {"title": "Call mom", "when": "at 5"}))
-        self.assertEqual(brain.sanity_check("set a timer for 5 minutes", "app_control",
-                                            {"app": "other", "action": "timer"}, self.CTX),
-                         ("answer", {"text": brain.CANT_REMIND}))
-
-    def test_answers_to_jarvis_questions_are_exempt(self):
-        self.assertEqual(brain.sanity_check("the mansion one", "youtube_play",
-                                            {"query": "SIDEMEN FIRST TO ESCAPE THE MANSION"},
-                                            self.CTX, answering=True)[0], "youtube_play")
-
-
-class SecondHearingReachesTheModelTest(unittest.TestCase):
-    def test_alt_in_prompt_and_answering_flag(self):
-        b = brain.Brain.__new__(brain.Brain)
-        seen = {}
-
-        def ask(prompt, text, **kw):
-            seen.update(prompt=prompt, **kw)
-            return "ignore", {}
-        b._ask_model = ask
-        b.decide("Plain access.", None, context=None, alt="Play Net", answering=False)
-        # 2026-11-18: both hearings as a numbered pair of equals (the wording the
-        # hearing probe tested), not "(A second speech recogniser heard: ...)".
-        self.assertIn('two speech-to-text passes', seen["prompt"])
-        self.assertIn('1. "Plain access."\n2. "Play Net"', seen["prompt"])
-        self.assertEqual(seen["second"], "Play Net")
-        self.assertEqual(seen["alt"], "Play Net")
-        b.decide("Play Netflix.", None, alt="play netflix")      # same words: not repeated
-        self.assertNotIn("second speech", seen["prompt"])
-
-
-
 class GateFloorTest(unittest.TestCase):
     def test_retraining_cant_loosen_the_stock_gate_below_the_floor(self):
         lis = listener.Listener.__new__(listener.Listener)
@@ -380,44 +316,6 @@ class ReviewFixesTest(unittest.TestCase):
     ASKED = ('\nEarlier the user said: "Layer Netflix.". You asked: "Which one would you '
              'like to watch?". The request below is their answer; combine both and act.')
 
-    def test_a_tv_line_is_not_an_answer(self):
-        # 18:16:43 live: "He joined us." after Jarvis's question played a video.
-        S = brain.sanity_check
-        ctx = self.CTX + self.ASKED
-        for tool, args in (("youtube_play", {"query": "Impractical Jokers: YouTuber Edition (Ft. KSI)"}),
-                           ("video", {"query": "", "vague": True}),
-                           ("media", {"action": "play", "app": "youtube"})):
-            self.assertEqual(S("He joined us.", tool, args, ctx, answering=True),
-                             ("ignore", {}), tool)
-
-    def test_real_answers_still_work(self):
-        S = brain.sanity_check
-        ctx = self.CTX + self.ASKED
-        self.assertEqual(S("Stranger Things", "netflix_open", {"title": "Stranger Things"},
-                           ctx, answering=True)[0], "netflix_open")
-        self.assertEqual(S("the board game one", "youtube_play",
-                           {"query": "I Solved Every Board Game"}, ctx, answering=True)[0],
-                         "youtube_play")
-        q = ('\nEarlier the user said: "open it". You asked: "Would you like me to open '
-             'WhatsApp?". The request below is their answer; combine both and act.')
-        self.assertEqual(S("Yes.", "whatsapp_open", {}, self.CTX + q, answering=True)[0],
-                         "whatsapp_open")
-
-    def test_ordinary_talk_doesnt_count_as_asking(self):
-        for said, tool in (("What are you doing?", "youtube_play"),
-                           ("Look at the screen", "video"),
-                           ("I don't know about it", "media"),
-                           ("the last time I saw him", "media"),
-                           ("I like that", "app_control"),
-                           ("this is by far the best", "spotify_play"),
-                           ("what's new with you", "youtube_play"),
-                           ("the show was so good", "youtube_play")):
-            self.assertFalse(brain.has_evidence(tool, said, self.CTX), said)
-
-    def test_naming_an_open_video_still_counts(self):
-        self.assertTrue(brain.has_evidence("video", "that impractical thing", self.CTX))
-        self.assertTrue(brain.has_evidence("youtube_play", "the board game one", self.CTX))
-
     def test_both_wake_models_are_reset_after_a_command(self):
         lis = listener.Listener.__new__(listener.Listener)
         lis.wake, lis.personal = mock.Mock(), mock.Mock()
@@ -432,7 +330,7 @@ class ReviewFixesTest(unittest.TestCase):
         a.cfg = {"overlay": {"hold_ms": 0}}
         a._pending = {"request": "play netflix", "question": "Which show?", "rounds": 1,
                       "at": app_mod.time.monotonic() - 3600}
-        a._duck = None
+        a._duck, a.memory = None, mock.Mock(recent=[])
         a._cancel = mock.Mock()
         seen = {}
         a._decide_and_act = lambda text, hold, pending, entry, meta: seen.update(p=pending)

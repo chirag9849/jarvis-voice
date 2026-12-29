@@ -9,7 +9,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from jarvis import commands, credit, extras, selected, showclaude, spend, split, summarize, typer, wispr
+from jarvis import commands, credit, extras, selected, showclaude, spend, summarize, typer, wispr
 
 BOX = {"type": "EditControl", "name": "Message Body", "cls": "", "aid": "", "help": "", "ltype": "edit",
        "password": False, "readonly": False, "value_ok": True, "hwnd": 1, "rect": (0, 0, 500, 300)}
@@ -233,19 +233,10 @@ class Words(Base):
         self.app._last_cmd = {"tool": "volume", "args": {}, "at": time.monotonic()}
         self.assertIsNotNone(selected.match("make this more formal"))
 
-    def test_never_a_part_of_a_longer_sentence(self):
-        app = SimpleNamespace(cfg={"commands": {"mode": "model"}}, _extras_on=lambda: True,
-                              _local_lanes=lambda t: None)
-        for hit in ("rewrite_selected", "what_is_this"):
-            with mock.patch.object(extras, "match", lambda t, a=None: (hit, {})):
-                self.assertIsNone(split._local(app, "make this shorter", None, None, True), hit)
-
     def test_wired(self):
-        from jarvis import control_gate, control_talk, learnlocal, selflearn
+        from jarvis import control_gate, control_talk
         self.assertIn("selected", extras.MODULES)
         self.assertIn("rewrite_selected", control_talk.TO_CLAUDE)     # control mode has its own rewrite
-        self.assertIn("rewrite_selected", learnlocal.NEVER_LOCAL)
-        self.assertIn("rewrite_selected", selflearn.NEVER)
         self.assertIsNone(control_gate.tool("rewrite_selected", {"do": "shorter"}, feature=True))
         self.assertFalse(hasattr(selected, "asks"))      # after Claude said "ignore" it must not run
         selected.disable()

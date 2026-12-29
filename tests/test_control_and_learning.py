@@ -10,7 +10,8 @@ from unittest import mock
 
 import numpy as np
 
-from jarvis import brain, control, tools, wakelearn
+from tests.fakesmall import FakeSmall  # noqa: E402
+from jarvis import control, tools, wakelearn
 from jarvis.voiceid import VoiceID
 
 
@@ -36,12 +37,12 @@ class KeySafetyTest(unittest.TestCase):
 
     def test_bad_keys_become_a_visible_error(self):
         t = tools.Tools.__new__(tools.Tools)
-        with self.assertRaises(tools.ToolError):
-            t.plan("app_control", {"app": "brave", "action": "other", "keys": "ctrl+w"})
+        with mock.patch.object(control, "app_control") as pressed:
+            self.assertIsInstance(t.plan("app_control", {"app": "brave", "action": "other", "keys": "ctrl+w"}).run(), tools.Failed)
+            self.assertIsInstance(t.plan("app_control", {"app": "spotify", "action": "full_screen"}).run(), tools.Failed)
+        pressed.assert_not_called()
         with self.assertRaises(tools.ToolError):                         # not an allowed app
             t.plan("app_control", {"app": "whatsapp", "action": "other", "keys": "enter"})
-        with self.assertRaises(tools.ToolError):
-            t.plan("app_control", {"app": "spotify", "action": "full_screen"})
         plan = t.plan("app_control", {"app": "youtube", "action": "back", "seconds": 30})
         self.assertIn("back 30 s", plan.label)
 
@@ -108,47 +109,6 @@ class WindowTest(unittest.TestCase):
 
 
 class RefusalAndIgnoreTest(unittest.TestCase):
-    def test_refusal_of_doable_things_is_retried(self):
-        said = "I can't control the browser to make the video full screen. You'll need to " \
-               "click the full screen button in the YouTube player yourself."
-        self.assertTrue(brain.refuses_doable("Full screen the YouTube video.", "answer",
-                                             {"text": said}))
-        self.assertFalse(brain.refuses_doable("delete my downloads", "answer",
-                                              {"text": "I can't delete anything."}))
-        self.assertFalse(brain.refuses_doable("shut down my laptop", "answer",
-                                              {"text": "I can't turn off the computer."}))
-        self.assertFalse(brain.refuses_doable("what time is it", "answer",
-                                              {"text": "It's 5 PM."}))
-
-    def test_decide_asks_again_once(self):
-        b = brain.Brain.__new__(brain.Brain)
-        answers = [("answer", {"text": "I can't do that, click it yourself."}),
-                   ("app_control", {"app": "youtube", "action": "full_screen"})]
-        prompts = []
-
-        def ask(prompt, text, **kw):
-            prompts.append(prompt)
-            return answers[len(prompts) - 1]
-        b._ask_model = ask
-        self.assertEqual(b.decide("make it full screen", None)[0], "app_control")
-        self.assertEqual(len(prompts), 2)
-        self.assertIn("app_control", prompts[1])
-        # Closing a tab is the owner's easier tier since 2026-11-18 (screen_task, after
-        # "allowed, allowed"): a "can't" is retried. Deleting stays refused.
-        self.assertTrue(brain.refuses_doable("close this tab", "answer",
-                                             {"text": "I can't close tabs."}))
-        self.assertFalse(brain.refuses_doable("delete this tab's history", "answer",
-                                              {"text": "I can't delete things."}))
-
-    def test_not_understood_is_ignored_not_asked(self):
-        for q in ("Sorry, I didn't catch that. Say it again?",
-                  "Sorry, I still didn't catch that. What would you like me to do?",
-                  "What would you like me to do? Play music, continue the YouTube video?"):
-            self.assertEqual(brain.sanity_check("yeah", "ask", {"question": q}),
-                             ("ignore", {}))
-        self.assertEqual(brain.sanity_check("play a video", "ask",
-                                            {"question": "Which video, and from where?"})[0],
-                         "ask")
 
     def test_app_ignores_quietly_and_never_listens_after(self):
         from jarvis import app as app_mod
@@ -157,10 +117,10 @@ class RefusalAndIgnoreTest(unittest.TestCase):
                  "overlay": {"hold_ms": 0}}
         a.brain = mock.Mock()
         a.brain.decide.return_value = ("ignore", {})
+        a.small = FakeSmall(a)
         a.tools = tools.Tools.__new__(tools.Tools)
         a.overlay = mock.Mock()
         a.memory = mock.Mock()
-        a._ctx = {"done": mock.Mock(wait=lambda t: True), "text": None}
         a._cancel = mock.Mock(is_set=lambda: False)
         a.follow_up = None
         a.dry_run = True
@@ -179,10 +139,10 @@ class RefusalAndIgnoreTest(unittest.TestCase):
                  "overlay": {"hold_ms": 0}}
         a.brain = mock.Mock()
         a.brain.decide.return_value = ("ignore", {})
+        a.small = FakeSmall(a)
         a.tools = tools.Tools.__new__(tools.Tools)
         a.overlay = mock.Mock()
         a.memory = mock.Mock()
-        a._ctx = {"done": mock.Mock(wait=lambda t: True), "text": None}
         a._cancel = mock.Mock(is_set=lambda: False)
         a.follow_up = None
         a.dry_run = True
@@ -196,41 +156,12 @@ class RefusalAndIgnoreTest(unittest.TestCase):
                                  for c in a.overlay.message.call_args_list), said)
 
 
-class ChoosingWhatVsHowTest(unittest.TestCase):
-    """Bench 2026-11-17: the new app_control action took over video requests."""
-
-    def test_naming_something_to_play_is_a_video_request(self):
-        S = brain.sanity_check
-        self.assertEqual(S("can you put on that impractical jokers thing again", "app_control",
-                           {"app": "brave", "action": "previous"}),
-                         ("video", {"query": "impractical jokers", "vague": False}))
-        self.assertEqual(S("play that song from the sidemen video", "app_control",
-                           {"app": "brave", "action": "audio_track"})[1]["query"], "sidemen")
-
-    def test_how_requests_stay(self):
-        S = brain.sanity_check
-        for said, args in (("play the next video", {"app": "youtube", "action": "next"}),
-                           ("play it faster", {"app": "youtube", "action": "faster"}),
-                           ("play this in full screen", {"app": "youtube",
-                                                         "action": "full_screen"}),
-                           ("play the video in theatre mode", {"app": "youtube",
-                                                               "action": "theatre"}),
-                           ("go back 30 seconds", {"app": "youtube", "action": "back",
-                                                   "seconds": 30})):
-            self.assertEqual(S(said, "app_control", dict(args))[0], "app_control", said)
-
-    def test_a_file_name_is_not_a_youtube_search(self):
-        self.assertEqual(brain.sanity_check("play the video I was just watching",
-                                            "youtube_play",
-                                            {"query": "Modern Family S02E05.mkv"}),
-                         ("video", {"query": "", "vague": True}))
-
-
 class ResumeAfterWakePauseTest(unittest.TestCase):
     def app(self, playing=False):
         from jarvis import app as app_mod
         a = app_mod.Jarvis.__new__(app_mod.Jarvis)
         a.dry_run = False
+        a.small = FakeSmall(a)
         a.tools = mock.Mock()
         a.listener = SimpleNamespace(pc_sound=SimpleNamespace(media_playing=lambda: playing))
         a._wake_paused_at = 0.0

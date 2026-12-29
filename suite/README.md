@@ -52,7 +52,7 @@ check above), not yet run end to end on Windows.
   Equity Intelligence cannot run without it, and Jarvis then only does simple orders; the Orchestrator and the Outlook and Tasks Guardian work without it and
   do more with it. All other keys are optional: you can set them up later.
 - Disk space and time. Jarvis alone downloads about 1 GB of speech and wake word models plus its Python packages,
-  and the first install takes a while, most of it downloads. The optional backup brain adds about 3 GB. Each app's own README (in the `jarvis`, `second-brain` and `agents` folders of
+  and the first install takes a while, most of it downloads. Each app's own README (in the `jarvis`, `second-brain` and `agents` folders of
   the pack) lists what it needs.
 
 ## Install
@@ -96,13 +96,7 @@ argument keeps the console).
   Jarvis" 50 times and 12 ordinary sentences; it trains on your own PC in about ten minutes, with no account and no
   graphics card). Do the voice step first: the wake word training uses the voice recordings too. **Do it** runs the
   step (the app is closed while it runs and started again); it shows as done afterwards.
-- **Add-ons (options).** An app can offer a part you may leave out. Jarvis offers the **Backup brain**: a local model
-  that answers only when Claude cannot (no internet, out of credit). It needs an NVIDIA graphics card and about 3 GB.
-  On the choose page it is one unticked tick under Jarvis, shown only on a PC with an NVIDIA card. On the dashboard
-  Jarvis's card has an **Add** or **Remove** button for it (Remove asks first; the app is closed for a moment and
-  started again). Without it Jarvis runs with `[llm] backup = "off"` and never looks for the model. An update never
-  adds or removes it. From a console: `py -m suite option jarvis backup_brain add` (or `remove`; `--plan` shows what
-  it would do; `--json` for scripts).
+- **Add-ons (options).** An app can offer a part you may leave out. Jarvis offers one, Control mode.
 - **Control mode** (under Jarvis, off until you turn it on; optional, can be set up later): say "Hey Jarvis, open control
   mode" and keep telling Jarvis what to do while it clicks, types and opens things; "exit control mode" ends it. The first
   time a card says what it does and costs with your Claude key. It is one unticked tick on the choose page, and **Turn on** /
@@ -135,10 +129,10 @@ Your choices and saved keys are kept, also after the window was closed: open **N
 <!-- open pack only -->
 ## For app makers: options in suite.json
 
-    "options": [{"id": "backup_brain", "label": "Backup brain", "about": "one plain line", "size_mb": 3000,
+    "options": [{"id": "big_model", "label": "Bigger model", "about": "one plain line", "size_mb": 3000,
                  "default": false, "show_if": "nvidia",
-                 "add": [["python", "scripts/setup_models.py", "--backup"]],
-                 "remove": [["python", "scripts/setup_models.py", "--remove-backup"]]}]
+                 "add": [["python", "scripts/setup_models.py", "--big"]],
+                 "remove": [["python", "scripts/setup_models.py", "--remove-big"]]}]
 
 `add` and `remove` are lists of commands run in the app's folder ("python" is its own environment). `show_if`
 ("nvidia") hides the tick on a PC without that card (read through the World: one hidden PowerShell call, then
@@ -156,6 +150,10 @@ Jarvis: it draws whatever the options say.
 <!-- end -->
 - **From a friend:** press **Update** in the window. The newest pack comes from the invite service and is checked
   against a signature before anything is installed. No new PIN is needed.
+
+When a newer version is here, starting an app shows one Windows notification with **Update now** and **Later**, at
+most once a day. Nothing is installed until you choose **Update now**. Windows' own quiet settings (games, films,
+presentations) apply to it.
 
 ## Remove it
 
@@ -254,7 +252,7 @@ You can run everything from a console too, in the install folder:
 Your download has two extra files in the `suite` folder. They switch on friend mode.
 
 - The installer asks for your 8-character PIN once (like `ABCD-2345`; small letters and the hyphen are fine). The PIN ties Nova to this one PC.
-- Once an hour, and two minutes after you sign in, Nova checks that your access is still allowed. It sends only
+- Once an hour, two minutes after you sign in and when you start an app, Nova checks that your access is still allowed. It sends only
   your invite id, a scrambled ID of this PC and a random number.
 - The person who invited you can switch your access off. The apps then stop, do not start at sign-in, and the window
   says why.

@@ -3,7 +3,6 @@
 changed, the rest after it; none is from the trial."""
 import unittest
 
-from test_control_allow import SendBase
 from test_control_stopall import after
 
 from jarvis import control_allow, control_live, control_stop
@@ -176,25 +175,6 @@ class Lines(unittest.TestCase):
         for words in ("allowed", "yes allowed", "haan allowed", "allowed, send it", "no, not allowed", "okay allowed jarvis"):
             with self.subTest(words):
                 self.assertFalse(control_allow.asks_about(words))
-
-
-class InTheBox(SendBase):
-    locals().update({n: None for n in dir(SendBase) if n.startswith("test_")})
-
-    def test_he_is_told_what_allowed_does_and_the_question_stays(self):
-        for words in ("what does allowed do", "why do i have to say allowed", "allowed ka matlab kya hai"):
-            with self.subTest(words):
-                self.setUp()
-                self.begin()
-                self.tell("message asha hi", [("send", {})], [("say", {"text": "ok"})])
-                n = len(self.claude.requests)
-                self.tell(words)
-                self.assertTrue(self.talk.permit.waits)
-                self.assertIn("If you say it, I do this", self.box.up)
-                self.assertIn("Asha", self.box.up)
-                self.assertEqual((self.part.sent, len(self.claude.requests)), ([], n))
-                self.tell("allowed")
-                self.assertEqual(self.part.sent, ["Asha"])
 
 
 if __name__ == "__main__":

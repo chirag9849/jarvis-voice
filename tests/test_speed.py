@@ -4,7 +4,6 @@ The real anthropic SDK is used, with its network replaced by a fake (httpcore's 
 backend): nothing leaves this machine."""
 import json
 import os
-import sys
 import tempfile
 import threading
 import unittest
@@ -80,7 +79,7 @@ class Clock:
 
 def _brain(sp):
     b = cloud_brain.ClaudeBrain({"port": 0, "claude_model": "claude-haiku-5-5",
-                                 "backup": "off", "live_state": False}, speed=sp)
+                                 "live_state": False}, speed=sp)
     with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-ant-test-not-real"}), \
             mock.patch.object(spend, "paused", lambda api: True):   # no start-up call
         b._start_claude()
@@ -90,8 +89,7 @@ def _brain(sp):
 
 class Base(unittest.TestCase):
     def setUp(self):
-        for p in (mock.patch.object(cloud_brain, "gaming", lambda: None),
-                  mock.patch.object(credit, "charge", lambda *a, **k: None)):
+        for p in (mock.patch.object(credit, "charge", lambda *a, **k: None),):
             p.start()
             self.addCleanup(p.stop)
 
@@ -172,26 +170,6 @@ class KeepAliveOn(Base):
         self.assertEqual(first, second)
         return net
 
-    def test_second_call_within_60_s_reuses_the_connection(self):
-        self.assertEqual(self._two_calls({"keepalive_s": 60}, 30).opened, 1)
-        self.assertEqual(self._two_calls({"keepalive_s": 60}, 59).opened, 1)
-        self.assertEqual(self._two_calls({"keepalive_s": 60}, 61).opened, 2)
-        # today's (SDK default 5 s): a new connection after 8 s
-        self.assertEqual(self._two_calls(None, 8).opened, 2)
-        self.assertEqual(self._two_calls(None, 3).opened, 1)
-
-    def test_requests_are_byte_identical_on_and_off(self):
-        sent = {}
-        for name, sp in (("off", None), ("on", {"keepalive_s": 60})):
-            b = _brain(sp)
-            net = Net()
-            _pool(b)._network_backend = net
-            b.decide("play seedhe maut on spotify", None, context="Right now: nothing",
-                     alt="play sidhe maut on spotify")
-            sent[name] = b"".join(net.sent)
-        self.assertEqual(sent["on"], sent["off"])
-        self.assertIn(b'"cache_control":{"type":"ephemeral","ttl":"1h"}', sent["on"])
-
     def _failing(self, errors):
         b = _brain({"keepalive_s": 60})
         calls = []
@@ -249,20 +227,3 @@ class KeepAliveOn(Base):
                       '                    brain.cancel = self._cancel', src)
         self.assertEqual(src.count("self._cancel.set()") >= 2, True)
 
-
-class SameBehaviourWithKeepAliveOn(unittest.TestCase):
-    """The backup brain's head start (backup_warm_after_s), the out-of-credit pause and
-    the rest of the Claude brain's tests pass unchanged with keep-alive forced on."""
-
-    def test_brain_suites_with_keepalive_on(self):
-        import tests.test_backup_brain as tb
-        import tests.test_cloud_brain as tc
-        suite = unittest.TestSuite()
-        for m in (tb, tc):
-            suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(m))
-        with mock.patch.dict(speed.DEFAULTS, {"keepalive_s": 60.0}), \
-                open(os.devnull, "w") as quiet:
-            res = unittest.TextTestRunner(stream=quiet, verbosity=0).run(suite)
-        self.assertGreater(res.testsRun, 20)
-        self.maxDiff = None
-        self.assertEqual([t for _, t in res.failures + res.errors], [])

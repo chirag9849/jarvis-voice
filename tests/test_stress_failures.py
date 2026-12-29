@@ -14,7 +14,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-import numpy as np
 
 from jarvis import app as app_mod
 from jarvis import credit, duck, listener, voicelog, whisper
@@ -292,9 +291,9 @@ class SettingsFileTest(unittest.TestCase):
                 f.write_text(bad, encoding="utf-8")
                 with mock.patch.object(overlay, "_settings_file", return_value=f):
                     overlay._save_theme("sui")
-                    self.assertEqual(overlay._saved_theme({}), "sui")   # was: "glass"
-                    overlay._save_theme("glass")
-                    self.assertEqual(overlay._saved_theme({}), "glass")
+                    self.assertEqual(overlay._saved_theme({}), "sui")   # was: the default
+                    overlay._save_theme(overlay.THEME_NAMES[-1])
+                    self.assertEqual(overlay._saved_theme({}), overlay.THEME_NAMES[-1])
                 self.assertEqual((Path(d) / "settings.json.bad").read_text(
                     encoding="utf-8"), bad)                  # his broken file is kept
 
@@ -318,40 +317,6 @@ class BrainDownTest(_Base):
         app.brain.answer = ("open_app", {"name": "youtube"})
         app.handle("open youtube", {})
         self.assertEqual(app.tools.ran, ["open_app"])
-
-
-class ClaudeFallbackLoggingTest(unittest.TestCase):
-    """Claude failing for any reason falls back to the local answer. A bug in Jarvis's own
-    code on that path (a TypeError...) must show in the log with its traceback, once per
-    kind, not as one bare class name per command."""
-
-    def test_traceback_once_per_kind(self):
-        import sys
-        import types
-        from jarvis import cloud_brain
-        fake = types.ModuleType("anthropic")
-        fake.BadRequestError = type("BadRequestError", (Exception,), {})
-        errors = iter([TypeError("bad arg"), TypeError("bad arg"), TimeoutError("slow"),
-                       TimeoutError("slow")])
-
-        class Client:
-            messages = None
-
-            def create(self, **req):
-                raise next(errors)
-        Client.messages = Client()
-        with tempfile.TemporaryDirectory() as d, \
-                mock.patch.dict(sys.modules, {"anthropic": fake}), \
-                mock.patch.object(credit, "FILE", Path(d) / "credit.json"):
-            b = cloud_brain.ClaudeBrain({"port": 0, "claude_model": "claude-haiku-5-5"},
-                                        client=Client.messages)
-            b.backup = SimpleNamespace(decide=lambda *a, **k: ("media", {"action": "pause"}))
-            with self.assertLogs("jarvis", "WARNING") as logs:
-                for _ in range(4):
-                    self.assertEqual(b.decide("pause", None), ("media", {"action": "pause"}))
-        fails = [r for r in logs.records if "claude failed" in r.getMessage()]
-        self.assertEqual([bool(r.exc_info) for r in fails], [True, False, True, False])
-        self.assertIn("TypeError: bad arg", fails[0].getMessage())
 
 
 class WhisperFailuresTest(_Base):

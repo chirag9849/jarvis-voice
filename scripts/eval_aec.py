@@ -26,6 +26,7 @@ k1024_lin, k1024_res2 (+ residual suppressor), "a|b" = the better of two per 80 
 """
 from __future__ import annotations
 
+import re
 import argparse
 import json
 import os
@@ -56,6 +57,75 @@ DEFAULT_OUT = Path(os.environ.get("TEMP", ".")) / "jarvis_eval_aec"
 
 
 # ---- audio ------------------------------------------------------------------------
+
+
+_ONES = ("zero one two three four five six seven eight nine ten eleven twelve thirteen "
+         "fourteen fifteen sixteen seventeen eighteen nineteen").split()
+
+
+_TENS = "_ _ twenty thirty forty fifty sixty seventy eighty ninety".split()
+
+
+_ORD = {"1st": "first", "2nd": "second", "3rd": "third", "4th": "fourth", "5th": "fifth",
+        "6th": "sixth", "7th": "seventh", "8th": "eighth", "9th": "ninth", "10th": "tenth"}
+
+
+_SAME = [("wi fi", "wifi"), ("you tube", "youtube"), ("whats app", "whatsapp"),
+         ("chat gpt", "chatgpt"), ("eleven labs", "elevenlabs"), ("carry minati",
+         "carryminati"), ("mr beast", "mrbeast"), ("thinkschool", "think school"),
+         ("okay", "ok"), ("theater", "theatre"), ("ten eighty p", "1080p"),
+         ("sound slick", "soundslick")]
+
+
+def _number(n: int) -> str:
+    if n < 20:
+        return _ONES[n]
+    if n < 100:
+        return _TENS[n // 10] + ("" if n % 10 == 0 else " " + _ONES[n % 10])
+    if n < 1000:
+        rest = n % 100
+        return _ONES[n // 100] + " hundred" + ("" if rest == 0 else " " + _number(rest))
+    return str(n)
+
+
+def norm_words(text: str) -> list[str]:
+    """Lower case, Hindi letters in Roman ones, no punctuation, small numbers as words."""
+    try:
+        from jarvis.hinglish import romanize
+        text = romanize(text or "")
+    except Exception:
+        text = text or ""
+    t = text.lower().replace("&", " and ").replace("’", "'")
+    t = re.sub(r"\b1\.5\s*x?\b|\b1 and a half\b", " one and a half ", t)
+    t = t.replace("'", "")
+    t = re.sub(r"[^a-z0-9\s]", " ", t)
+    out = []
+    for w in t.split():
+        if w in _ORD:
+            out.append(_ORD[w])
+        elif w.isdigit() and len(w) <= 3:
+            out.extend(_number(int(w)).split())
+        elif re.fullmatch(r"\d+x", w) and len(w) <= 3:
+            out.extend(_number(int(w[:-1])).split() + ["x"])
+        else:
+            out.append(w)
+    joined = " " + " ".join(out) + " "
+    for a, b in _SAME:
+        joined = joined.replace(f" {a} ", f" {b} ")
+    return joined.split()
+
+
+def word_errors(ref: str, hyp: str) -> tuple[int, int]:
+    """(words wrong: substitutions + insertions + deletions, words in the line)."""
+    r, h = norm_words(ref), norm_words(hyp)
+    d = list(range(len(h) + 1))
+    for i in range(1, len(r) + 1):
+        prev, d[0] = d[0], i
+        for j in range(1, len(h) + 1):
+            cur = min(d[j] + 1, d[j - 1] + 1, prev + (r[i - 1] != h[j - 1]))
+            prev, d[j] = d[j], cur
+    return d[len(h)], len(r)
+
 
 def read_any(path: Path) -> np.ndarray:
     """A wav as 16 kHz mono float32."""
@@ -331,7 +401,6 @@ def stt_job(args):
     bg, ser, path, pipes, items, lead_s = args
     import sherpa_onnx
     from jarvis.config import final_dirs, load_config
-    from jarvis.phrase_learn import word_errors
     from jarvis.testaudio import read_wav
     _load()                                           # low priority, like the wake jobs
     fd = final_dirs(load_config()["stt"])[0]

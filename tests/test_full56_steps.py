@@ -27,6 +27,7 @@ class StepsTests(Base):
 
     def test_a_failed_step_makes_the_whole_command_failed(self):
         out = {"a": "Playing.", "b": Failed("I couldn't find that song.")}
+        self.app.tools.screen_allowed = False                    # nobody to go on after the failure
         self.app._plan_for = lambda name, args: Plan(name, lambda: out[name])
         got = self.app._run_decided("steps", {"steps": [("a", {}), ("b", {})]}, "x", "telegram")
         self.assertEqual(got, "Playing. I couldn't find that song.")

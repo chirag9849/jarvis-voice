@@ -4,8 +4,7 @@ open by default in startup.").
 How: a "Jarvis" shortcut in his Startup folder (Task Manager > Startup apps lists it and
 can turn it off) runs `pythonw -m jarvis --startup`. With --startup, Jarvis first waits a
 little for the sign-in to settle, for his mic (a USB webcam) to show up and for the
-network, so it doesn't start on the wrong mic or load the backup brain because Claude
-can't be reached yet. A Jarvis already running (he double-clicked the desktop icon
+network, so it doesn't start on the wrong mic or before Claude can be reached. A Jarvis already running (he double-clicked the desktop icon
 meanwhile) makes this one leave quietly. "Shut down" still turns Jarvis off until he
 starts it by hand or signs in again (a design rule): nothing here restarts it.
 
@@ -94,14 +93,15 @@ $s.TargetPath = $env:JV_TARGET
 $s.Arguments = $env:JV_ARGS
 $s.WorkingDirectory = $env:JV_DIR
 if ($env:JV_ICON) { $s.IconLocation = $env:JV_ICON }
-$s.Description = 'Jarvis voice assistant (starts at sign-in)'
+$s.Description = $env:JV_DESC
 $s.Save()
 """
 
 
-def _make_shortcut(lnk: Path, target: Path, args: str, workdir: Path, icon: Path | None) -> None:
+def _make_shortcut(lnk: Path, target: Path, args: str, workdir: Path, icon: Path | None,
+                   description: str = "Jarvis voice assistant (starts at sign-in)") -> None:
     env = dict(os.environ, JV_LNK=str(lnk), JV_TARGET=str(target), JV_ARGS=args,
-               JV_DIR=str(workdir), JV_ICON=str(icon) if icon else "")
+               JV_DIR=str(workdir), JV_ICON=str(icon) if icon else "", JV_DESC=description)
     subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _PS],
                    env=env, check=True, capture_output=True, timeout=30,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

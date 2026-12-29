@@ -31,7 +31,6 @@ openwakeword), one file at a time: `timeout 90 python3 -m unittest tests/test_x.
 | test_apps_file | new | PASS |  |
 | test_audit_fixes | FAIL | PASS |  |
 | test_autostart | FAIL | FAIL (failures=3) | needs Windows: looks for `.venv\Scripts\pythonw.exe` (3 tests) |
-| test_backup_brain | FAIL | PASS |  |
 | test_brief | FAIL | PASS |  |
 | test_catalog | FAIL | PASS |  |
 | test_cleanup | FAIL | FAIL (errors=6) | needs Windows: `os.stat().st_file_attributes`, junctions, `cmd` (6 errors) |
@@ -50,7 +49,6 @@ openwakeword), one file at a time: `timeout 90 python3 -m unittest tests/test_x.
 | test_extras_wiring | FAIL | PASS |  |
 | test_eyes | FAIL | PASS |  |
 | test_false_wakes | FAIL | PASS |  |
-| test_fast_lane | FAIL | PASS |  |
 | test_fastlane | FAIL | PASS |  |
 | test_filing | new | FAIL (failures=5, errors=1) | needs Windows: 6 tests (`OtherDrive`, `Refused`) use Win32 `CopyFileW`, file share locks (Linux renames an open file) and a rename that refuses a taken name (Linux writes over it) |
 | test_files | FAIL | FAIL (failures=1) | needs Windows: drive-letter paths (`F:\Saved Downloads\...`) split on `\` |

@@ -529,7 +529,7 @@ class TestCompareAndClaude(Base):
     def test_works_during_a_game(self):
         # No GPU: nothing in this module asks about games; a game changes nothing.
         self.pages["https://example.com/news/tea"] = Resp(ARTICLE.format(body=LONG_BODY))
-        with mock.patch("jarvis.brain.gaming", lambda: True, create=True):
+        with mock.patch("jarvis.games.is_gaming", lambda: True):
             self.assertEqual(self.run_plan({"what": "this"}), self.client.answer)
 
     def test_off_and_plan_contract(self):

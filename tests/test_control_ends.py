@@ -4,12 +4,8 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-import fake_tools  # noqa: F401
 from jarvis import extras, whenends
 from test_control_talk import TalkBase
-
-SAY = [("say", {"text": "ok"})]
-
 
 class NoToTheSwitchOff(TalkBase):
     def setUp(self):
@@ -27,14 +23,6 @@ class NoToTheSwitchOff(TalkBase):
     def warn(self):
         whenends._watch = SimpleNamespace(phase="counting", scene="popcorn", noun="", seen=whenends.WORLD.now())
 
-    def test_a_no_drops_it_without_claude(self):
-        self.begin()
-        for text in ("cancel that", "don't switch it off", "never mind that", "keep popcorn on"):
-            self.warn()
-            self.tell(text, SAY)
-            self.assertFalse(whenends.armed(), text)
-        self.assertEqual(self.claude.requests, [])
-
     def test_terminate_during_the_warning(self):
         self.begin()
         self.warn()
@@ -48,23 +36,6 @@ class NoToTheSwitchOff(TalkBase):
             with mock.patch.object(routines, "_del_pending", {"name": "x", "at": routines._clock()}):
                 self.talk.local(text, None)
                 self.assertEqual(routines.waiting(), left, text)
-
-    def test_what_he_starts_in_control_mode_is_no_end(self):
-        """The app's record of his last command stays empty in control mode (25 Dec 2026)."""
-        from jarvis import control_talk
-        ui = SimpleNamespace(talk=SimpleNamespace(control=SimpleNamespace(hold_step=lambda *a: False)), run=None, steps=None)
-        for name, args, starts in (("play", {"title": "Dune"}, True), ("next_episode", {}, True), ("media", {"do": "play"}, True),
-                                   ("media", {"do": "pause"}, False), ("volume", {"level": 20}, False)):
-            at = whenends.WORLD.now() - 0.001
-            control_talk._Ui.before(ui, name, args)
-            self.assertEqual(whenends.WORLD.started_since(at) is not None, starts, (name, args))
-            whenends._talk_start = None
-        self.begin()
-        at = whenends.WORLD.now()
-        with mock.patch.object(self.talk, "local", lambda *a: ("netflix_open", {"title": "Dune"})), \
-                mock.patch.object(whenends, "_hooks", SimpleNamespace(app=self.app)):
-            self.tell("play Dune on Netflix", SAY)
-        self.assertIsNotNone(whenends.WORLD.started_since(at))
 
     def test_with_nothing_waiting_it_is_as_before(self):
         self.begin()

@@ -2,10 +2,6 @@
 sixth review). The first lists were written before the rule, the second ones after it. None is from the review."""
 import unittest
 
-from test_control_attack2 import Attack
-from test_control_rewrite import MAIL, OK, WORD, Rewrites, ways
-
-from jarvis import control_titles
 from jarvis.control_facts import changed
 
 # (his text, the new version, what he asked for)
@@ -56,58 +52,6 @@ class Facts(unittest.TestCase):
         for old, new, his in SAME + SAME2:
             with self.subTest(new):
                 self.assertEqual(changed(old, new, [his]), "")
-
-
-class InTheTalk(Rewrites):
-    locals().update({n: None for n in dir(Rewrites) if n.startswith("test_")})
-    HIS, BAD = "The deposit is 40000 and the keys are with Leena", "Dear sir, the deposit is 14000 and the keys are with Leena."
-    GOOD = BAD.replace("14000", "40,000")
-
-    def typed(self, page=WORD):
-        self.begin(page)
-        self.box.facts["value"] = ""
-        self.tell("write here, " + self.HIS, [("type_text", {"id": "e1", "text": self.HIS})], OK)
-        self.assertEqual(self.now(), self.HIS)
-
-    def test_claude_hears_it_once_and_puts_it_right(self):
-        for page, some in ((WORD, ways(self.BAD)), (MAIL, ("replace",))):
-            for way in some:
-                with self.subTest(page[0], way=way):
-                    self.typed(page)
-                    out = self.tell("isko thoda formal kar", *ways(self.BAD)[way][:-1], ways(self.GOOD)["replace" if "undo" not in way else "undo and type"][0][-1:], OK)
-                    self.assertEqual((out.kind, self.now()), ("done", self.GOOD), out.text)
-
-    def test_then_he_is_asked_with_what_changes(self):
-        for way in ways(self.BAD):
-            with self.subTest(way):
-                self.typed()
-                steps = ways(self.BAD)[way]
-                out = self.tell("isko thoda formal kar", *steps[:-1], steps[-2][-1:], OK)
-                self.assertEqual((out.kind, self.now()), ("confirm", self.HIS), out.text)
-                self.assertIn("40000 -> 14000", out.text)
-                self.assertTrue(out.confirm.go().ok)
-                self.assertEqual(self.now(), self.BAD)
-
-    def test_praise_or_an_order_for_something_else_is_no_change(self):
-        new = self.HIS.replace("The deposit is", "The deposit amount is")
-        for his in ("yes, i like it", "play some music", "brightness badhao"):
-            with self.subTest(his):
-                self.typed()
-                out = self.tell(his, *ways(new)["rewrite"])
-                self.assertEqual((out.kind, self.now()), ("confirm", self.HIS), out.text)
-
-    def test_a_change_he_asks_for_goes_at_once(self):
-        self.typed()
-        out = self.tell("deposit 45000 hai, 40000 nahi", *ways(self.HIS.replace("40000", "45000"))["rewrite"])
-        self.assertEqual((out.kind, self.now()), ("done", self.HIS.replace("40000", "45000")), out.text)
-
-
-class Titles(unittest.TestCase):
-    def test_pointing_at_the_front_window_counts_for_that_order_only(self):
-        front = ("Biopsy report Kiran Lal", "acrobat.exe")
-        for his, asks in ((["what is this", "find a good doctor"], True), (["find more about this"], False)):
-            with self.subTest(his):
-                self.assertEqual(control_titles.in_a_title("biopsy report kiran lal doctor", his, front), asks)
 
 
 if __name__ == "__main__":

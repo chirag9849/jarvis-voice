@@ -5,7 +5,7 @@
 
 The value is written as text ("off"), true / false and plain numbers as they are. A missing key is added under its
 [section] (the section is added at the end when it is missing); a missing file is made. The Friend Suite uses it to
-switch the backup brain on and off (2026-12-10); it never touches a key you did not name.
+switch control mode on and off; it never touches a key you did not name.
 """
 from __future__ import annotations
 

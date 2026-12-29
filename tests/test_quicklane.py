@@ -103,12 +103,6 @@ class ShapesTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIsNone(q.decide(text, alt))
 
-    def test_after_checks_can_say_no(self):
-        from unittest import mock
-        with mock.patch("jarvis.brain.sanity_check", return_value=("ask", {"question": "?"})):
-            self.assertIsNone(q.decide("Open settings.", None))
-            self.assertIn("after-checks", q.LAST["why"])
-
 
 class AppWiringTest(unittest.TestCase):
     def test_the_lane_decides_before_claude_and_is_logged(self):
@@ -117,9 +111,7 @@ class AppWiringTest(unittest.TestCase):
         sys.path.insert(0, __file__.rsplit("\\", 1)[0].rsplit("/", 1)[0])
         from test_extras_wiring import app_with_extras, decide
         a, mod = app_with_extras(("open_app", {"name": "Settings"}))
-        with mock.patch.object(q, "_ON", True), \
-                mock.patch("jarvis.habits.enabled", return_value=False), \
-                mock.patch("jarvis.split.voice", return_value=None):
+        with mock.patch.object(q, "_ON", True):
             entry = decide(a, mod, "Open settings.", {"alt": "Open Settings"})
         a.brain.decide.assert_not_called()
         self.assertEqual((entry["tool"], entry["source"]), ("open_app", "quick"))
@@ -131,9 +123,7 @@ class AppWiringTest(unittest.TestCase):
         sys.path.insert(0, __file__.rsplit("\\", 1)[0].rsplit("/", 1)[0])
         from test_extras_wiring import app_with_extras, decide
         a, mod = app_with_extras(("open_app", {"name": "Settings"}))
-        with mock.patch.object(q, "_ON", False), \
-                mock.patch("jarvis.habits.enabled", return_value=False), \
-                mock.patch("jarvis.split.voice", return_value=None):
+        with mock.patch.object(q, "_ON", False):
             decide(a, mod, "Open settings.", {"alt": "Open Settings"})
         a.brain.decide.assert_called_once()
 
@@ -280,15 +270,6 @@ class LikedSongsTest(unittest.TestCase):
             self.assertEqual(q.decide(t, t), ("spotify_play", {"query": "liked songs",
                                                                "kind": "playlist"}), t)
 
-    def test_claude_choice_is_corrected(self):
-        from jarvis import brain
-        for a in ({"query": "light songs", "kind": "playlist"}, {"query": "Life Songs"},
-                  {"query": "my live songs"}):
-            self.assertEqual(brain.liked_songs(a), {"query": "liked songs", "kind": "playlist"})
-        for a in ({"query": "Lights"}, {"query": "live songs of arijit"},
-                  {"query": "Life Goes On"}):
-            self.assertEqual(brain.liked_songs(a), a)
-
 
 class PaceTest(unittest.TestCase):
     def test_text_only_is_instant_and_the_phone_scene_short(self):
@@ -374,10 +355,10 @@ class MoreShapesTest(unittest.TestCase):
             "Play Harbour Lights from my files": None,
             "Delete Harbour Lights season 4 episode 2 from my files": None})
 
-    def test_the_nth_song_and_video(self):
+    def test_the_nth_song(self):
         self.check({
             "Play the second song from my Gym playlist": ("pick_song", {"n": 2, "list": "gym"}),
-            "Open the fourth video on this page": ("pick_video", {"n": 4, "screen": True}),
+            "Open the fourth video on this page": None,      # the on-screen step's (app._on_screen)
             "Play the second song": None, "Delete the second song from my gym playlist": None,
             "Like the fourth video on this page": None,
             "Play the fourth video on this page and mute it": None})

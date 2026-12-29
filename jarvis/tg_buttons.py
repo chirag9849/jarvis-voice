@@ -4,24 +4,26 @@ every time").
 
 Four things, all returning plain Telegram markup dicts (telegram_link / apphooks send them):
 
-- `after(text, reply, last)`: an inline keyboard under the reply to a command: follow-ups
-  that fit what just ran, "Again", what he usually does next, what he usually does at
-  this time of day.
+- `home_keyboard()`: ONE persistent reply keyboard, rebuilt and sent with every command
+  reply (`after()`): up to 4 buttons that fit what he just did (by voice or Telegram), then
+  what he does most, recent days counting more. Actions are grouped by what was DONE
+  (tool + args), never by the heard words, so a mishearing can't become a button.
 - `remote()`: the /menu remote-control panel (inline keyboard, fixed ids that never expire).
-- `home_keyboard()`: a persistent reply keyboard of his most used safe commands.
 - `options(question)`: buttons for a question that lists choices (yes / no, profiles...).
+- `move_panel()`: /move.
 
-`resolve(data)` turns a tapped callback_data back into the command text, which then goes
-through the normal Telegram path, so every rule still applies. Every fixed phrase here is
-one Jarvis's local lanes decide (tests/test_tg_buttons.py checks each through the real
-matchers), so a tap costs no model call. Nothing here can offer a delete, a message, an
-email, a close, money, a password, a shutdown, a screen task, typed text or "allowed,
-allowed" (a design rule): allowlisted tools only, plus a word check on every text.
+A keyboard button's words arrive as a typed command; `resolve(data)` turns a tapped
+callback_data back into one. Both go through the normal Telegram path, so every rule still
+applies. Nothing here can offer a delete, a message, an email, a close, money, a password, a
+shutdown, a screen task, typed text or "allowed, allowed" (a design rule): only the actions
+`_say` names, plus a word check on every text.
 
-Off until `enable()`. Keeps everything in memory: no data file, nothing written.
+Off until `enable()`. Reads the command log once, then only what was added; writes nothing.
 """
 from __future__ import annotations
 
+import ast
+import json
 import logging
 import re
 import secrets
@@ -31,6 +33,7 @@ from collections import Counter, OrderedDict
 from datetime import datetime
 from pathlib import Path
 
+from . import titlemask
 from .config import DATA_DIR
 
 log = logging.getLogger("jarvis")
@@ -39,48 +42,44 @@ DEFAULTS = {
     "enabled": True,
     "ttl_s": 1800.0,            # a button's command stays valid this long (30 min)
     "max_tokens": 200,          # ids kept in memory
-    "max_buttons": 6,           # per reply
+    "max_buttons": 6,           # choices under a question
     "label_len": 24,
-    "home_max": 8,              # his keyboard under the message box
-    "home_min": 3,              # fewer than this = no keyboard
-    "home_refresh_s": 600.0,    # rebuilt at most this often
-    "home_min_uses": 2,
-    "days": 30,                 # history read
-    "max_rows": 6000,           # newest rows only
+    "home_max": 8,              # suggestions on the keyboard
+    "home_min": 4,              # fewer from his history (a new PC): fixed phrases fill up
+    "related_max": 4,           # of them, for what he just did
+    "max_rows": 6000,           # newest actions kept
 }
 
-_S: dict = {"on": False, "cfg": dict(DEFAULTS), "now": time.time, "patterns": None,
-            "top": None, "rows": None, "tg": None, "data_dir": None, "sync": False}
+# The ranking (tuned 2026-12-29 on the older half of his month).
+HALF_LIFE_D = 10.0              # a use this old counts half
+SAME_HOUR = 0.5                 # extra weight for a use within 2 hours of this time of day
+RELATED_S = 6 * 3600.0          # after this long, "what he just did" no longer counts
+NEXT_S = 1800.0                 # two actions this close: one followed the other
+HABIT_D = 21.0                  # a habit: used on two different days, and again in this long
+
+_S: dict = {"on": False, "cfg": dict(DEFAULTS), "now": time.time, "rows": None, "tg": None,
+            "data_dir": None, "uses": None, "log": None, "pos": 0}
 _lock = threading.RLock()
 _tokens: "OrderedDict[str, tuple[str, float]]" = OrderedDict()   # id -> (text, expires)
 _by_text: dict[str, str] = {}
-_home: dict = {"at": None, "kb": None, "busy": False, "book": {}}
 
 
 def enable(cfg: dict | None = None, **fakes) -> None:
-    """Turn it on. fakes (tests): patterns = a patterns table dict, now = a clock
-    returning epoch seconds, top = his top commands (texts or (text, count)), rows =
-    command-log rows, tg = Telegram rows (habits.telegram_rows format), data_dir."""
+    """Turn it on. fakes (tests): now = a clock returning epoch seconds, rows = command-log
+    rows, tg = Telegram rows (telegram_rows format), data_dir."""
     with _lock:
         _S["cfg"] = dict(DEFAULTS, **(cfg or {}))
         _S["on"] = bool(_S["cfg"].get("enabled", True))
         _S["now"] = fakes.get("now") or time.time
-        for k in ("patterns", "top", "rows", "tg", "data_dir"):
+        for k in ("rows", "tg", "data_dir"):
             _S[k] = fakes.get(k)
-        # With any fake history the keyboard is built on the caller's thread.
-        _S["sync"] = any(fakes.get(k) is not None for k in ("top", "rows", "tg", "data_dir"))
+        _S.update(uses=None, log=None, pos=0)
         _tokens.clear()
         _by_text.clear()
-        _home.update(at=None, kb=None, busy=False, book={})
 
 
 def disable() -> None:
-    with _lock:
-        _S.update(on=False, cfg=dict(DEFAULTS), now=time.time, patterns=None, top=None,
-                  rows=None, tg=None, data_dir=None, sync=False)
-        _tokens.clear()
-        _by_text.clear()
-        _home.update(at=None, kb=None, busy=False, book={})
+    enable({"enabled": False})
 
 
 def enabled() -> bool:
@@ -104,8 +103,6 @@ P: dict[str, tuple[str, str]] = {
     "resume": ("Resume", "resume"),
     "next": ("Next", "next"),
     "prev": ("Previous", "previous"),
-    "next_song": ("Next song", "next song"),
-    "prev_song": ("Previous song", "previous song"),
     "next_ep": ("Next episode", "next episode"),
     "vol_up": ("Volume up", "volume up"),
     "vol_down": ("Volume down", "volume down"),
@@ -123,20 +120,10 @@ P: dict[str, tuple[str, str]] = {
     "jukebox_off": ("Jukebox off", "close jukebox"),
     "lock": ("Lock PC", "lock the PC"),
     "whats_next": ("What's next", "what's next"),
-    "today": ("My day", "what's on my plate today"),
-    "guardian_log": ("Guardian log", "what did the Guardian do"),
     "timer_left": ("Time left", "timer left"),
     "timer_cancel": ("Cancel timer", "cancel the timer"),
     "bright_up": ("Brighter", "brightness up"),
     "bright_down": ("Dimmer", "brightness down"),
-    "screen1": ("To screen 1", "move this to screen 1"),
-    "screen2": ("To screen 2", "move this to screen 2"),
-    "screen3": ("To screen 3", "move this to screen 3"),
-    "play_spotify": ("Resume Spotify", "play Spotify"),
-    "play_netflix": ("Resume Netflix", "play Netflix"),
-    "play_youtube": ("Resume YouTube", "play YouTube"),
-    "play_prime": ("Resume Prime Video", "play Prime Video"),
-    "play_hotstar": ("Resume JioHotstar", "play JioHotstar"),
 }
 FIXED_TEXTS = {t.lower() for _, t in P.values()}
 
@@ -154,24 +141,6 @@ REMOTE_ROWS = [
 _REMOTE_KEYS = [k for row in REMOTE_ROWS for k in row]
 
 # ---- what may be offered --------------------------------------------------------------
-
-# Only these actions are ever suggested (or repeated). No type_text, add_task, timer set,
-# whatsapp / email / screen_task, delete / close, money, shutdown, dictate, labels.
-SUGGEST_TOOLS = frozenset({
-    "media", "volume", "scroll", "window", "app_control", "open_app", "spotify_resume",
-    "spotify_play", "youtube_play", "netflix_open", "streaming", "appletv", "next_episode",
-    "pick_video", "pick_song", "playlist_song", "video", "phone_scene", "guardian", "stocks",
-    "brightness",
-    "audio_output", "open_place"})
-# What "Again" may repeat: playing and moving things, never anything that creates.
-AGAIN_TOOLS = frozenset({
-    "media", "volume", "scroll", "window", "spotify_play", "spotify_resume", "youtube_play",
-    "netflix_open", "streaming", "appletv", "next_episode", "pick_video", "pick_song",
-    "playlist_song",
-    "open_app", "brightness"})
-# Fine to put on his keyboard (a tap with no argument to get wrong).
-HOME_TOOLS = SUGGEST_TOOLS - {"open_place", "pick_video", "pick_song", "playlist_song",
-                              "video"}
 
 _NEVER = re.compile(
     r"\b(?:allowed|delet\w*|remov\w*|eras\w*|trash|wipe|format|uninstall|shut ?down|"
@@ -191,11 +160,99 @@ _OPT_BAD = re.compile(r"\ballowed\b|\bdelet\w*|\bpassword\b|\bshut ?down\b|\bclo
                       r"\buninstall\w*|\bsend\b|\btype\b|[$₹]", re.I)
 _EMOJI = re.compile("[\U0001F000-\U0001FFFF←-⇿⌀-⏿☀-➿"
                     "⬀-⯿️‍]")
-_GENERIC_LABELS = {"play from the drives", "open a folder", "youtube", "search the web"}
 
 
-def _norm(text: str) -> str:
-    return re.sub(r"[^a-z0-9 ]+", "", str(text or "").lower().replace("'", "")).strip()
+def safe_words(text: str | None) -> bool:
+    """His words ask for nothing in either safety tier (a design rule): not the hard tier
+    (agent.hard_request, brain.must_refuse) and not the easier one (agent.easy_request:
+    close, sign in, consent, account actions, settings). Can't tell: no."""
+    if not text:
+        return True
+    try:
+        from .agent import easy_request, hard_request
+        from .brain import must_refuse
+        return not (hard_request(text) or easy_request(text) or must_refuse(text))
+    except Exception:
+        log.debug("tg_buttons: couldn't check the safety tiers", exc_info=True)
+        return False
+
+
+_TG = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d+ INFO telegram (.+?) -> (\w+) "
+                 r"(\{.*\})\s*$")
+_LINE_T = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d+ ")
+
+
+def _ts(t: str | None) -> float:
+    try:
+        return datetime.strptime(str(t), "%Y-%m-%d %H:%M:%S").timestamp()
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def read_jsonl(path: Path) -> list[dict]:
+    rows = []
+    for p in (path.with_name(path.name + ".1"), path):      # the rotated one first
+        try:
+            with open(p, encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(row, dict) and not titlemask.hid(row):
+                        rows.append(row)
+        except OSError:
+            continue
+    return rows
+
+
+def read_log_lines(data_dir: Path) -> list[str]:
+    out: list[str] = []
+    for name in ("jarvis.log.2", "jarvis.log.1", "jarvis.log"):
+        try:
+            with open(Path(data_dir) / name, encoding="utf-8", errors="replace") as f:
+                out.extend(f.readlines())
+        except OSError:
+            continue
+    return out
+
+
+def telegram_rows(lines) -> list[dict]:
+    """His Telegram commands from data/jarvis.log* (apphooks: "telegram 'Next' -> media
+    {'action': 'next'}"). The log keeps no outcome: "done" unless a failure line follows
+    before the next command; things the phone may not run are left out."""
+    from .apphooks import PHONE_BLOCKED
+    out: list[dict] = []
+    for i, raw in enumerate(lines):
+        m = _TG.match(raw.rstrip("\n"))
+        if not m:
+            continue
+        try:
+            text, args = ast.literal_eval(m.group(2)), ast.literal_eval(m.group(4))
+        except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+            continue                    # a line that nests deeply is skipped too (hunt 2026-12-03)
+        if not isinstance(text, str) or not isinstance(args, dict) or titlemask.hid([text, args]):
+            continue
+        name = m.group(3)
+        if name in PHONE_BLOCKED:
+            continue
+        outcome = "done"
+        t0 = _ts(m.group(1))
+        for later in lines[i + 1:i + 40]:
+            lt = _LINE_T.match(later)
+            if lt and _ts(lt.group(1)) - t0 > 20:
+                break
+            if " INFO telegram '" in later or ' INFO telegram "' in later:
+                break
+            if "telegram: the command failed" in later or "Traceback" in later:
+                outcome = "failed"
+                break
+        out.append({"t": m.group(1), "heard": text, "tool": name, "args": args,
+                    "source": "telegram", "outcome": outcome})
+    return out
 
 
 def _ok_text(text: str | None) -> bool:
@@ -208,7 +265,6 @@ def _ok_text(text: str | None) -> bool:
     if _NEVER.search(t):
         return False
     try:
-        from .habits import safe_words
         # "play my liked songs" is a playlist, not the like tier's "like" (brain.liked_songs)
         return bool(safe_words(re.sub(r"\bliked songs?\b", "songs", t, flags=re.I)))
     except Exception:
@@ -223,7 +279,6 @@ def _choice_ok(text: str) -> bool:
     if not t or len(t) > 40 or _OPT_BAD.search(t):
         return False
     try:
-        from .habits import safe_words
         return bool(safe_words(t))
     except Exception:
         return False
@@ -396,402 +451,311 @@ def move_panel(windows: list | None = None, screens: int | None = None) -> tuple
     return "Move a window. Tap where it goes.\n" + "\n".join(lines), {"inline_keyboard": rows}
 
 
-# ---- follow-ups that fit what just ran ------------------------------------------------
+# ---- what he did ----------------------------------------------------------------------
+# A use is (epoch, hour, tool, button text or None): what was DONE, after resolving.
 
-_SITE_KEYS = {"spotify": "play_spotify", "netflix": "play_netflix", "youtube": "play_youtube",
-              "prime": "play_prime", "prime video": "play_prime", "hotstar": "play_hotstar",
-              "jiohotstar": "play_hotstar"}
-_PLAYS = {"youtube_play", "video", "pick_video", "netflix_open", "spotify_play",
-          "spotify_resume", "pick_song", "playlist_song", "streaming", "appletv",
-          "next_episode",
-          "open_place"}
+_NO_ACTION = (None, "", "ignore", "answer", "ask", "conversation", "answer_to_module")
+_FAILED = re.compile(r"\b(?:couldn'?t|didn'?t|can'?t|isn'?t|don'?t|i stopped)\b", re.I)
+_SCENES = {"popcorn": "popcorn", "projector": "cinema", "speaker": "jukebox"}
 
 
-def _steps(last: dict) -> list[tuple[str, dict]]:
-    tool = last.get("tool")
-    args = last.get("args") if isinstance(last.get("args"), dict) else {}
-    if tool == "steps":
-        return [(s.get("tool"), dict(s.get("args") or {})) for s in args.get("steps") or []
-                if isinstance(s, dict) and s.get("tool")]
-    return [(tool, dict(args))] if tool else []
+def _say(tool: str, args: dict) -> str | None:
+    """The command for an action done. This is also the allowlist: a tool not named here
+    (typing, chats, email, screen tasks, timers, shutdown...) is never offered."""
+    def arg(key: str) -> str:
+        return " ".join(str(args.get(key) or "").split())
 
-
-def _app_of(tool: str, a: dict) -> str:
-    if tool in ("spotify_play", "spotify_resume", "pick_song", "playlist_song"):
-        return "spotify"
-    if tool == "netflix_open":
-        return "netflix"
-    if tool in ("youtube_play", "video", "pick_video"):
-        return "youtube"
-    if tool == "next_episode":
-        return "netflix"
-    if tool == "appletv":
-        return "appletv"
-    if tool == "streaming":
-        return str(a.get("site") or "").lower()
-    return str(a.get("app") or "").lower()
-
-
-def _playing_keys(app: str) -> list[str]:
-    if app == "spotify":
-        return ["pause", "next_song", "prev_song", "vol_up", "vol_down"]
-    if app in ("netflix", "prime", "prime video", "hotstar", "jiohotstar", "appletv",
-               "vlc", "video player"):
-        return ["pause", "next_ep", "fs", "vol_up", "vol_down"]
-    return ["pause", "next", "fs", "vol_up", "vol_down"]
-
-
-def _follow_keys(tool: str, a: dict) -> list[str]:
-    """The fixed-phrase keys that fit an action just done (see P)."""
-    app = _app_of(tool, a)
-    act = str(a.get("action") or a.get("op") or "").lower()
+    act = arg("action").lower()
+    app = arg("app") or arg("name")
+    app = app[:1].upper() + app[1:]
+    screen = arg("monitor") or arg("screen")
+    screen = screen if re.fullmatch(r"[1-9]", screen) else ""
+    query = arg("query") or arg("title")
     if tool == "media":
-        if act == "pause":
-            return [_SITE_KEYS.get(app, "resume")]
-        if act == "mute":
-            return ["unmute", "vol_up"]
-        if act in ("next", "previous"):
-            step = ["next_song", "prev_song"] if app == "spotify" else ["next", "prev"]
-            return step + ["pause", "vol_up", "vol_down"]
-        if act in ("play", "play_pause"):
-            return _playing_keys(app)
-        return []
-    if tool == "streaming" or tool == "appletv":
-        if "pause" in act:
-            return [_SITE_KEYS.get(app, "resume")]
-        return _playing_keys(app)
-    if tool in _PLAYS:
-        return _playing_keys(app)
-    if tool == "volume":
-        up = ["vol_up", "vol_down"]
-        keys = up if str(a.get("direction")) != "down" else up[::-1]
-        return keys + ["mute"]
-    if tool == "scroll":
-        return ["scroll_up", "scroll_down"] if a.get("direction") == "up" else \
-            ["scroll_down", "scroll_up"]
-    if tool == "window" and act == "move":
-        cur = a.get("monitor")
-        return [f"screen{n}" for n in (1, 2, 3) if n != cur]
-    if tool == "app_control":
-        if act == "full_screen":
-            return ["nfs", "pause", "vol_up", "vol_down"]
-        if act == "exit_full_screen":
-            return ["fs", "pause"]
-        return []
-    if tool == "phone_scene":
-        scene = str(a.get("scene") or "")
-        on = str(a.get("state") or "On").lower() == "on"
-        table = {"popcorn": ("popcorn_on", "popcorn_off"), "projector": ("cinema_on", "cinema_off"),
-                 "speaker": ("jukebox_on", "jukebox_off")}.get(scene)
-        return [table[1 if on else 0]] if table else []
-    if tool == "timer":
-        return ["timer_cancel"] if act == "left" else ["timer_left", "timer_cancel"]
-    if tool == "brightness":
-        return ["bright_up", "bright_down"]
-    if tool == "guardian":
-        return ["today", "guardian_log"] if a.get("ask") == "next" else ["whats_next"]
-    return []
-
-
-# ---- history: patterns and phrases ----------------------------------------------------
-
-_STATIC_PHRASE = {"projector + speaker on": "open popcorn", "projector + speaker off": "close popcorn",
-                  "projector on": "open cinema", "projector off": "close cinema",
-                  "speaker on": "open jukebox", "speaker off": "close jukebox",
-                  "next episode": "next episode"}
-_LABEL_OK = re.compile(r"^(?:play|open|move|pause)\s+\S", re.I)
-
-
-def _table() -> dict:
-    if _S["patterns"] is not None:
-        return _S["patterns"]
-    try:
-        from . import patterns
-        return patterns.table() or {}
-    except Exception:
-        return {}
-
-
-def _label(tool: str, args: dict) -> str | None:
-    try:
-        from . import patterns
-        return patterns.label(tool, args)
-    except Exception:
-        return None
-
-
-def _clean_heard(text: str) -> str:
-    t = " ".join(str(text or "").split())
-    t = re.sub(r"^(?:hey |ok |okay )?jarvis[,.!?\s]+", "", t, flags=re.I)
-    return t.strip(" .!?,;")
-
-
-def _read_history() -> tuple[list[dict], list[dict]]:
-    if _S["rows"] is not None or _S["tg"] is not None:
-        return list(_S["rows"] or []), list(_S["tg"] or [])
-    from . import habits
-    d = Path(_S["data_dir"] or DATA_DIR)
-    rows = habits.read_jsonl(d / "command_log.jsonl")
-    tg = habits.telegram_rows(habits.read_log_lines(d))
-    return rows, tg
-
-
-def _recent(rows: list[dict]) -> list[dict]:
-    """Newest rows only, inside the days window; rows with no readable time are kept
-    only when they are among the newest."""
-    cut = _now() - _cfg("days") * 86400
-    out = []
-    for r in rows[-_cfg("max_rows"):]:
-        try:
-            ts = datetime.strptime(r["t"], "%Y-%m-%d %H:%M:%S").timestamp()
-        except (KeyError, ValueError, TypeError):
-            out.append(r)
-            continue
-        if ts >= cut:
-            out.append(r)
-    return out
-
-
-def _row_ok(r: dict, tools: frozenset) -> list[tuple[str, dict]] | None:
-    """A clean, finished, single-action row of an allowed tool -> its (tool, args)."""
-    if not str(r.get("outcome") or "").startswith("done"):
-        return None
-    if r.get("source") in ("wake", "owner") or r.get("answering") or r.get("second_try"):
-        return None
-    heard = _clean_heard(r.get("heard"))
-    if not heard:
-        return None
-    other = _clean_heard(r.get("heard_2"))
-    if other and _norm(other) != _norm(heard):
-        return None                            # the two hearings disagree: not a clean phrase
-    steps = _steps({"tool": r.get("tool"), "args": r.get("args")})
-    if len(steps) != 1 or steps[0][0] not in tools:
-        return None
-    tool, args = steps[0]
-    if tool == "app_control":
-        try:
-            from .habits import safe_controls
-            if args.get("action") not in safe_controls():
-                return None
-        except Exception:
+        if act not in ("play", "pause", "next", "previous", "mute", "unmute"):
             return None
-    return steps
-
-
-def _phrases(rows: list[dict], tg: list[dict]) -> tuple[dict[str, Counter], Counter]:
-    """(label -> Counter of the words he used, Counter of every clean phrase), Telegram
-    typing counted double (those are exact words)."""
-    by_label: dict[str, Counter] = {}
-    every: Counter = Counter()
-    for weight, group in ((1, _recent(rows)), (2, tg)):
-        for r in group:
-            steps = _row_ok(r, SUGGEST_TOOLS)
-            if not steps:
-                continue
-            said = _clean_heard(r.get("heard"))
-            if not _ok_text(said):
-                continue
-            every[said] += weight
-            lab = _label(*steps[0])
-            if lab:
-                by_label.setdefault(lab, Counter())[said] += weight
-    return by_label, every
-
-
-def _book() -> dict[str, str]:
-    """label -> the words he most often used for it (built with the keyboard, once)."""
-    if _home["at"] is None:
-        home_keyboard()
-    return _home.get("book") or {}
-
-
-def _phrase_for(label: str) -> str | None:
-    """A command text for a patterns label ("play Liked Songs on Spotify")."""
-    low = label.lower()
-    if low.startswith("exit full screen"):
-        return P["nfs"][1]
-    if low.startswith("full screen"):
-        return P["fs"][1]
-    if label in _STATIC_PHRASE:
-        return _STATIC_PHRASE[label]
-    if label in _GENERIC_LABELS:
+        if act in ("play", "pause") and app:
+            return f"{act.title()} {app}"
+        return "Resume" if act == "play" else act.title()
+    if tool == "volume":
+        if arg("direction") in ("up", "down"):
+            return f"Volume {arg('direction')}"
+        return f"Set volume to {arg('level')}" if arg("level").isdigit() else None
+    if tool == "scroll":
+        return f"Scroll {arg('direction')}" if arg("direction") in ("up", "down") else None
+    if tool == "open_app" and app:
+        return f"Open {app} on screen {screen}" if screen else f"Open {app}"
+    if tool == "window" and act == "move" and screen:
+        return f"Move {app or 'this'} to screen {screen}"
+    if tool == "move_windows" and screen:
+        what = "everything" if arg("which") == "all" else arg("name")
+        return f"Move {what} to screen {screen}" if what else None
+    if tool == "primary_monitor" and screen:
+        return f"Make screen {screen} primary"
+    if tool == "app_control":
+        return {"full_screen": "Full screen", "exit_full_screen": "Exit full screen",
+                "next_episode": "Next episode"}.get(act)
+    if tool == "next_episode":
+        return "Next episode"
+    if tool == "spotify_resume":
+        return "Play Spotify"
+    if tool == "spotify_play" and query:
+        return "Play my liked songs" if query.lower() == "liked songs" else f"Play {query} on Spotify"
+    if tool == "netflix_open":
+        return f"Play {query} on Netflix" if query else "Open Netflix"
+    if tool == "youtube_play" and query:
+        return f"Play the newest {query} video" if args.get("newest") else f"Play {query} on YouTube"
+    if tool in ("streaming", "appletv"):
+        site = arg("site").lower()
+        site = {"prime": "Prime Video", "hotstar": "JioHotstar", "": "Apple TV"}.get(site, site.title())
+        if arg("op") == "pause":
+            return f"Pause {site}"
+        if arg("op") in ("play", "play_title"):
+            return f"Play {query} on {site}" if query else f"Play {site}"
         return None
-    said = _book().get(label)
-    if said and _ok_text(said):
-        return said
-    if _LABEL_OK.match(label) and _ok_text(label):
-        return label
+    if tool == "phone_scene" and args.get("scene") in _SCENES:
+        verb = "Close" if arg("state").lower() == "off" else "Open"
+        return f"{verb} {_SCENES[args['scene']]}"
+    if tool == "audio_output" and arg("device"):
+        return f"Switch the speaker to {arg('device')}"
+    if tool == "brightness" and isinstance(args.get("step"), (int, float)):
+        return "Brightness up" if args["step"] > 0 else "Brightness down"
+    if tool == "start_second_brain":
+        return "Open Second Brain"
+    if tool == "guardian" and args.get("ask") == "next":
+        return "What's next"
     return None
 
 
-def _last_label(last: dict) -> str | None:
-    st = _steps(last)
-    return _label(*st[-1]) if st else None
+def _steps(row: dict) -> list[tuple[str, dict]]:
+    tool = row.get("tool")
+    args = row.get("args") if isinstance(row.get("args"), dict) else {}
+    if tool == "steps":
+        return [(s.get("tool"), dict(s.get("args") or {})) for s in args.get("steps") or []
+                if isinstance(s, dict)]
+    return [(tool, args)]
 
 
-def _pattern_next(last: dict) -> list[str]:
+def _done(when: float, row: dict) -> list[tuple]:
+    out = []
+    hour = datetime.fromtimestamp(when).hour
+    for tool, args in _steps(row):
+        if tool not in _NO_ACTION:
+            text = _say(tool, args)
+            out.append((when, hour, tool, text if text and len(text) <= 40 and _ok_text(text) else None))
+    return out
+
+
+def _uses(rows: list[dict]) -> list[tuple]:
+    """The commands that worked, from command-log or Telegram rows."""
+    out = []
+    for r in rows:
+        outcome = str(r.get("outcome") or "")
+        if not outcome.startswith("done") or _FAILED.search(outcome) or r.get("answering") \
+                or r.get("source") in ("wake", "owner"):
+            continue
+        try:
+            when = datetime.strptime(str(r["t"])[:19], "%Y-%m-%d %H:%M:%S").timestamp()
+        except (KeyError, ValueError):
+            continue
+        out += _done(when, r)
+    return out
+
+
+def _added(path: Path) -> list[dict]:
+    """The command-log rows written since the last look (all of them the first time)."""
     try:
-        from . import patterns
-        lab = _last_label(last)
-        if not lab:
-            return []
-        got = patterns.next_after(_table(), lab)
-        phrase = _phrase_for(got[0]) if got else None
-        return [phrase] if phrase else []
-    except Exception:
-        log.debug("tg_buttons: patterns failed", exc_info=True)
+        with open(path, "rb") as f:
+            if f.seek(0, 2) < _S["pos"]:
+                _S["pos"] = 0                          # rotated: a new file
+            f.seek(_S["pos"])
+            data = f.read()
+    except OSError:
         return []
+    data = data[:data.rfind(b"\n") + 1]                # a half-written line waits
+    _S["pos"] += len(data)
+    rows = []
+    for line in data.decode("utf-8", "replace").split("\n"):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and not titlemask.hid(row):
+            rows.append(row)
+    return rows
 
 
-def _by_time() -> list[str]:
-    try:
-        from . import patterns
-        data = _table()
-        band = patterns.band(datetime.fromtimestamp(_now()).hour)
-        counter = (data.get("by_time") or {}).get(band) or {}
-        out = []
-        for lab, n in Counter(counter).most_common(8):
-            if n < patterns.MIN_COUNT or patterns._REACTIVE.match(lab):
+def _history() -> list[tuple]:
+    """His uses, oldest first. The files are read once, then only what the log gained."""
+    new: list[tuple] = []
+    if _S["uses"] is None:
+        _S["uses"] = []
+        if _S["rows"] is not None or _S["tg"] is not None:
+            new = _uses((_S["rows"] or []) + (_S["tg"] or []))
+        else:
+            d = Path(_S["data_dir"] or DATA_DIR)
+            _S["log"] = d / "command_log.jsonl"
+            new = _uses(read_jsonl(d / "command_log.jsonl.1")
+                        + telegram_rows(read_log_lines(d)))
+    if _S["log"]:
+        new += _uses(_added(_S["log"]))
+    if new:
+        _S["uses"] += new
+        _S["uses"].sort(key=lambda u: u[0])
+        del _S["uses"][:-_cfg("max_rows")]
+    return _S["uses"]
+
+
+# ---- the ranking ----------------------------------------------------------------------
+
+_PAIRS = [("full screen", "Exit full screen"), ("volume up", "Volume down"),
+          ("scroll down", "Scroll up"), ("brightness up", "Brightness down"),
+          ("open popcorn", "Close popcorn"), ("open cinema", "Close cinema"),
+          ("open jukebox", "Close jukebox")]
+_PLAYING = ("spotify_play", "spotify_resume", "youtube_play", "netflix_open", "next_episode",
+            "video", "pick_video", "pick_song", "playlist_song")
+_SITES = ("netflix", "spotify", "youtube", "prime video", "jiohotstar", "apple tv")   # "play X" resumes
+_FILL = ["Pause", "Resume", "Next", "Volume up", "Volume down", "What's next"]
+
+
+def _natural(tool: str, text: str) -> list[str]:
+    """What goes with an action, whether or not he has a habit of it yet."""
+    low = text.lower()
+    if tool == "timer":
+        return ["Timer left", "Cancel the timer"]
+    if low.startswith("pause"):
+        return ["Play" + text[5:] if low[6:] in _SITES else "Resume"]
+    if low.startswith(("play ", "resume", "next", "previous")) or \
+            tool in _PLAYING and not low.startswith("open "):
+        return ["Pause", "Next episode" if "netflix" in low else "Next"]
+    if tool == "move_windows" and low:
+        return ["Put them back"]
+    for a, b in _PAIRS:
+        if low in (a, b.lower()):
+            return [b if low == a else a[:1].upper() + a[1:]]
+    if low.startswith("open ") and low[5:] in _SITES:
+        return ["Play" + text[4:]]
+    return []
+
+
+def _rank() -> list[str]:
+    """The keyboard's command texts, best first."""
+    now = _now()
+    uses = _history()
+    often: Counter = Counter()
+    days: dict[str, set] = {}
+    last: dict[str, float] = {}
+    screens: Counter = Counter()
+    shown: dict[str, str] = {}
+    hour = datetime.fromtimestamp(now).hour
+    weights = []
+    for when, at, _, text in uses:
+        w = 0.5 ** ((now - when) / (HALF_LIFE_D * 86400))
+        weights.append(w)
+        if text:
+            key = text.lower()
+            shown[key] = text
+            days.setdefault(key, set()).add(datetime.fromtimestamp(when).toordinal())
+            last[key] = when
+            often[key] += w * (1 + SAME_HOUR * (abs((at - hour + 12) % 24 - 12) <= 2))
+            screens.update({n: w for n in re.findall(r"screen (\d)", key)})
+
+    habit = {k for k in often if len(days[k]) > 1 and now - last[k] <= HABIT_D * 86400}
+
+    related: list[str] = []
+    just = None
+    if uses and now - uses[-1][0] <= RELATED_S:
+        _, _, tool, text = uses[-1]
+        kind = text if tool == "open_app" else tool     # after Netflix is not after Claude
+        just = (text or "").lower()
+        # What he did next after this kind of action (the very same one counts triple).
+        then: Counter = Counter()
+        times: Counter = Counter()
+        repeats = before = 0
+        for i in range(1, len(uses)):
+            prev, cur = uses[i - 1], uses[i]
+            if cur[0] - prev[0] > NEXT_S or (prev[3] if tool == "open_app" else prev[2]) != kind:
                 continue
-            ph = _phrase_for(lab)
-            if ph:
-                out.append(ph)
-        return out
+            same = (prev[3] or "").lower() == just
+            before += same
+            if cur[3]:
+                key = cur[3].lower()
+                repeats += same and key == just
+                then[key] += weights[i] * (3 if same else 1)
+                times[key] += 1
+        if repeats >= 3 and repeats * 4 >= before:
+            related.append(just)                       # he often does it again
+            just = None
+        related += _natural(tool, text or "")
+        if text:
+            # The same action on the screen he uses most besides this one.
+            here = re.search(r"screen (\d)", text)
+            for n, _ in screens.most_common():
+                if here and n != here[1]:
+                    related.append(text[:here.start(1)] + n + text[here.end(1):])
+                    break
+            if text.startswith("Open "):               # what he plays there
+                there = " on " + text[5:].lower()
+                related += sorted((k for k in habit if k.endswith(there)), key=often.get,
+                                  reverse=True)[:2]
+        related += [k for k, _ in then.most_common() if times[k] > 1 and k in habit]
+
+    out: dict[str, str] = {}
+
+    def take(texts, limit: int) -> None:
+        for t in texts:
+            key = t.lower()
+            if len(out) >= limit:
+                return
+            if key != just and key not in out and _ok_text(t):
+                out[key] = shown.get(key, t)
+
+    take(related, _cfg("related_max"))
+    # "move this" is no use from the phone on its own: he can't see what is in front.
+    take((k for k, _ in often.most_common() if k in habit and not k.startswith("move this ")),
+         _cfg("home_max"))
+    if len(out) < _cfg("home_min"):                    # too little history (a new PC)
+        take(_FILL, _cfg("home_max"))
+    return [t[:1].upper() + t[1:] for t in out.values()]
+
+
+def home_keyboard() -> dict | None:
+    """The one reply keyboard, built from what he has done up to now. The texts are the
+    commands themselves. None only when off or broken."""
+    if not _S["on"]:
+        return None
+    try:
+        with _lock:
+            labels = _rank()
     except Exception:
-        log.debug("tg_buttons: by_time failed", exc_info=True)
-        return []
+        log.exception("tg_buttons: keyboard failed")
+        return None
+    rows: list[list[dict]] = []
+    for t in labels:
+        # Two to a row while both are short, so a phone never cuts one.
+        if rows and len(rows[-1]) == 1 and max(len(t), len(rows[-1][0]["text"])) <= 24:
+            rows[-1].append({"text": t})
+        else:
+            rows.append([{"text": t}])
+    rows.append([{"text": MOVE_LABEL}])                           # opens /move (a design rule)
+    return {"keyboard": rows, "resize_keyboard": True, "is_persistent": True}
 
-
-def _label_for(text: str) -> str:
-    low = text.strip().lower()
-    for lab, t in P.values():
-        if t.lower() == low:
-            return lab
-    return _short(text)
-
-
-# ---- after a command ------------------------------------------------------------------
 
 def after(text: str, reply: str, last: dict | None) -> dict | None:
-    """The inline keyboard to attach to the reply for a command, or None."""
+    """What to send with the reply for a command: the choices a question lists, else the
+    keyboard. `last` is what the Telegram command did (the command log never has those)."""
     if not _S["on"]:
         return None
     try:
         asked = options(reply) if reply else None
         if asked:
             return asked
-        if reply and reply.strip().endswith("?"):
-            return None                               # Jarvis asked something: no follow-ups
-        if not last or not last.get("ok", True):
-            return None
-        tool = last.get("tool")
-        if not tool or tool in ("ignore", "answer", "ask"):
-            return None
-        steps = _steps(last)
-        if not steps:
-            return None
-        ltool, largs = steps[-1]
-        seen: set[str] = set()
-
-        def pick(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
-            out = []
-            for label, cmd in pairs:
-                n = _norm(cmd)
-                if n and n not in seen and _ok_text(cmd):
-                    seen.add(n)
-                    out.append((label, cmd))
-            return out
-
-        said = _norm(text)
-        follow = []
-        if ltool in SUGGEST_TOOLS or ltool == "timer":
-            follow = pick([P[k] for k in _follow_keys(ltool, largs)])
-        again = []
-        paused = re.search(r"pause|mute", str(largs.get("action") or largs.get("op") or ""))
-        if (text or "").strip() and all(t in AGAIN_TOOLS for t, _ in steps) and not paused:
-            again = pick([("Again", text.strip())])
-        nxt = pick([(_label_for(ph), ph) for ph in _pattern_next(last) if _norm(ph) != said])
-        usual = pick([(_label_for(ph), ph) for ph in _by_time() if _norm(ph) != said])
-        room = _cfg("max_buttons")
-        items = follow[:max(1, room - len(again) - len(nxt))] + again + nxt
-        items = (items + usual)[:room]
-        return _inline(items)
+        if last and last.get("ok", True) and not _FAILED.search(reply or ""):
+            with _lock:
+                _history().extend(_done(_now(), last))
     except Exception:
         log.exception("tg_buttons: after failed")
-        return None
-
-
-# ---- his keyboard ---------------------------------------------------------------------
-
-def _build_home() -> dict | None:
-    cfg = _S["cfg"]
-    top = _S["top"]
-    book: dict[str, str] = {}
-    if top is not None:
-        every = Counter()
-        for x in top:
-            every[str(x if isinstance(x, str) else x[0])] += 1 if isinstance(x, str) else int(x[1])
-    else:
-        rows, tg = _read_history()
-        by_label, every = _phrases(rows, tg)
-        for lab, c in by_label.items():
-            book[lab] = sorted(c.items(), key=lambda kv: (-kv[1], len(kv[0])))[0][0]
-    _home["book"] = book
-    seen: set[str] = set()
-    picks: list[str] = []
-    for said, n in sorted(every.items(), key=lambda kv: (-kv[1], len(kv[0]))):
-        if n < cfg.get("home_min_uses", 2) and top is None:
-            continue
-        words = said.split()
-        if len(said) > 30 or len(words) > 5 or not _ok_text(said):
-            continue
-        if top is None and said.lower() in {t.lower() for t in picks}:
-            continue
-        key = _norm(said)
-        if key in seen:
-            continue
-        seen.add(key)
-        picks.append(said)
-        if len(picks) >= cfg["home_max"]:
-            break
-    if len(picks) < cfg["home_min"]:
-        return None
-    labels = [(_plain(p)[:1].upper() + _plain(p)[1:]) for p in picks]
-    rows_kb = [[{"text": t} for t in labels[i:i + 2]] for i in range(0, len(labels), 2)]
-    rows_kb.append([{"text": MOVE_LABEL}])                           # opens /move (a design rule)
-    return {"keyboard": rows_kb, "resize_keyboard": True, "is_persistent": True}
-
-
-def _rebuild_home() -> None:
-    try:
-        kb = _build_home()
-    except Exception:
-        log.exception("tg_buttons: home keyboard failed")
-        kb = None
-    with _lock:
-        _home.update(kb=kb, at=_now(), busy=False)
-
-
-def home_keyboard() -> dict | None:
-    """His most used safe commands as a persistent reply keyboard (labels are the command
-    text), or None without enough history. Cached; rebuilt at most every home_refresh_s,
-    in the background once a first one exists."""
-    if not _S["on"]:
-        return None
-    with _lock:
-        at = _home["at"]
-        fresh = at is not None and _now() - at < _cfg("home_refresh_s")
-        if fresh:
-            return _home["kb"]
-        if _home["busy"]:
-            return _home["kb"]
-        _home["busy"] = True
-        background = at is not None and not _S["sync"]
-    if background:
-        threading.Thread(target=_rebuild_home, daemon=True, name="tg-home").start()
-        return _home["kb"]
-    _rebuild_home()
-    return _home["kb"]
+    return home_keyboard()
 
 
 # ---- questions with choices -----------------------------------------------------------
@@ -848,7 +812,6 @@ def options(question: str) -> dict | None:
         if re.search(r"\bprofile\b", q, re.I):
             choices = [c for c in choices if not re.search(r"\bkids?\b", c, re.I)]
         try:
-            from .habits import safe_words
             choices = [c for c in choices if safe_words(c) and not _OPT_BAD.search(c)]
         except Exception:
             choices = []

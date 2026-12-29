@@ -605,6 +605,56 @@ def rewrite(text: str, ents: list[Entry], threshold: float = MATCH) -> tuple[str
     return (out if done else text), done
 
 
+# ---- which hearing names a thing that is really here (28 Dec 2026) ---------------------
+# "Open brief." / "Open race." / "Open bra": three hearings, three words, and no app of that
+# name; together they sound like Brave. An order that opens or moves something, and names
+# nothing known, is compared with the real names. Only such orders, and only when what comes
+# out is one this PC can do by itself (_can_do): never one that closes, sends or deletes.
+_NAMES_ONE = re.compile(
+    r"^(?P<verb>(?:(?:please|now|okay|ok|and|so|yes)\W+)*(?:open(?: up)?|launch|bring up|shift|move|"
+    r"(?:go|switch)(?: back| over)? to)) (?P<the>the |my )?(?P<name>.+?)"
+    r"(?P<rest>(?: (?:app|window))?(?: (?:in|on|to|into|onto) .+)?)[.!?]*$", re.I)
+_SURE = 0.6                   # the mean of three different hearings: brief / race / bra ~ Brave 0.62
+_AHEAD = 0.2                  # ... and so far before the next name
+_ALIKE = 0.5                  # another hearing's name for the same sound: "your box" / "jukebox"
+
+
+def _can_do(text: str) -> bool:
+    """Does the PC do this by itself, and is it only opening or moving something?"""
+    from . import extras, quicklane
+    tool, args = quicklane.decide(quicklane._IN_BROWSER.sub("", quicklane._norm(text))) or extras.match(text) or ("", None)
+    return tool == "open_app" or tool == "window" and (args or {}).get("action") in ("move", "front") or \
+        tool == "phone_scene" and str((args or {}).get("state")).lower() == "on"
+
+
+def settle(text: str, others: Iterable[str], names: Iterable[str]) -> str:
+    """The order in `text`, with the real name (names: the apps on this PC) that his hearings point to.
+    Unchanged when it is an order already, or when two names fit alike."""
+    from . import extras, quicklane, turn
+    whole = split_glued(text).strip()
+    here = _NAMES_ONE.match(whole)
+    orders = [m for m in (_NAMES_ONE.match(split_glued(t or "").strip()) for t in others) if m]
+    if not orders or quicklane.decide(whole) or extras.match(whole) or _can_do(whole):
+        return text
+    for m in orders:                          # another hearing has it whole
+        if here:
+            like = soundalike.score(here["name"], m["name"]) >= _ALIKE and \
+                not set(soundalike.words(m["name"])) <= set(soundalike.words(here["name"]))
+        else:                                 # "OpenAI in ...", or an order in other letters: two hearings must say so
+            like = len(orders) > 1 and (not soundalike.words(whole) or soundalike.score(whole, m.string) >= _ALIKE)
+        if like and not turn.one_sided(text, m.string) and not soundalike.differs(text, m.string) and \
+                not soundalike.same_spelling(text, m.string) and _can_do(m.string):
+            return m.string
+    said = [m["name"] for m in (here, *orders) if m]
+    if here is None or len({soundalike.code(s) for s in said}) < 3:
+        return text                           # two agree: that is what he said
+    near = sorted(((sum(soundalike.score(s, n) for s in said) / len(said), n) for n in names), reverse=True)[:2]
+    if not near or near[0][0] < _SURE or len(near) > 1 and near[0][0] - near[1][0] < _AHEAD:
+        return text
+    new = f"{here['verb']} {near[0][1]}{here['rest']}"
+    return new if _can_do(new) else text
+
+
 def misheard(found: list[Match]) -> list[Match]:
     """The matches whose heard words are not already the entry's spelling."""
     return [m for m in found if not soundalike.same_spelling(m.heard, m.entry.spoken)
@@ -697,22 +747,3 @@ def second_pass(wh, audio, text: str, memory=None, cfg: dict | None = None
     except Exception:
         log.debug("vocab: no second pass", exc_info=True)
         return text, ""
-
-
-def subscribed_channel(query: str, data: dict | None = None,
-                       threshold: float = 0.8) -> dict | None:
-    """His subscribed YouTube channel ({"name", "handle"}) that the words name ("things
-    school" -> Think School), when the name is most of the words; else None."""
-    if data is None and not _enabled:
-        return None
-    d = load() if data is None else data
-    chans = [c for c in d.get("youtube_channels", []) or []
-             if isinstance(c, dict) and c.get("name")]
-    ents = [Entry(_clean(c["name"]), "YouTube channel", spoken(c["name"])) for c in chans]
-    qw = soundalike.words(query)
-    for m in matches(query, ents, threshold):
-        if len(soundalike.words(m.heard)) * 2 >= len(qw):
-            for c in chans:
-                if _clean(c["name"]) == m.entry.name:
-                    return c
-    return None

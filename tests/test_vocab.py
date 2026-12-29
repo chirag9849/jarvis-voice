@@ -6,7 +6,6 @@ Made-up dictionaries in temp files only: nothing here reads data/, opens a socke
 Whisper, touches Brave / Spotify or the network. Deterministic and fast."""
 import json
 import tempfile
-import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,7 +13,7 @@ from unittest import mock
 
 import numpy as np
 
-from jarvis import brain, scribe, tools, vocab
+from jarvis import quicklane, scribe, vocab
 
 DATA = {
     "updated": "2026-11-18 06:30",
@@ -304,60 +303,6 @@ class SecondPass(Temp):
         self.assertEqual(vocab.second_pass(wh, self.AUDIO, t, self.MEM), (t, ""))
 
 
-class BrainSees(Temp):
-    def decide(self, text, alt=None):
-        b = brain.Brain.__new__(brain.Brain)
-        b.cfg = {}
-        seen = {}
-
-        def ask(prompt, t, **kw):
-            seen.update(prompt=prompt, text=t, **kw)
-            return "ignore", {}
-        b._ask_model = ask
-        mem = SimpleNamespace(known_names=lambda: NAMES, names_for_prompt=lambda: NAMES,
-                              as_prompt=lambda: "(nothing saved yet)")
-        b.decide(text, mem, alt=alt)
-        return seen
-
-    def test_misheard_name_fixed_and_dictionary_line(self):
-        seen = self.decide("search YouTube for angry change highlights",
-                           alt="search on YouTube for Andre Ginge highlight")
-        self.assertEqual(seen["text"], "search YouTube for Angry Ginge highlights")
-        self.assertEqual(seen["second"], "search on YouTube for Angry Ginge highlight")
-        self.assertIn("Names from the user's own dictionary", seen["prompt"])
-        self.assertIn("Angry Ginge", seen["known"])
-
-    def test_talk_unchanged_and_no_line(self):
-        seen = self.decide("The Davis Cup Final is on tonight.")
-        self.assertEqual(seen["text"], "The Davis Cup Final is on tonight.")
-        self.assertNotIn("own dictionary", seen["prompt"])
-
-    def test_off_is_untouched(self):
-        vocab.enable(False)
-        seen = self.decide("search YouTube for angry change highlights")
-        self.assertEqual(seen["text"], "search YouTube for angry change highlights")
-        self.assertNotIn("own dictionary", seen["prompt"])
-
-
-class Subscriptions(Temp):
-    def test_his_channel_wins_without_asking_youtube(self):
-        self.assertEqual(vocab.subscribed_channel("things school")["handle"], "@ThinkSchool")
-        self.assertIsNone(vocab.subscribed_channel("how to make paneer tikka"))
-        self.assertIsNone(vocab.subscribed_channel("play the latest video"))
-        with mock.patch.object(tools.requests, "get",
-                               side_effect=AssertionError("no network")):
-            self.assertEqual(tools._youtube_channel("things school"),
-                             "https://www.youtube.com/@ThinkSchool/videos")
-
-    def test_off_asks_youtube_as_before(self):
-        vocab.enable(False)
-        self.assertIsNone(vocab.subscribed_channel("things school"))
-        r = SimpleNamespace(text="<html>nothing</html>")
-        with mock.patch.object(tools.requests, "get", return_value=r) as get:
-            self.assertIsNone(tools._youtube_channel("things school"))
-        get.assert_called_once()
-
-
 # His Spotify songs and artists (2026-11-18 10:45): many titles are plain English.
 MUSIC = dict(DATA, spotify_top=DATA["spotify_top"] + [
     {"title": "Like That", "artists": ["Future", "Metro Boomin"]},
@@ -463,6 +408,45 @@ class Refresh(unittest.TestCase):
         self.assertEqual(out["youtube_channels"], old["youtube_channels"])
         self.assertEqual(out["spotify_artists"], ["x", "Z", "Y"])
         self.assertIn("updated", out)
+
+
+class Settle(unittest.TestCase):
+    """28 Dec 2026: three hearings, three words, none an app: together they name the one that is here."""
+    APPS = ["Inkscape", "Audacity", "Discord", "Notepad", "File Explorer"]
+
+    def setUp(self):
+        was = quicklane._ON, quicklane._NAMES, quicklane._OUTPUTS
+        self.addCleanup(quicklane.enable, *was)
+        quicklane.enable(True, names=lambda: self.APPS)
+
+    def settle(self, text, *others, names=None):
+        return vocab.settle(text, others, names or self.APPS)
+
+    def test_the_real_name(self):
+        self.assertEqual(self.settle("Open ink skip.", "Open in cape.", "Open inks cave."), "Open Inkscape")
+
+    def test_the_hearing_that_has_it(self):
+        self.assertEqual(self.settle("Shift ink scrape to monitor two.", "Shift Inkscape to monitor two."),
+                         "Shift Inkscape to monitor two.")
+
+    def test_an_order_stays(self):
+        for text, *others in (("Open Notepad.", "Open Discord.", "Open Discord"),
+                              ("Open Google.", "Open Discord.", "Open Discord")):
+            self.assertEqual(self.settle(text, *others), text)
+
+    def test_never_an_order_that_acts_for_good(self):
+        for text, *others in (("Close ink skip.", "Close in cape.", "Close inks cave."),
+                              ("Open ink skip.", "Close Inkscape.", "Delete Inkscape."),
+                              ("Send ink skip.", "Open Inkscape."), ("Buy ink skip", "Buy Inkscape")):
+            self.assertEqual(self.settle(text, *others), text)
+
+    def test_doubt_changes_nothing(self):
+        for text, *others in (("Open ink skip.", "Don't open Inkscape."), ("Open ink skip.", "Open Inkscape when this ends."),
+                              ("Shift ink scrape to monitor two.", "Shift Inkscape to monitor three."),
+                              ("Open the pod bay.", "Open a sandwich."), ("I want a loan.", "Open Discord.", "open discord")):
+            self.assertEqual(self.settle(text, *others), text)
+        self.assertEqual(self.settle("Open ink skip.", "Open in cape.", "Open inks cave.", names=["Inkscape", "Ink Scape 2"]),
+                         "Open ink skip.")
 
 
 if __name__ == "__main__":

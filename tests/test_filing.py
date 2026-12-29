@@ -9,8 +9,7 @@ import types
 import unittest
 from unittest import mock
 
-from jarvis import control_gate, control_talk, extras, filing, files, learnlocal, selflearn, stage, \
-    tools, usefolder
+from jarvis import control_gate, control_talk, extras, filing, files, stage, tools, usefolder
 from jarvis.tools import Failed, Question
 
 BACK = ("move_windows", {"which": "back"})
@@ -548,8 +547,6 @@ class Tabs(unittest.TestCase):
 class Lists(unittest.TestCase):
     def test_registered(self):
         self.assertLess(extras.MODULES.index("usefolder"), extras.MODULES.index("filing"))
-        self.assertIn("move_file", learnlocal.NEVER_LOCAL)
-        self.assertIn("move_file", selflearn.NEVER)
         self.assertIn("move_file", control_talk.TO_CLAUDE)
         self.assertEqual(control_gate.TOOLS["move_file"], control_gate.UNDOABLE)
 

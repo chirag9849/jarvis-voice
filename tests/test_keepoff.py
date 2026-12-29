@@ -53,7 +53,7 @@ class Dots(unittest.TestCase):
     def test_a_pill_steps_up_from_the_box_and_back(self):
         w = FakeWorld(SCREENS)
         d = overlay.OtherScreens(w)
-        d.open(2, "glass")
+        d.open(2, "sui")
         d.tick(0.0, 1.0)
         (_, size, x, y), other = w.drawn[0], w.drawn[1]
         w.drawn.clear()

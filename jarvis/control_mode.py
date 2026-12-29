@@ -29,16 +29,13 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 
-from . import control_job, control_meant, control_order, control_stop, control_words
+from . import control_order, control_stop, control_words
 
 DEFAULTS = {
     "enabled": False,
     # One conversation with Claude for the whole session (jarvis.control_talk): it remembers,
     # answers in the box and asks. false: every request on its own, as before.
     "conversation": True,
-    "answer_model": "",        # a stronger model for what it reads on screen; "" = Haiku
-    "switches": "",            # how Claude is asked, "" = control_brain.SWITCHES; "check=off", or "old" for all of them off
-    "brain": "claude",         # or local_first / local: a model on this PC (jarvis.control_local)
     "asks": "careful",         # "few": only the riskiest steps wait for "allowed" (jarvis.control_tier)
     # Over PC sound: 0 = one "Hey Jarvis" per command. Above 0, one opens a run of commands
     # that ends after this long without a request (8 was the plan; nothing has shown yet
@@ -69,9 +66,6 @@ DEFAULTS = {
     "limit_rs": 0.0,           # ... for whoever wants one: over it this month Claude isn't asked. 0 = none, as he wants it
     "cached_tabs": False,      # try Brave's tab strip in one cached call, used only when equal and faster (tab_cached)
     "utterance_s": 30.0,       # sound kept for one piece of speech, at most
-    "socket_s": 600.0,         # a cloud connection is renewed at this age (at a silence)
-    "socket_max_s": 840.0,     # ... and even in the middle of a sentence at this one
-    "retry_s": 20.0,           # after a network error: local hearing for this long, doubling
 }
 
 
@@ -105,9 +99,6 @@ class Request:
     closed: bool = False       # can't sensibly go on, so it may start on live text
 
 
-SORT_S = 3.0                   # a new order: so long a running job waits to hear whether it belongs to it (Task.sorted)
-
-
 @dataclass
 class Task:
     id: int
@@ -130,12 +121,7 @@ class Task:
     fixes: bool = False        # it changed the request that ran, which was cut short for it
     info: object = None        # Heard.info
     heard: Heard | None = None # the words as they were heard, while the rest of them may still come
-    job: object = None         # control_job.Job, once it is under way: a long one can stand still (Session.jobs)
-    sorted: bool = False       # it is known whether it can be done beside what runs, or belongs to it
-    stopped: bool = False      # the order that ran was ended for it (drop_current)
     born: float = field(default_factory=time.monotonic)
-    holds: list = field(default_factory=list)    # orders that stand still until Claude knows which one these words are about
-    stepped: float = 0.0       # when its last step began
 
 
 @dataclass(frozen=True)
@@ -558,10 +544,8 @@ class Session:
         self.current: Task | None = None
         self.waiting: list[Task] = []
         self.beside: dict[int, Task] = {}
-        self.jobs: list[Task] = []           # long ones that stand still between two steps while others run (halt, next)
         self.last: Task | None = None        # the last finished one ("no, the other one")
         self._half: Heard | None = None
-        self._told: Heard | None = None      # the half that Claude said is one (incomplete)
         self._stopped = ""                   # what he stopped and may still take up again
         self.leaving = False                 # he said out behind an order: the mode ends when that is over
         self._run_until: float | None = None
@@ -579,7 +563,7 @@ class Session:
         return self._ids
 
     def _under_way(self) -> list[Task]:
-        return [t for t in (self.current, *self.beside.values(), *self.jobs) if t is not None]
+        return [t for t in (self.current, *self.beside.values()) if t is not None]
 
     # ---- LISTEN ----
 
@@ -668,41 +652,6 @@ class Session:
             return t
         return t if self.unfinished(t.words) and gap <= self.cfg["hold_s"] and self.gate(words) else None
 
-    def adds_to(self, gen: int, h: Heard) -> bool:
-        """Are these words the rest of the order `gen`, of which a step was done already ("the subscribe one I mean")?
-        By _went_on's rules, said within more_s of the order or of its last step, and only while nothing of it is past
-        taking back (Job.fixed). A long job gives way by itself (gives_way), and Claude hands words to it (join)."""
-        with self._lock:
-            t, words = self.current, after_name(h.text)
-            if t is None or t.gen != gen or t.state != "running" or not t.done or t.answer or t.quick or t.heard is None or \
-                    t.job is None or t.job.fixed or t.job.long() or self.gate is None or self._question is not None or \
-                    h.wake or h.at - max(t.heard.end, t.stepped) > self.cfg["more_s"]:
-                return False
-            return meaning(h.text)[0] in ("", "add", "correct") and len(plain(words).split()) > 1 and self.judge(words) is None and \
-                not self.room(words) and not control_meant.only_asks(words) and not any(control_stop.read(x) for x in h.hearings())
-
-    def added(self, gen: int) -> Task | None:
-        """What he said next, while the order `gen` runs, if it is the rest of that one."""
-        with self._lock:
-            t = self.waiting[0] if self.waiting else None
-            return t if t is not None and t.state == "queued" and not (t.fixes or t.answer or t.quick) and t.heard is not None and \
-                self.adds_to(gen, t.heard) else None
-
-    def incomplete(self, gen: int) -> list[Do]:
-        """Claude says that these words stop half way: they wait for the rest, which may be here already."""
-        with self._lock:
-            t = self._of(gen)
-            if t is None or t.heard is None:
-                return []
-            rest = self.waiting[0] if self.waiting else None
-            if rest is not None and rest.state == "queued" and rest.heard is not None and not rest.fixes and \
-                    rest.heard.at - t.heard.end <= self.cfg["hold_s"]:
-                rest.words, rest.alt = f"{t.words} {rest.words}", ""
-                rest.key, rest.quick, rest.heard = ("words", plain(rest.words)), False, replace(rest.heard, at=t.heard.at)
-                return []
-            self._half = self._told = replace(t.heard, text=t.words)
-            return [Do("box", f"{t.words} ...")]
-
     def _wants_normal(self, h: Heard) -> bool:
         """"Go back to normal", "ab sunna band karo": the mode by what it is, with no other thing in the line."""
         return control_stop.normal_again(after_name(h.text)) or any(
@@ -753,9 +702,8 @@ class Session:
         if "doubt" in kinds and (control_stop.read(after_name(h.text)) == "stop" or self._taken_back(h) is None or not self._own_order(h)):
             # "Stop the blender" while a message goes out: stop first, then Claude hears what he said.
             words = after_name(h.text)
-            one = self._one_of(h)
             return self._give_way(self._task(words, Request(key=("words", plain(words)), window="?"), h,
-                                             after_name(h.alt), fixes=True), one is None, one)
+                                             after_name(h.alt), fixes=True), True)
         if own:
             return self._talk(h, "", own=True) if self.gate is not None else self._new(h, after_name(h.text))
         if label == "stop":
@@ -825,15 +773,15 @@ class Session:
             self._over(old)
         self._question = self._half = None
         if hold:
-            for w in (*self.waiting, *self.jobs):
+            for w in self.waiting:
                 w.state = "waiting"
         self.waiting.insert(0, t)
         return out + [Do("run")]
 
     def held(self) -> str:
         """What waits for his "continue" while nothing runs, in a line for the box, or ""."""
-        behind = [t.state for t in (*self.waiting, *self.jobs)]
-        return "" if self.current is not None or "waiting" not in behind or "queued" in behind or "halted" in behind else self._left("").strip()
+        behind = [t.state for t in self.waiting]
+        return "" if self.current is not None or "waiting" not in behind or "queued" in behind else self._left("").strip()
 
     def _own_order(self, h: Heard) -> bool:
         """"Stop, message Riya instead": a part of it asks for something else, and the queue goes on after it."""
@@ -887,8 +835,7 @@ class Session:
             self.waiting.insert(0, t)
             return [Do("answer", t.words, t), Do("run")]
         if label != "resume" and self.unfinished(words) and len(plain(words).split()) <= 2:
-            # "Open the", "play": no order yet. Anything longer goes to Claude at once, which says so when it
-            # is only half of one (incomplete); "go on" is all of it.
+            # "Open the", "play": no order yet. Anything longer goes to Claude at once; "go on" is all of it.
             if not self._mine(h) and not _long_cut(words):
                 return None
             self._half = Heard(words, h.at, h.end, wake=h.wake, pc_sound=h.pc_sound,
@@ -913,7 +860,7 @@ class Session:
 
     def _taken_back(self, h: Heard) -> Task | None:
         """The task that these words take back, or None (takes_back)."""
-        tasks = [t for t in (self.current, *reversed(list(self.beside.values())), *reversed(self.jobs), *self.waiting) if t is not None]
+        tasks = [t for t in (self.current, *reversed(list(self.beside.values())), *self.waiting) if t is not None]
         if not tasks or tasks[0] in self.waiting:
             return None                          # nothing runs yet
         judge = self.judge
@@ -928,14 +875,6 @@ class Session:
             return max(tasks, key=lambda t: len(said & set(plain(t.words).split())))     # the first of equals
         return None
 
-    def _one_of(self, h: Heard) -> Task | None:
-        """"Stop the hotels one" while several are under way, a long job among them: the one that he names and no
-        other. The rest go on. None: all of them may be meant."""
-        said = {w for x in map(after_name, h.hearings()) for w in control_stop.about_it(x)} - _SMALL
-        live = self._under_way()
-        hit = [t for t in live if said & set(plain(t.words).split())]
-        return hit[0] if len(hit) == 1 and len(live) > 1 and any(t.job is not None and t.job.long() for t in live) else None
-
     def _take_off(self, off: Task, h: Heard) -> list[Do]:
         words, alt = after_name(h.text), after_name(h.alt)
         if off in self.waiting:
@@ -945,121 +884,12 @@ class Session:
                 return out                       # else what he orders beside it isn't lost
             return out + self._take(words, Request(key=("words", plain(words)), window="?"), h, alt=alt)
         if not self._mine(h) and meaning(h.text)[0] != "correct":        # nothing else in it for Jarvis
-            if off is self.current and not self.jobs:
-                return self._stop()
-            return [*self._end_beside(off), Do("box", f"Stopped: {off.words}"), Do("run")] if off.job is not None and off.gen not in self.beside \
-                else self._end_beside(off)
+            return self._stop() if off is self.current else self._end_beside(off)
         # The running one ends, and what he says about it comes first.
         t = self._task(words, Request(key=("words", plain(words)), window="?"), h, alt, fixes=True)
-        if self._which(h, off):
-            return self._hold_all(t)
-        return self._give_way(t, not (self._own_order(h) or self._one_of(h) is off), off)
-
-    def _which(self, h: Heard, off: Task) -> bool:
-        """Several are under way, long jobs, and his words name none of them ("that trip is off"): it isn't known which."""
-        said = {w for x in map(after_name, h.hearings()) for w in control_stop.about_it(x)} - _SMALL
-        live = self._under_way()
-        return len(live) > 1 and all(t.job is not None and t.job.long() and t.gen not in self.beside for t in live) and \
-            not said & set(plain(off.words).split())
-
-    def _hold_all(self, t: Task) -> list[Do]:
-        """None of them does anything more until Claude has read his words and said which one ends (stop_running)."""
-        if self.current is not None:
-            self.current.state = "paused"        # it halts before its next step, see gives_way
-        t.holds = [w for w in (*self._under_way(), *self.waiting)]
-        for w in (*self.waiting, *self.jobs):
-            w.state = "waiting"
-        self._question = self._half = None
-        self.waiting.insert(0, t)
-        return [Do("run")]
-
-    def let_on(self, t: Task) -> list[Do]:
-        """It is known now: the others go on."""
-        with self._lock:
-            held, t.holds = t.holds, []
-            for w in held:
-                if w.state == "waiting":
-                    w.state = "halted" if w in self.jobs else "queued"
-                elif w.state == "paused" and w is self.current:
-                    w.state = "running"
-            return [Do("run")] if held else []
-
-    def several(self) -> bool:
-        """More than one long job is under way."""
-        with self._lock:
-            return sum(t.job is not None and t.job.long() for t in (*self.jobs, self.current) if t is not None) > 1
-
-    def drop_current(self) -> list[Do]:
-        """The conversation found that he doesn't want the running one any more: the next
-        one starts."""
-        with self._lock:
-            t = self.current
-            if t is None:
-                return []
-            self.current, t.state = None, "over"
-            return [Do("cancel", gen=t.gen), Do("run")]
+        return self._give_way(t, not self._own_order(h), off)
 
     # ---- long jobs ----
-
-    def ready(self) -> Task | None:
-        """The long job whose turn it is, of the oldest ALIVE that don't wait for something."""
-        able = sorted((t for t in self.jobs if t.state == "halted" and not t.job.asleep), key=lambda t: t.id)
-        able = able[:control_job.ALIVE - (self.current is not None)]
-        return next((t for t in self.jobs if t in able), None)
-
-    def gives_way(self, gen: int, now: float) -> bool:
-        """Between two steps of the long job `gen`: does another order come first?"""
-        with self._lock:
-            t = self.current
-            if not self.on or t is None or t.gen != gen or t.job is None or self._question is not None:
-                return False
-            if any(w.state == "queued" and (w.sorted or w.answer or w.fixes or now - w.born > SORT_S) for w in self.waiting):
-                return True
-            return t.state != "paused" and now - max(t.job.since, t.job.began) > control_job.SLICE_S and self.ready() is not None
-
-    def halt(self, gen: int) -> bool:
-        """The running job stands still between two steps. False: it was stopped meanwhile."""
-        with self._lock:
-            t = self.current
-            if not self.on or t is None or t.gen != gen:
-                return False
-            t.state = "waiting" if t.state == "paused" else "halted"
-            self.current = None
-            self.jobs.append(t)
-            return True
-
-    def wake(self, gen: int, line: str) -> list[Do]:
-        """What a job waited for has come."""
-        with self._lock:
-            for t in self.jobs:
-                if t.gen == gen:
-                    t.job.line = line or "Nothing happened."
-                    return [Do("run")]
-            return []
-
-    def job(self, order=None, but: int = 0) -> Task | None:
-        """The long job with this number in Claude's list of orders; none given: the one that runs, else the newest."""
-        with self._lock:
-            all_ = [t for t in (*self.jobs, self.current) if t is not None and t.job is not None and t.gen != but]
-            return next((t for t in reversed(all_) if order is None or order == t.job.order), None)
-
-    def join(self, t: Task, said, order=None) -> bool:
-        """These words of his belong to a long job: it gets them at its next question."""
-        with self._lock:
-            to = self.job(order, t.gen)
-            if to is None or not to.job.add(said, t):
-                return False
-            to.words = f"{to.words}. {t.words}"
-            if t in self.waiting:
-                self.waiting.remove(t)
-                t.state = "over"
-            return True
-
-    def end_job(self, gen: int) -> list[Do]:
-        """Only this one of them ends."""
-        with self._lock:
-            t = next((t for t in self.jobs if t.gen == gen), None)
-            return self._end_beside(t) if t is not None else []
 
     def _points_at(self, h: Heard) -> Task | None:
         """"The second one": the request it is said about, or None."""
@@ -1183,7 +1013,7 @@ class Session:
             self.waiting.insert(0 if cur else len(self.waiting), t)
         else:
             self.waiting.append(t)
-        if cur is not None and cur.state == "paused" and not (cur.job is not None and cur.job.long()):     # (that one halts by itself)
+        if cur is not None and cur.state == "paused":
             # He goes on with something else: the paused one waits for "continue".
             gen = cur.gen
             self._park(cur)
@@ -1267,8 +1097,6 @@ class Session:
         self.beside.pop(t.gen, None)
         if t is self.current:
             self.current = None
-        if t in self.jobs:
-            self.jobs.remove(t)
         t.state = "over"
 
     def _end_beside(self, t: Task) -> list[Do]:
@@ -1277,14 +1105,14 @@ class Session:
 
     def runs(self) -> bool:
         """Is an order under way, or one of his waiting?"""
-        return bool(self.current or self.beside or self.waiting or self.jobs)
+        return bool(self.current or self.beside or self.waiting)
 
     def _busy(self) -> bool:
         return bool(self.runs() or self._question)
 
     def _held(self) -> bool:
         return self.current is not None and self.current.state == "paused" or \
-            any(t.state == "waiting" for t in (*self.waiting, *self.jobs))
+            any(t.state == "waiting" for t in self.waiting)
 
     def _stop(self, all_of_it: bool = False) -> list[Do]:
         """The task ends (with anything beside it); the rest waits for "continue", or is gone
@@ -1293,7 +1121,6 @@ class Session:
             out = [Do("cancel", "stop", gen=t.gen) for t in self._under_way()]
             for t in [*self._under_way(), *self.waiting]:
                 t.state = "over"
-            self.jobs.clear()
             self.current, self._question, self._half, self._early = None, None, None, None
             self._stopped = ""
             self.beside.clear()
@@ -1303,16 +1130,16 @@ class Session:
                [self.current, *self.beside.values()] if t is not None]
         if self.current is not None:
             self.current.state = "over"
-        elif not self.beside and self._question is None and self.waiting and not self.jobs:
+        elif not self.beside and self._question is None and self.waiting:
             self.waiting.pop(0)                  # nothing runs: the next one is meant
         self.current, self._question, self._half = None, None, None
         self.beside.clear()
-        for t in (*self.waiting, *self.jobs):
+        for t in self.waiting:
             t.state = "waiting"
         return out + [Do("box", self._left("Stopped."))]
 
     def _left(self, first: str) -> str:
-        left = [*self.waiting, *self.jobs]
+        left = self.waiting
         if not left:
             return first
         return (f"{first} Still waiting: {', '.join(t.words for t in left)}. "
@@ -1321,8 +1148,7 @@ class Session:
     def _drop_all(self) -> list[Do]:
         self.waiting.clear()
         self._stopped = ""
-        out = [d for t in list(self.jobs) for d in self._end_beside(t)]
-        out += self._stop()[:-1]
+        out = self._stop()[:-1]
         return out + [Do("box", "Everything is cancelled.")]
 
     def _pause(self, box: str) -> list[Do]:
@@ -1342,8 +1168,6 @@ class Session:
             self.current.state = "running"
         for t in self.waiting:
             t.state = "queued"
-        for t in self.jobs:
-            t.state = "halted"
         return [Do("run")]
 
     # ---- a simple request on live text ----
@@ -1353,7 +1177,7 @@ class Session:
         with nothing else going on; the final words keep it or undo it."""
         from . import turn
         if not self.on or self._early is not None or self.current is not None or \
-                self.waiting or self.jobs or self._half is not None or self._question is not None or \
+                self.waiting or self._half is not None or self._question is not None or \
                 not h.uid or not h.alt or not self._his_turn(h) or meaning(h.text)[0] or \
                 turn.unsure_words(h.text) or turn.unsure_words(h.alt):
             return []
@@ -1392,16 +1216,12 @@ class Session:
                     self._start(t)
                     self.current = t
                     return t
-            t = self.ready()
-            if t is not None:                    # the same run goes on (its gen stays)
-                self.jobs.remove(t)
-                self.current, t.state = t, "running"
-            return t
+            return None
 
     def _of(self, gen: int) -> Task | None:
         if self.current is not None and self.current.gen == gen:
             return self.current
-        return self.beside.get(gen) or next((t for t in self.jobs if t.gen == gen), None)
+        return self.beside.get(gen)
 
     def answering(self) -> bool:
         """Is his answer on its way? The question is gone then, and yet not unanswered."""
@@ -1411,7 +1231,7 @@ class Session:
     def idle(self) -> bool:
         """Nothing runs, is about to, or waits for the rest of his words."""
         with self._lock:
-            return self.current is None and not (self.beside or self.jobs) and self._half is None and self._question is None and \
+            return self.current is None and not self.beside and self._half is None and self._question is None and \
                 not any(t.state == "queued" for t in self.waiting)
 
     def asking(self) -> str:
@@ -1475,7 +1295,6 @@ class Session:
                 # It was already under way when he changed his mind.
                 return [Do("undo", undo=(undo,))] if undo is not None else []
             t.done.append(step)
-            t.stepped = time.monotonic()
             if undo is not None:
                 t.undo.append(undo)
             return []
@@ -1490,12 +1309,7 @@ class Session:
                 self.current, self.last = None, t
             else:
                 self._over(t)
-            if t.job is not None:                # what he added too late for it is an order of its own
-                late = [w for _, w in t.job.more() if w is not None]
-                for w in late:
-                    w.state, w.gen, w.job, w.sorted = "queued", 0, None, True
-                self.waiting[:0] = late
-            return [Do("run")] if any(w.state == "queued" for w in self.waiting) or self.ready() is not None else []
+            return [Do("run")] if any(w.state == "queued" for w in self.waiting) else []
 
     def asked(self, question: str, at: float, for_s: float = 0.0) -> None:
         """Jarvis asked him something (a choice, "allowed"). for_s: it waits this long."""
@@ -1519,11 +1333,7 @@ class Session:
                 self._question = None
                 out += [Do("no_answer"), Do("run")]
             half = self._half
-            if half is not None and half is self._told:
-                if now - half.end > self.cfg["hold_s"]:      # asked once already: it isn't sent again
-                    self._half = self._told = None
-                    out.append(Do("box", f"I only heard \"{after_name(half.text)}\". Say all of it again."))
-            elif half is not None:
+            if half is not None:
                 # One word can be a whole request; "open the" never is.
                 # A held line always ends: a line that ends in "me", "at 7" ("play Stay With
                 # Me", "remind me at 7") runs after the pause (bare_s); a cut-off one ("open
@@ -1589,79 +1399,3 @@ class Meter:
 
     def sent(self, seconds: float) -> None:
         self.seconds += seconds
-
-
-class Hearing:
-    """Sound to a cloud connection that is renewed without losing a word. Nothing is sent
-    while nobody speaks. `connect()` -> an object with send(block), commit() -> text and
-    close(); it or they may raise. Sound sent since the last commit is kept, so a connection
-    that ends in the middle of a sentence starts again from the sentence's beginning; when
-    there is no network the caller hears `audio()` locally."""
-
-    def __init__(self, connect, meter: Meter, cfg: dict | None = None, rate: int = 16000):
-        self.cfg = {**DEFAULTS, **(cfg or {})}
-        self.connect, self.meter, self.rate = connect, meter, rate
-        self._sock, self._born = None, 0.0
-        self._kept: list = []
-        self._sent = 0                       # how many of _kept this connection has
-        self._off_until, self._backoff = 0.0, self.cfg["retry_s"]
-        self.local = False                   # this utterance must be heard locally
-
-    def _drop(self) -> None:
-        sock, self._sock, self._sent = self._sock, None, 0
-        if sock is not None:
-            try:
-                sock.close()
-            except Exception:
-                pass
-
-    def _failed(self, now: float) -> None:
-        self._drop()
-        self.local = True
-        self._off_until = now + self._backoff
-        self._backoff = min(self._backoff * 2, 600.0)
-
-    def speech(self, block, now: float, cloud: bool = True) -> None:
-        """One block while someone speaks. cloud=False: keep it on the PC for now."""
-        if len(self._kept) * len(block) / self.rate >= self.cfg["utterance_s"]:
-            return                           # a TV talking for hours: nothing more is kept
-        self._kept.append(block)
-        if self.local or not cloud or now < self._off_until or not self.meter.may():
-            return
-        if self._sock is not None and now - self._born >= self.cfg["socket_max_s"]:
-            self._drop()                     # before the server cuts it: all of it again
-        try:
-            if self._sock is None:
-                self._sock, self._born = self.connect(), now
-            while self._sent < len(self._kept):
-                b = self._kept[self._sent]
-                self._sock.send(b)
-                self._sent += 1
-                self.meter.sent(len(b) / self.rate)
-        except Exception:
-            self._failed(now)
-
-    def end(self, now: float) -> str | None:
-        """The utterance is over: its cloud text, or None (hear audio() locally)."""
-        text = None
-        if self._sock is not None and not self.local and self._sent == len(self._kept):
-            try:
-                text = self._sock.commit()
-                self._backoff = self.cfg["retry_s"]
-            except Exception:
-                self._failed(now)
-        return text
-
-    def audio(self) -> list:
-        return list(self._kept)
-
-    def forget(self, now: float) -> None:
-        """The utterance is dealt with. An old connection is closed here, in the silence."""
-        self._kept, self._sent, self.local = [], 0, False
-        if self._sock is not None and now - self._born >= self.cfg["socket_s"]:
-            self._drop()
-
-    def idle(self) -> None:
-        """Nobody has spoken for a while: no connection stays open."""
-        if not self._kept:
-            self._drop()

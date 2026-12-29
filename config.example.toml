@@ -42,9 +42,6 @@ asks = "careful"           # "few": only what cannot be undone waits for "allowe
 calls = "wake"             # while you are in a call every order needs "Hey Jarvis"; "free": your words count there too
 pause_s = 0.0              # an order is over only after this much more silence than usual (0.7 gives time for a breath)
 more_s = 0.0               # what you add within this many seconds joins the order while nothing of it is done (3.0)
-brain = "claude"           # who decides: claude | local_first (a model on this PC, Claude when it fails or is slow) | local
-local_model = ""           # its .gguf file; "" = [llm] model_path (needs an NVIDIA GPU; unloaded while a game runs)
-local_slow_s = 4.0         # local_first: Claude takes the turn when there is no first step after this long
 
 [realtime]
 # Faster ways through a command (jarvis/realtime.py says what each does). All off; "on" takes only commit.
@@ -63,14 +60,11 @@ waste_rs_month = 30.0      # ask_early: rupees a month on unused answers, then i
 enabled = false            # owner-voice check; run voice setup first, then set true
 
 [llm]
-backend = "claude"         # "claude" (needs ANTHROPIC_API_KEY) or "local" (needs a model file)
 claude_model = "claude-haiku-5-5"
-claude_timeout = 8.0       # longest seconds one Claude call may take; the backup brain warms up at backup_warm_after_s (4 s) and answers if Claude has not by then
+claude_timeout = 8.0       # longest seconds one Claude call may take
 claude_fallback_url = ""   # optional second route when a network blocks api.anthropic.com: https://gateway.ai.cloudflare.com/v1/<account_id>/<gateway_name>/anthropic ("" = off)
 claude_fallback_stick_s = 1800   # after the fallback worked, keep using it this long, then try direct again
 claude_connect_timeout_s = 3.0   # with a fallback URL set: give up connecting directly after this long
-model_path = "models/Qwen3.5-9B-Q4_K_M.gguf"   # used when backend = "local"; not fetched by setup_models.py (download it yourself, ~5.4 GB, needs an NVIDIA GPU)
-backup = "off"             # the local backup brain answers when Claude can't: "off" | "on_demand" (needs an NVIDIA card; fetch it with setup_models.py --backup)
 names = []
 
 [cleanup]
@@ -85,7 +79,6 @@ min_age_days = 4
 position = "bottom"        # bottom | top
 screen = "active"          # active | mouse | primary
 width = 760
-font_size = 20
 hold_ms = 900
 opacity = 1.0
 margin = 28
@@ -143,13 +136,3 @@ speaker_boot_s = 15       # the speaker's own start-up + Bluetooth time: no seco
 # set enabled = true.
 enabled = false
 
-[followup]
-enabled = true             # an answer to Jarvis's question is read with the request it answers (false = off)
-ai_pick = true             # a reply close to a listed choice ("NBX YL" for "NBX-YL") that no free match settles goes to Claude (false = free match only)
-
-[askgate]
-enabled = false            # words with no command, question, name or number are ignored without a model call (off by default)
-shadow = true              # only logs what it would have ignored (scripts/askgate_week.py reads a week; false = no logging)
-
-[nearcmd]
-enabled = true             # a misheard command is repaired by sound to a phrase you often say (false = off)

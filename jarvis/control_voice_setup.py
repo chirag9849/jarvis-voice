@@ -25,7 +25,6 @@ from __future__ import annotations
 import argparse
 import logging
 import os
-import subprocess
 import threading
 import time
 from pathlib import Path
@@ -34,6 +33,7 @@ import numpy as np
 
 from . import control_voice as cv
 from . import micwatch
+from .autostart import _make_shortcut
 from .config import ROOT, load_config
 from .phrase_train import MISSES_TO_STOP, SHORTCUT_DIR, check_take, make_recorder, take_line
 
@@ -205,17 +205,10 @@ def make_shortcut() -> Path:
     """Desktop\\Jarvis_training\\Jarvis Control Voice Setup.lnk, as phrase_train makes its own."""
     SHORTCUT_DIR.mkdir(parents=True, exist_ok=True)
     lnk = SHORTCUT_DIR / f"{SHORTCUT_NAME}.lnk"
-    q = lambda p: str(p).replace("'", "''")          # noqa: E731
-    exe, ico = ROOT / ".venv" / "Scripts" / "pythonw.exe", ROOT / "assets" / "jarvis.ico"
-    ps = (f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{q(lnk)}'); "
-          f"$s.TargetPath = '{q(exe)}'; "
-          "$s.Arguments = '-m jarvis.control_voice_setup'; "
-          f"$s.WorkingDirectory = '{q(ROOT)}'; "
-          f"$s.IconLocation = '{q(ico)},0'; "
-          "$s.Description = 'Read 10 lines so only your voice can allow payments and "
-          "permanent deletes'; $s.Save()")
-    subprocess.run(["powershell", "-NoProfile", "-Command", ps], check=True,
-                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    _make_shortcut(lnk, ROOT / ".venv" / "Scripts" / "pythonw.exe", "-m jarvis.control_voice_setup", ROOT,
+                   ROOT / "assets" / "jarvis.ico",
+                   "Read 10 lines so only your voice can allow payments and "
+                   "permanent deletes")
     return lnk
 
 

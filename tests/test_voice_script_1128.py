@@ -6,7 +6,7 @@ import types
 import unittest
 from unittest import mock
 
-from jarvis import apphooks, brain, commands, extras, pccontrol, playlists, quicklane
+from jarvis import apphooks, commands, extras, pccontrol, playlists, quicklane
 from jarvis import tg_buttons as tb
 from test_tg_buttons import Base, decided
 
@@ -53,11 +53,10 @@ class PlaylistSongByVoice(unittest.TestCase):
     """Rules 86 and 87. Script lines 3 and 4."""
 
     def lane(self, said):
-        from jarvis import app, habits
+        from jarvis import app
         fake = types.SimpleNamespace(_extras_on=lambda: False)
-        with mock.patch.object(quicklane, "enabled", return_value=True), \
-                mock.patch.object(habits, "enabled", return_value=False):
-            return app.Jarvis._habit_lane(fake, said, said, None, {})
+        with mock.patch.object(quicklane, "enabled", return_value=True):
+            return app.Jarvis._quick_lane(fake, said, said, {})
 
     def test_a_named_song_is_decided_with_no_model(self):
         self.assertEqual(self.lane("Play Echo from my liked songs."),
@@ -65,22 +64,6 @@ class PlaylistSongByVoice(unittest.TestCase):
         tool, args = self.lane("Play Kesariya from my Hindi playlist.")
         self.assertEqual((tool, args["song"], args["list"]),
                          ("playlist_song", "Kesariya", "Hindi"))
-
-    def test_song_by_number_goes_to_the_list_not_a_search(self):
-        said = "Play the third song from my Hindi playlist."
-        # Not a song named "the third song" (decided with no model since 2026-12-25).
-        self.assertEqual(self.lane(said), ("pick_song", {"n": 3, "list": "hindi"}))
-        # Whatever Claude picks, the after-check makes it song 3 of that list.
-        for tool, args in (("spotify_play", {"query": "Hindi", "kind": "playlist"}),
-                           ("spotify_resume", {}),
-                           ("spotify_play", {"query": "third song", "kind": "track"}),
-                           ("playlist_song", {"song": "the third song", "list": "Hindi"})):
-            with self.subTest(tool=tool, args=args):
-                self.assertEqual(brain.sanity_check(said, tool, args),
-                                 ("pick_song", {"n": 3, "list": "hindi"}))
-        self.assertEqual(brain.sanity_check("Play the second song on my liked songs.",
-                                            "spotify_resume", {}),
-                         ("pick_song", {"n": 2, "list": "Liked Songs"}))
 
 
 class TelegramShutdown(unittest.TestCase):

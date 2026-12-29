@@ -167,7 +167,7 @@ def above_pc(mic: tuple[np.ndarray, np.ndarray],
     Returns {"above", "r", "lag_ms", "device", "pc_level"} or None when it can't tell.
     pc_level: how loud the PC's sound was at the mic in those frames (log10 power)."""
     mt, me = mic
-    keep = mt >= now - hist_s - tail_s
+    keep = (mt >= now - hist_s - tail_s) & (mt <= now)     # now may lie a moment back (jarvis.listen_after)
     mt, me = mt[keep], me[keep]
     if len(mt) < int((hist_s * 0.5 + tail_s) / FRAME_S):
         return None
@@ -218,12 +218,14 @@ class Loopback:
     """Loudness (mean square per 80 ms step, with monotonic times) of what each output
     device plays, and its speech-band loudness every 20 ms (Envelope)."""
     KEEP_S = 90.0
+    SOUND_S = 20.0               # the sound itself, kept this long for jarvis.listen_after
     CHECK_DEVICES_S = 5.0
 
     def __init__(self):
         self._lock = threading.Lock()
         self._steps: dict[str, deque] = {}
         self._env: dict[str, Envelope] = {}
+        self._sound: dict[str, deque] = {}     # (time, rate, samples)
         self.far = None          # jarvis.aec.FarQueue when the echo canceller is on
         self._sound_at = -1e9    # when an output device last had sound
         self.ok = False
@@ -249,13 +251,25 @@ class Loopback:
         with self._lock:
             return {name: e.series(since) for name, e in self._env.items()}
 
+    def sound(self, since: float) -> list[tuple[float, int, np.ndarray]]:
+        """What each output device played since then: (when last heard, rate, samples)."""
+        with self._lock:
+            got = [[c for c in q if c[0] > since] for q in self._sound.values()]
+        return [(g[-1][0], g[-1][1], np.concatenate([c[2] for c in g])) for g in got if g]
+
     def _add(self, d: _Device, mono: np.ndarray) -> None:
         hop = int(d.rate * STEP_S)
         with self._lock:
             env = self._env.get(d.name)
             if env is None or env.rate != d.rate:
                 env = self._env[d.name] = Envelope(d.rate)
-            env.add(mono, time.monotonic())
+            now = time.monotonic()
+            env.add(mono, now)
+            q = self._sound.setdefault(d.name, deque())
+            if mono.any():                       # silence isn't kept: six outputs are silent most of the day
+                q.append((now, d.rate, mono))
+            while q and q[0][0] < now - self.SOUND_S:
+                q.popleft()
         d.pending.append(mono)
         buf = np.concatenate(d.pending)
         n = len(buf) // hop

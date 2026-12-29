@@ -9,20 +9,16 @@ import time
 import unittest
 import wave
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
 
 from jarvis import app as app_mod
-from jarvis import inputwatch, guided, realtime, spend, timing, tools
-from jarvis.tools import Plan
+from jarvis import guided, realtime, tools
 from test_rewake import real_app
-from test_scribe_live import ListenerBase
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import mic_test  # noqa: E402
-import replay_speed  # noqa: E402
 
 
 class SwitchTest(unittest.TestCase):
@@ -200,98 +196,6 @@ def wav(path: Path, seconds=0.6):
         w.setsampwidth(2)
         w.setframerate(16000)
         w.writeframes((x * 32767).astype(np.int16).tobytes())
-
-
-class ReplayTest(ListenerBase):
-    def setUp(self):
-        super().setUp()
-        self.addCleanup(timing.disable)
-        self.addCleanup(realtime.force, None)
-        self.addCleanup(setattr, spend, "record", spend.record)
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.folder = Path(tmp.name)
-
-    def test_which_clips(self):
-        rows = []
-        for k, (more) in enumerate((
-                {"source": "habit"}, {"source": "model"}, {"outcome": "ignored"},
-                {"answering": "Which?"}, {"tool": "jarvis_shutdown"}, {"replaced": "x"},
-                {"args": {"message": "hi"}}, {"outcome": "failed: x"}, {"audio": "none"})):
-            r = {"audio": f"20261222-10000{k}-001", "tool": "media", "source": "model",
-                 "args": {"action": "pause"}, "outcome": "done", **more}
-            rows.append(r)
-            if r["audio"] != "none":
-                wav(self.folder / r["audio"][:8] / f"{r['audio']}.wav")
-        got = replay_speed.pick(rows, self.folder, 20)
-        self.assertEqual(sorted(c["kind"] for c in got), ["claude", "ignored", "local"])
-
-    def runner(self, tool="media", args=None, cost=0.0, **kw):
-        lis = self.make()
-        lis.vad = SimpleNamespace(
-            speech=False, reset=lambda: None, empty=lambda: True,
-            accept_waveform=lambda x: setattr(lis.vad, "speech", np.abs(x).max() > 0.1),
-            is_speech_detected=lambda: lis.vad.speech)
-        lis.online.text = "pause"
-        a = real_app()
-        a.scribe, a.whisper, a.listener = self.app.scribe, self.wh, lis
-        a.brain = None
-        a.command_in_flight = a.command_dropped = lambda *x: None
-        self.ran = []
-
-        def decide(text, hold, pending, entry, meta):
-            entry.update(tool=tool, args=args or {"action": "pause"}, source="model",
-                         outcome="done")
-            spend.record("anthropic", "m", {}, cost, "brain")
-            if tool != "ignore":
-                a._run_plan(Plan("x", lambda: self.ran.append(1)), text)
-        a._decide_and_act = decide
-        r = replay_speed.Runner(a, lis, say=lambda *x: None, **kw)
-        return r
-
-    def clip(self, kind="claude", args=None):
-        path = self.folder / "c.wav"
-        wav(path)
-        return {"id": "c", "path": path, "kind": kind, "tool": "media",
-                "args": args or {"action": "pause"}}
-
-    def test_a_clip_goes_through_and_no_action_runs(self):
-        r = self.runner()
-        t = time.monotonic()
-        row = r.one(self.clip(), "before")
-        self.assertGreater(time.monotonic() - t, 0.55)            # at speaking speed
-        self.assertEqual(self.ran, [])
-        self.assertEqual((row["judge"], row["source"], row["path"], row["result"]),
-                         ("right", "replay", "before", "unchecked"))
-        self.assertGreater(row["ms"]["effect"], row["ms"]["last_word"])
-        with self.assertRaises(RuntimeError):
-            inputwatch.own("key")                                 # the second net
-        self.assertEqual(r.one(self.clip(args={"action": "play"}), "before")["judge"], "wrong")
-        self.assertEqual(r.one(self.clip(kind="ignored"), "before")["judge"], "false act")
-
-    def test_missed(self):
-        self.assertEqual(self.runner("ignore").one(self.clip(), "before")["judge"], "missed")
-
-    def test_the_cap_stops_it_before_the_next_clip(self):
-        r = self.runner(cost=0.04, max_usd=0.10)
-        rows = r.run([(self.clip(), "before")] * 5, lambda row: None)
-        self.assertEqual(len(rows), 2)                # a third could cost 0.04 again
-        self.assertLessEqual(r.spent, 0.10)
-
-    def test_both_paths_back_to_back_in_a_random_order(self):
-        jobs = replay_speed.order([{"id": k} for k in range(30)], ["before", "after"])
-        self.assertEqual(len(jobs), 60)
-        firsts = {jobs[k][1] for k in range(0, 60, 2)}
-        self.assertEqual(firsts, {"before", "after"})
-        self.assertTrue(all(jobs[k][0] is jobs[k + 1][0] for k in range(0, 60, 2)))
-
-    def test_nothing_is_sent_without_run(self):
-        with mock.patch.object(replay_speed, "build") as build, \
-                contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(replay_speed.main([]), 0)
-        build.assert_not_called()
-        self.assertIn("Nothing was sent", out.getvalue())
-        self.assertIn("at most", out.getvalue())
 
 
 if __name__ == "__main__":

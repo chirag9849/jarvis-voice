@@ -7,15 +7,11 @@ the window in front, the key presses, the full-screen check, the eyes and the cl
 import unittest
 from unittest import mock
 
-from jarvis import browser, control, eyes, progress
+from jarvis import browser, control
 
 # The real functions, before any other test module fakes them.
 REAL_YOUTUBE_FULL_SCREEN = browser.youtube_full_screen
 REAL_FULL_SCREEN_WHEN_OPEN = control.full_screen_when_open
-
-BRAVE = 7
-VIDEO_URL = "youtube.com/watch?v=abc123"
-VIDEO_TITLE = "Some Video - YouTube - Brave"
 
 
 class Clock:
@@ -69,161 +65,6 @@ class Screen:
         self.presses.append((hwnd, list(mods), key, times, site))
         if self.takes_on is not None and len(self.presses) == self.takes_on:
             self.full = True
-
-
-def page(url=VIDEO_URL, title=VIDEO_TITLE, hwnd=BRAVE):
-    return {"win": Win(hwnd, title), "url": url}
-
-
-class YouTubeFullScreenTest(unittest.TestCase):
-    def run_yt(self, pages, screen, eyes_on=True, eyes_work=False, front=BRAVE,
-               press_error=None, wait_s=8.0):
-        """The real browser.youtube_full_screen with everything around it faked.
-        pages: what front_page returns, call after call (the last one repeats)."""
-        clock = Clock()
-        calls = {"n": 0}
-
-        def front_page():
-            i = min(calls["n"], len(pages) - 1)
-            calls["n"] += 1
-            p = pages[i]
-            if isinstance(p, Exception):
-                raise p
-            return p
-
-        def fallback(job, hwnd, check=None, page_ok=None, what="it"):
-            if eyes_work:
-                screen.full = True
-            return bool(check()), eyes.Result(ok=eyes_work)
-
-        press = mock.Mock(side_effect=press_error or screen.press)
-        fb = mock.Mock(side_effect=fallback)
-        say = mock.Mock()
-        ac = mock.Mock(return_value=None)
-        with mock.patch.object(browser, "front_page", side_effect=front_page), \
-                mock.patch.object(browser, "_youtube_session", return_value=None), \
-                mock.patch.object(control, "user32", FakeUser32(front)), \
-                mock.patch.object(control, "_is_full", side_effect=screen.is_full), \
-                mock.patch.object(control, "_focus_page") as focus, \
-                mock.patch.object(control, "_press", press), \
-                mock.patch.object(control, "app_control", ac), \
-                mock.patch.object(eyes, "get", return_value=object() if eyes_on else None), \
-                mock.patch.object(eyes, "fallback", fb), \
-                mock.patch.object(progress, "say", say):
-            out = REAL_YOUTUBE_FULL_SCREEN(wait_s=wait_s, sleep=clock.sleep,
-                                           clock=clock.monotonic)
-        ac.assert_not_called()                     # never the tab picked again
-        return out, {"press": press, "eyes": fb, "say": say, "focus": focus,
-                     "clock": clock}
-
-    def test_already_full_screen_presses_nothing(self):
-        out, c = self.run_yt([page()], Screen(full=True))
-        self.assertIsNone(out)
-        c["press"].assert_not_called()
-        c["eyes"].assert_not_called()
-
-    def test_already_full_screen_with_the_address_bar_hidden(self):
-        out, c = self.run_yt([page(url="")], Screen(full=True))
-        self.assertIsNone(out)
-        c["press"].assert_not_called()
-        c["eyes"].assert_not_called()
-
-    def test_key_works_first_time(self):
-        screen = Screen(takes_on=1)
-        out, c = self.run_yt([page()], screen)
-        self.assertIsNone(out)
-        self.assertEqual(screen.presses, [(BRAVE, [], "f", 1, "youtube")])
-        c["focus"].assert_called_once()            # the page, never a search box
-        c["eyes"].assert_not_called()
-        c["say"].assert_any_call("Working on it", "YouTube: full screen")
-        self.assertGreaterEqual(c["clock"].t, 1.0)  # the player got its second first
-
-    def test_key_works_on_the_second_try(self):
-        screen = Screen(takes_on=2)
-        out, c = self.run_yt([page()], screen)
-        self.assertIsNone(out)
-        self.assertEqual([p[2] for p in screen.presses], ["f", "f"])
-        c["eyes"].assert_not_called()
-
-    def test_late_full_screen_is_not_toggled_back(self):
-        # The first "f" took effect only after its check gave up: the second try sees
-        # it's full screen and presses nothing. One try = the check before the key,
-        # then 1.5 s of checks every 0.25 s (7).
-        screen = Screen(late_after=1 + 7)
-        out, c = self.run_yt([page()], screen)
-        self.assertIsNone(out)
-        self.assertEqual(len(screen.presses), 1)
-        c["eyes"].assert_not_called()
-
-    def test_eyes_when_the_keys_dont_do_it(self):
-        screen = Screen()
-        out, c = self.run_yt([page()], screen, eyes_work=True)
-        self.assertIsNone(out)
-        self.assertEqual(len(screen.presses), 2)
-        fb = c["eyes"]
-        fb.assert_called_once()
-        self.assertEqual(fb.call_args.args[:2], (browser.YOUTUBE_FULL_JOB, BRAVE))
-        self.assertEqual(fb.call_args.kwargs["page_ok"], browser.youtube_page_ok)
-        self.assertEqual(fb.call_args.kwargs["what"], "YouTube full screen")
-
-    def test_eyes_tried_but_failed(self):
-        out, c = self.run_yt([page()], Screen(), eyes_work=False)
-        self.assertEqual(out, browser.YOUTUBE_FULL_NOTE)
-        c["eyes"].assert_called_once()
-
-    def test_no_eyes_no_click(self):
-        out, c = self.run_yt([page()], Screen(), eyes_on=False)
-        self.assertEqual(out, browser.YOUTUBE_FULL_NOTE)
-        c["eyes"].assert_not_called()
-
-    def test_shorts_are_left_alone(self):
-        for url in ("youtube.com/shorts/xyz", "https://www.youtube.com/shorts/xyz?feature=a"):
-            out, c = self.run_yt([page(url=url, title="Short #shorts - YouTube - Brave")],
-                                 Screen())
-            self.assertIsNone(out)
-            c["press"].assert_not_called()
-            c["eyes"].assert_not_called()
-
-    def test_gives_up_when_no_video_page_shows(self):
-        for pages in ([page(url="youtube.com/results?search_query=x",
-                            title="x - YouTube - Brave")],          # a list, not a video
-                      [None],                                       # no Brave at all
-                      [page(url="google.com/search?q=x", title="x - Google Search")]):
-            out, c = self.run_yt(pages, Screen())
-            self.assertEqual(out, browser.YOUTUBE_FULL_NOTE)
-            c["press"].assert_not_called()
-            c["eyes"].assert_not_called()
-            self.assertGreaterEqual(c["clock"].t, 8.0)
-            self.assertLess(c["clock"].t, 9.0)
-
-    def test_waits_for_brave_in_front_and_the_page_to_load(self):
-        screen = Screen(takes_on=1)
-        loading = page(title="youtube.com/watch?v=abc123 - Brave")      # no title yet
-        out, c = self.run_yt([None, loading, loading, page()], screen)
-        self.assertIsNone(out)
-        self.assertEqual(len(screen.presses), 1)
-
-    def test_brave_behind_another_app_is_not_keyed(self):
-        out, c = self.run_yt([page()], Screen(), front=99)
-        self.assertEqual(out, browser.YOUTUBE_FULL_NOTE)
-        c["press"].assert_not_called()
-
-    def test_a_refused_key_stops_without_the_eyes(self):
-        out, c = self.run_yt([page()], Screen(),
-                             press_error=RuntimeError("The tab changed, so I stopped."))
-        self.assertEqual(out, browser.YOUTUBE_FULL_NOTE)
-        c["eyes"].assert_not_called()
-
-    def test_never_raises(self):
-        out, c = self.run_yt([ValueError("UI Automation broke")], Screen())
-        self.assertEqual(out, browser.YOUTUBE_FULL_NOTE)
-        c["press"].assert_not_called()
-
-    def test_account_pages_are_not_videos(self):
-        out, c = self.run_yt([page(url="youtube.com/account", title="Account - YouTube")],
-                             Screen(), wait_s=1.0)
-        self.assertEqual(out, browser.YOUTUBE_FULL_NOTE)
-        c["press"].assert_not_called()
 
 
 class PlayerFullScreenTest(unittest.TestCase):

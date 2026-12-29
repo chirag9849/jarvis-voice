@@ -10,7 +10,7 @@ Long-term memory is one JSON file (data/memory.json) you can open and edit:
             follow-ups like "open that again" make sense
   last_video  the last video opened from the drives, for "play the next episode"
   last_video_at  when, to compare with VLC's own recent list
-  last_show  the Netflix show that last played, for a plain "play Netflix"
+
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ import time
 from collections import deque
 from pathlib import Path
 
-from . import titlemask
+from . import redact, titlemask
 from .config import DATA_DIR
 
 log = logging.getLogger("jarvis")
@@ -36,9 +36,8 @@ _FORGET_SMALL = set("for when where which what if in on at to of is are be was a
 # His taught rules as last loaded / changed (Memory._publish_rules).
 TAUGHT: list[str] = []
 EMPTY = {"facts": [], "rules": [], "contacts": {}, "places": {}, "shows": {}, "devices": {}, "recent": [],
-         "last_video": "", "last_video_at": 0.0, "last_show": {}, "names": []}
+         "last_video": "", "last_video_at": 0.0, "names": []}
 MAX_NAMES = 40
-SHOW_DAYS = 14           # "play Netflix" carries on a show this recent (2026-12-25)
 
 
 def _norm(name: str) -> str:
@@ -252,19 +251,29 @@ class Memory:
         rule = " ".join(str(text).split()).rstrip(".")
         if not rule or keeps_out(rule):
             return ""
+        from .brain import _rule_phrases
         with self._lock:
-            about = _rule_about(rule)
+            about, says = _rule_about(rule), _rule_phrases(rule)
             rules = [r for r in self.data["rules"] if r.lower() != rule.lower()
-                     and not (about and _rule_about(r) == about)]
+                     and not (about and _rule_about(r) == about)
+                     and not (says and _rule_phrases(r) and _rule_phrases(r) <= says)]      # the same order: the new way
             rules.append(rule)
             self.data["rules"] = rules[-self.MAX_RULES:]
             self.save()
             self._publish_rules()
         return rule
 
-    def forget_rule(self, about: str = "") -> str | None:
-        """Forget the taught rule that best matches `about` (its words), or the newest one
-        when `about` names nothing ("forget that rule"). Returns it, or None: also when most
+    def kept(self, text: str) -> bool:
+        """Is it in the file itself?"""
+        try:
+            there = json.loads(self.path.read_text("utf-8-sig"))
+            return text in there["rules"] or text in there["facts"]
+        except (OSError, ValueError, KeyError):
+            return False
+
+    def find_rule(self, about: str = "") -> str | None:
+        """The taught rule that best matches `about` (its words), or the newest one
+        when `about` names nothing ("forget that rule"). None: also when most
         of what he named isn't in any rule (one shared "when" or "say" used to be enough,
         and a rule he still wanted went; 2026-12-22)."""
         rules = self.data["rules"]
@@ -281,10 +290,16 @@ class Memory:
                 return None
         else:
             best = len(rules) - 1
-        with self._lock:
-            gone = rules.pop(best)
-            self.save()
-            self._publish_rules()
+        return rules[best]
+
+    def forget_rule(self, about: str = "") -> str | None:
+        """Forget the rule find_rule finds. Returns it, or None."""
+        gone = self.find_rule(about)
+        if gone is not None:
+            with self._lock:
+                self.data["rules"].remove(gone)
+                self.save()
+                self._publish_rules()
         return gone
 
     def contact(self, name: str) -> str | None:
@@ -292,10 +307,6 @@ class Memory:
         search and the screen agent's name check then find them."""
         key = _saved_person(name, self.data["contacts"])
         return self.data["contacts"][key] if key is not None else None
-
-    def contact_name(self, name: str) -> str | None:
-        """The name that number is saved under ("Riya" -> "Riya Kapoor")."""
-        return _saved_person(name, self.data["contacts"])
 
     def place(self, name: str) -> str | None:
         return _fuzzy(name, self.data["places"])
@@ -311,7 +322,7 @@ class Memory:
             with self._lock:
                 self.recent.append({"t": time.strftime("%a %d %b %H:%M"),
                                     "at": round(time.time(), 1),
-                                    **titlemask.said({"heard": str(heard), "did": str(did)})})
+                                    **titlemask.said(redact.scrub({"heard": str(heard), "did": str(did)}))})
                 self.data["recent"] = list(self.recent)
                 self.save()
         except Exception:
@@ -323,16 +334,6 @@ class Memory:
         self.data["last_video"] = path
         self.data["last_video_at"] = time.time()
         self.save()
-
-    def set_last_show(self, title: str) -> None:
-        """The Netflix show that last played; "" = the one asked for didn't."""
-        self.data["last_show"] = {"title": title, "at": round(time.time())} if title else {}
-        self.save()
-
-    def last_show(self) -> str:
-        got = self.data.get("last_show") or {}
-        fresh = time.time() - float(got.get("at") or 0) < SHOW_DAYS * 86400
-        return str(got.get("title") or "") if fresh else ""
 
     # ---- names he has said (2026-11-18) ------------------------------------
     # Speech-to-text mishears names ("things school" for Think School); the brain is
@@ -362,11 +363,6 @@ class Memory:
         return [n["name"] for n in self.data.get("names", []) if isinstance(n, dict)
                 and n.get("name")]
 
-    def names_for_prompt(self) -> list[str]:
-        """'Think School (YouTube channel)', ... for the brain's prompt."""
-        return [f"{n['name']} ({n['kind']})" if n.get("kind") else n["name"]
-                for n in self.data.get("names", []) if isinstance(n, dict) and n.get("name")]
-
     # ---- for the language model ----------------------------------------
 
     def as_prompt(self) -> str:
@@ -392,15 +388,6 @@ class Memory:
         from . import defaults
         if defaults._enabled:
             lines.append("Default apps: " + defaults.summary())
-        try:
-            # His habits from his own history (jarvis.patterns, design note: "some
-            # sort of context or memory so it understand ... what i would typically want").
-            from . import patterns
-            usual = patterns.prompt_text()
-            if usual:
-                lines.append(usual)
-        except Exception:
-            pass
         if self.recent:
             # How long ago, so the brain can tell which ones the next command may continue
             # (design note: "keep track of the last four or five commands ...

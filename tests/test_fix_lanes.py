@@ -119,7 +119,7 @@ class Quick(unittest.TestCase):
                 self.assertIsNone(q.decide(f"Google {what}.", f"Google {what}."))
 
     def test_teams_is_no_theme(self):
-        following = ("theme", {"name": "next"})
+        following = ("theme", {"name": "next"}) if len(q.THEME_NAMES) > 1 else None
         for pair in (("Switch to teams.", "Switch to themes."), ("Switch to themes.", "Switch to teams."),
                      ("Switch to Teams.", "Switch to Teams."), ("Switch teams.", "Switch to themes."),
                      ("Switch to my teams.", "Switch to my themes."), ("Change to teams.", "Change to themes."),

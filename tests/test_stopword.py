@@ -144,6 +144,18 @@ class LearningFromUseTest(unittest.TestCase):
         self.assertEqual(len(save.call_args.args[0]), 1)
 
 
+class EarLoadTest(unittest.TestCase):
+    def test_a_listen_right_after_the_start_waits_for_the_ear_still_loading(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from jarvis.listener import Listener
+        lis, ear, gate = object.__new__(Listener), object(), threading.Event()
+        with ThreadPoolExecutor(1) as pool:
+            lis.ear = pool.submit(lambda: gate.wait(5) and ear)
+            threading.Timer(0.05, gate.set).start()
+            self.assertIs(lis._stop_ear(), ear)
+        self.assertIs(lis._stop_ear(), ear)
+
+
 class AppStopTest(unittest.TestCase):
     def app(self):
         from jarvis import app as app_mod

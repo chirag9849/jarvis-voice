@@ -2,6 +2,7 @@
 the box when it didn't (2026-12-25: 86 of 88 window commands said "done" and nobody had looked)."""
 from __future__ import annotations
 
+import re
 import sys
 import threading
 import unittest
@@ -10,9 +11,11 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from jarvis import control, livestate, media, stage, tools, winfocus
-from jarvis.confirm import _PROBLEM
+from jarvis import control, media, stage, tools, winfocus
 from jarvis.media import Session
+
+# what a window action says when it didn't happen
+_PROBLEM = re.compile(r"couldn't|could not|didn't|did not|isn't|not found|can't|cannot|failed|wasn't|not open", re.I)
 
 
 class Win32:
@@ -121,18 +124,6 @@ class Show(Base):
             self.use(Win32(**start))
             self.assertIsNone(control.window(action, "vlc"), action)
 
-    def test_by_its_id_too(self):
-        class World(livestate._World):
-            def bring_up(self, h):
-                return True
-        wc = mock.Mock()
-        wc.foreground.return_value, wc.exe_of.return_value, wc.windows.return_value = 5, "vlc.exe", []
-        for obeys in (True, False):
-            self.use(Win32(obeys=obeys))
-            said = livestate.window_op("minimize", world=World(), wc=wc)
-            self.assertEqual(said == "Minimized VLC.", obeys, said)
-            self.assertEqual(bool(_PROBLEM.search(said)), not obeys)
-
 
 class Sound(unittest.TestCase):
     def switch(self, now):
@@ -202,13 +193,6 @@ class OwnDialog(Base):
         self.dialog(screen=3)
         stage.WORLD.bring_up.return_value = False
         self.assertEqual(control.window("move", "vlc", 3), "VLC is already on screen 3.")
-
-    def test_by_its_id(self):
-        self.dialog()
-        world, wc = mock.Mock(), mock.Mock()
-        world.bring_up.return_value = False
-        wc.foreground.return_value, wc.exe_of.return_value, wc.windows.return_value = 5, "vlc.exe", []
-        self.assertEqual(livestate.window_op("focus", world=world, wc=wc), "Brought up VLC.")
 
     def test_opening_it(self):
         self.dialog()

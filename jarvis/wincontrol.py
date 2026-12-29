@@ -12,15 +12,15 @@ Three internal actions (a contract other code is written against, keep the shape
   typos, "kyu" for "Kyun") or by its place ("the 2nd tab", "the last tab", "the second
   last tab", counted in the Brave window in front, else the one used last). The tab is
   selected (UI Automation), Brave comes up; "play" then plays a paused YouTube / Netflix
-  video there (browser._play_if_paused / browser.netflix_resume); full screen through the
+  video there (browser._play_if_paused / netflix_flow.resume); full screen through the
   site's own full-screen helper (YouTube / Netflix / Prime Video / JioHotstar) or Brave's
   F11 (control.app_control). No match: one clear line, never another action, no question.
 - `close_thing {what: "tab" | "app" | ..., app}`: a tab ("" = the one showing, else the tab
   named `app`) closes with Ctrl+W in Brave, pressed through control._press (Brave must
   still be in front and still show that tab); an app (`app` its name, "" = the window in
   front) gets WM_CLOSE (PostMessage) on its top window, never Alt+F4. Rule 6: closing is
-  the easier tier, so the plan returns `tools.Confirm(question, resume, kind="close")`
-  and only his "allowed, allowed" (or "allowed, allowed" in the command, or Telegram's
+  the easier tier, so the plan returns `tools.Confirm(question, resume, kind="close")`.
+  One tab has at_once=True and goes without asking (owner, 29 Dec 2026); for the rest only his "allowed, allowed" (or "allowed, allowed" in the command, or Telegram's
   full access; in control mode his own spoken words are enough, app._control_gives) runs
   it. Never closed: Jarvis itself, the desktop / taskbar, parts of Windows, a game, a
   window whose app can't be told. More `what` values (design note): "folder" (a
@@ -53,6 +53,7 @@ import threading
 import time
 
 from . import sites, timing, titlemask, whichbrowser
+from .scroll import _Win32
 
 log = logging.getLogger("jarvis.wincontrol")
 
@@ -439,11 +440,6 @@ def vague_close(text: str) -> bool:
     return any(not (r & _KIND_WORDS) for r in _bare_parts(text))
 
 
-# "Close it" (design note, the simple rule): the window or tab in front when he
-# started speaking. After no open command lately, it is closed with no question; after one
-# (in the last OPEN_S seconds or still running) only when that window or tab did not exist
-# when the open command started. All that is kept is one snapshot of that moment.
-SHUT_S = 5.0
 _shut: tuple | None = None  # (world, when) a window was closed
 OPENERS = ("open_app", "open_place", "youtube_play", "netflix_open")
 OPEN_S = 30.0      # an open command this recent (or still running) makes "close it" careful
@@ -531,10 +527,6 @@ def note_done(tool: str, args: dict | None, world=None, ok: bool = True) -> None
         note_failed(tool, args, world)
     elif _opens(tool, args) and _start is not None:
         _start["running"] = False
-
-
-def note_front(world=None) -> None:
-    """Old name, nothing to do now (the front window is read when he says "close it")."""
 
 
 def _tab_key(world, hwnd: int):
@@ -880,7 +872,7 @@ def _parse_press(t: str) -> tuple[str, dict] | None:
 
 # ---- the world (every Windows / Brave call; tests pass a fake) -------------------------
 
-class _World:
+class _World(_Win32):
     """The real calls. Tests pass a fake with the same methods."""
 
     def tabs(self) -> list[dict]:
@@ -897,12 +889,7 @@ class _World:
         from . import browser
         return browser._rid(tab)
 
-    def foreground(self) -> int:
-        from . import control
-        return int(control.user32.GetForegroundWindow() or 0)
-
     def showing_title(self, win) -> str:
-        from . import sites
         return sites.clean(getattr(win, "Name", "") or "")
 
     def select(self, tab) -> None:
@@ -918,12 +905,12 @@ class _World:
             browser.remember_tab(site, win, tab)
 
     def play(self, site: str, win, tab) -> str | None:
-        from . import browser
+        from . import browser, netflix_flow
         if site == "youtube":
             browser._play_if_paused(win, tab)
             return None
         if site == "netflix":
-            return browser.netflix_resume(win, wait_s=0.5)
+            return netflix_flow.resume(win, wait_s=0.5)
         return None
 
     def full_screen(self, site: str | None) -> str | None:
@@ -936,6 +923,10 @@ class _World:
             return browser.player_full_screen(site, wait_s=4.0)
         return control.app_control("brave", "full_screen")
 
+    def drafts(self, hwnd: int) -> bool:
+        from .control_hands import Desk
+        return Desk().drafts(hwnd)
+
     def press(self, hwnd: int, mods: list[str], key: str, times: int) -> None:
         """control._press: checks before every press that the window is still in front
         (and in Brave that its tab didn't change). Raises RuntimeError when it isn't."""
@@ -946,25 +937,12 @@ class _World:
         from . import winfocus
         return winfocus.top_windows()
 
-    def pid_of(self, hwnd: int) -> int:
-        import ctypes
-        from ctypes import wintypes
-        pid = wintypes.DWORD(0)
-        ctypes.windll.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        return int(pid.value)
-
     def exe_of(self, pid: int) -> str:
         try:
             import psutil
             return (psutil.Process(pid).name() or "").lower()
         except Exception:
             return ""
-
-    def class_name(self, hwnd: int) -> str:
-        import ctypes
-        buf = ctypes.create_unicode_buffer(256)
-        ctypes.windll.user32.GetClassNameW(hwnd, buf, 256)
-        return buf.value
 
     def is_window(self, hwnd: int) -> bool:
         import ctypes
@@ -1166,6 +1144,21 @@ def _place_words(n: int, from_end: bool) -> str:
 
 # ---- tab_switch ------------------------------------------------------------------------
 
+def _seen(ok, world, wait_s: float = 1.0) -> bool:
+    from . import winfocus
+    return winfocus.seen(ok, wait_s, world.sleep)
+
+
+def _tab_now(hit: dict, world) -> dict | None:
+    """That very tab in a fresh list, None when it is gone; the old entry, not showing, when nobody can tell."""
+    me = world.tab_id(hit["tab"])
+    try:
+        tabs = world.tabs()
+    except Exception:
+        me = None
+    return next((t for t in tabs if world.tab_id(t["tab"]) == me), None) if me else {**hit, "showing": False}
+
+
 def switch(query: str = "", n: int = 0, from_end: bool = False, full_screen: bool = False,
            play: bool = False, world=None) -> str:
     """Go to the tab. Returns the line for the box."""
@@ -1203,6 +1196,11 @@ def switch(query: str = "", n: int = 0, from_end: bool = False, full_screen: boo
     except Exception:
         log.info("wincontrol: couldn't select the tab %r", _log_title(hit), exc_info=True)
         return f"I found the \"{title}\" tab, but couldn't switch to it."
+    want = hit.get("title") or ""
+    if want and not _seen(lambda: world.showing_title(win) == want, world, 0.4):
+        now = _tab_now(hit, world)               # a title may change as it shows
+        if not (now and now["showing"]):
+            return f"I picked the \"{title}\" tab, but couldn't see it come up."
     if not world.bring_up(win):
         return whichbrowser.text("I switched to the \"{}\" tab, but couldn't bring Brave to the "
                                  "front.").format(title)
@@ -1403,7 +1401,9 @@ def _close_window_now(hwnd: int, pid: int, name: str, world) -> str:
     if not world.is_window(hwnd) or world.pid_of(hwnd) != pid:
         return f"{name[:1].upper()}{name[1:]} is already closed."
     if not world.post_close(hwnd):
-        return f"Windows didn't let me close {name}."
+        from . import winfocus
+        return winfocus.admin_line(hwnd, name, "close it. The X in its corner does.") or \
+            f"Windows didn't let me close {name}."
     _closed_one(world)
     end = world.clock() + CLOSE_WAIT_S
     while world.clock() < end:
@@ -1427,8 +1427,8 @@ def tab_of(hit: dict, world) -> tuple:
     return ((world.hwnd_of(hit["win"]), title),) if title else ()
 
 
-def _close_tab_now(hit: dict, world) -> str:
-    """Ctrl+W on that tab (after his OK): shown, Brave in front, still that tab."""
+def _close_tab_now(hit: dict, world, ask: bool = False):
+    """Ctrl+W on that tab: shown, Brave in front, still that tab. ask: he is asked first when text stands in a box there."""
     win, tab = hit["win"], hit["tab"]
     title = short(hit.get("title") or hit.get("name") or "")
     want = hit.get("title") or ""
@@ -1448,10 +1448,16 @@ def _close_tab_now(hit: dict, world) -> str:
                                  "anything.").format(title)
     if world.foreground() != hwnd:
         return whichbrowser.text("Brave isn't in front any more, so I didn't close the tab.")
+    if ask and world.drafts(hwnd):
+        from .tools import Confirm
+        return Confirm(f"Text stands in a box of the \"{title}\" tab. Close it anyway?", lambda: _close_tab_now(hit, world), kind="close", closes=tab_of(hit, world))
     try:
         world.press(hwnd, ["ctrl"], "w", 1)
     except RuntimeError as e:
         return str(e) or "I stopped before closing the tab."
+    if not _seen(lambda: not world.is_window(hwnd) or world.showing_title(win) != want, world) and \
+            _tab_now(hit, world):                # else its neighbour has the same title
+        return f"I asked the \"{title}\" tab to close, but couldn't see it go (it may be asking you something)."
     log.info("wincontrol: closed the tab %r", _log_title(hit))
     return f"Closed the \"{title}\" tab."
 
@@ -1476,8 +1482,8 @@ def _close_tab(name: str, world):
                                      "close anything.")
     title = short(hit.get("title") or hit.get("name") or "") or "this"
     return Confirm(whichbrowser.text("Close the \"{}\" tab in Brave?").format(title),
-                   lambda: _close_tab_now(hit, world), kind="close",
-                   closes=tab_of(hit, world))
+                   lambda: _close_tab_now(hit, world, True), kind="close",
+                   closes=tab_of(hit, world), at_once=True)
 
 
 def _window_name(win: tuple, app: str = "") -> str:
@@ -1667,8 +1673,8 @@ def _close_several(things: list, world):
         for c in asks:
             if cancel is not None and cancel.is_set():
                 break
-            done.append(c.resume(cancel) if cancel is not None and
-                        "cancel" in inspect.signature(c.resume).parameters else c.resume())
+            out = c.resume(cancel) if cancel is not None and "cancel" in inspect.signature(c.resume).parameters else c.resume()
+            done.append(out if isinstance(out, str) else f"I left this one open. {out.question}")
         return " ".join(done + lines)
     return Confirm(f"Close {said}?", resume, kind="close",
                    closes=tuple(x for c in asks for x in c.closes) if all(c.closes for c in asks) else ())
@@ -1812,6 +1818,10 @@ def press(key: str, times: int = 1, world=None) -> str:
         pass
     if world.pid_of(hwnd) == world.own_pid():
         return "That's my own window, so I didn't press anything."
+    from . import winfocus
+    if no := winfocus.admin_line(hwnd, _app_name(world.exe_of(world.pid_of(hwnd)), ""),
+                                 "press keys in it. Press it yourself there."):
+        return no
     try:
         world.press(hwnd, mods, k, times)
     except RuntimeError as e:
@@ -1895,11 +1905,12 @@ COMMANDS = [
              "close all windows", "tab band karo"],
      "does": "Closes the Brave tab (Ctrl+W, with Brave still in front and still on that "
              "tab), the folder or the app's window (a normal close, never Alt+F4, so an "
-             "unsaved file still asks you), after your \"allowed, allowed\". In control "
-             "mode it closes straight away; \"close everything\", \"close it\" without \"Hey "
-             "Jarvis\", an app you're in a call with and closing without saving ask there.",
-     "notes": ["fixed phrase", "asks for allowed, allowed", "never closes Jarvis, the "
-               "desktop, the taskbar or a game"]},
+             "unsaved file still asks you). One tab goes at once; a window, an app, a folder "
+             "or several things after your \"allowed, allowed\". In control mode those close "
+             "straight away too; \"close everything\", \"close it\" without \"Hey Jarvis\", an "
+             "app you're in a call with and closing without saving ask there.",
+     "notes": ["fixed phrase", "one tab: at once; windows and several: asks", "never closes "
+               "Jarvis, the desktop, the taskbar or a game"]},
     {"bucket": "apps", "action": "press_key", "title": "Press a key",
      "say": ["press f", "press space", "hit escape", "press k",
              "press the right arrow twice", "press f5", "f dabao"],

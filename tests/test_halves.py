@@ -6,8 +6,7 @@ import sys
 import unittest
 from unittest import mock
 
-from jarvis import (brain, catalog, control_gate, control_pc, control_talk, extras, learnlocal,
-                    quicklane, selflearn, stage)
+from jarvis import brain, catalog, control_gate, control_pc, control_talk, extras, quicklane, stage
 
 sys.path.insert(0, __file__.rsplit("\\", 1)[0].rsplit("/", 1)[0])
 import test_stage as ts  # noqa: E402
@@ -243,8 +242,6 @@ class Moving(Base):
 class Lists(Base):
     def test_listed_everywhere(self):
         self.assertEqual(catalog.FEATURE_MODULES["jarvis.stage"], stage.ACTIONS)
-        self.assertIn("half_windows", learnlocal.NEVER_LOCAL)
-        self.assertIn("half_windows", selflearn.NEVER)
         self.assertIn("half_windows", control_talk.TO_CLAUDE)
         self.assertEqual(control_gate.TOOLS["half_windows"], control_gate.UNDOABLE)
 

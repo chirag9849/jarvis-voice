@@ -50,8 +50,9 @@ from ctypes import wintypes
 from datetime import datetime
 from pathlib import Path
 
-from . import timing
+from . import timing, winfocus
 from .commands import _WORDNUM
+from .defaults import _squash
 from .files import NUMBER_WORD, NUMBERS
 
 log = logging.getLogger("jarvis.pccontrol")
@@ -418,13 +419,24 @@ def _retry(fn, tries: int = 2):
             _get("sleep")(0.05)
 
 
+def _reads(ddc, h: int, code: int, want: int) -> bool:
+    """Does the screen itself say so now? It drops an order without a word."""
+    def ok() -> bool:
+        try:
+            got = ddc.get(h, code)[0]
+            return got & 0xFF == want if code == Ddc.INPUT else abs(got - want) <= 2      # some round it
+        except OSError:
+            return False                         # busy, or already on another input
+    return winfocus.seen(ok, 1.0, _get("sleep"))
+
+
 def set_brightness(spec: str, level: int | None = None, step: int | None = None) -> str:
     mons = _monitors()
     picked = resolve_screens(spec, mons)
     if isinstance(picked, str):
         return picked
     done: dict[int, list[int]] = {}
-    refused: list[int] = []
+    refused, stayed = [], []
     for mon in picked:
         def job(ddc, handles):
             out = None
@@ -434,8 +446,9 @@ def set_brightness(spec: str, level: int | None = None, step: int | None = None)
                 pct = round(cur * 100 / mx)
                 want = level if level is not None else pct + (step or 0)
                 want = max(0, min(100, int(want)))
-                _retry(lambda: ddc.set(h, Ddc.LUMINANCE, round(want * mx / 100)))
-                out = want
+                to = round(want * mx / 100)
+                _retry(lambda: ddc.set(h, Ddc.LUMINANCE, to))
+                out = want if _reads(ddc, h, Ddc.LUMINANCE, to) else f"stayed at {pct}"
             return out
         try:
             got = _with_physical(mon, job)
@@ -444,12 +457,14 @@ def set_brightness(spec: str, level: int | None = None, step: int | None = None)
             got = None
         if got is None:
             refused.append(mon["number"])
+        elif isinstance(got, str):
+            stayed.append(f"Screen {mon['number']} took the order, but its brightness {got}%.")
         else:
             done.setdefault(got, []).append(mon["number"])
     parts = [f"{_names(nums).capitalize()} brightness {pct}%." for pct, nums in sorted(done.items())]
     for n in refused:
         parts.append(f"Screen {n} doesn't let me change its brightness.")
-    return " ".join(parts)
+    return " ".join(parts + stayed)
 
 
 # Input codes (MCCS VCP 0x60).
@@ -526,7 +541,9 @@ def set_input(spec: str, said: str):
         if cur == ok[0]:
             return f"Screen {n} is already on {INPUT_NAMES[ok[0]]}."
         _retry(lambda: ddc.set(h, Ddc.INPUT, ok[0]))
-        return f"Screen {n} is on {INPUT_NAMES[ok[0]]} now."
+        name = INPUT_NAMES[ok[0]]                # on another input many screens stop answering this PC
+        return f"Screen {n} is on {name} now." if _reads(ddc, h, Ddc.INPUT, ok[0]) else \
+            f"I told screen {n} to switch to {name}. It doesn't say whether it did."
     try:
         out = _with_physical(mon, job)
     except Exception as e:
@@ -693,14 +710,9 @@ def _set_output(dev_id: str) -> None:
     from pycaw.constants import ERole
     AudioUtilities.SetDefaultDevice(dev_id, roles=[ERole.eConsole, ERole.eMultimedia,
                                                    ERole.eCommunications])
-
-
-_GENERIC_HP = {"", "headphones", "headphone", "earphones", "earbuds", "buds", "headset",
-               "bluetooth", "bluetooth headphones", "my headphones", "airpods", "ear buds"}
-
-
-def _squash(s: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", (s or "").lower())
+    from .tools import default_outputs
+    if not winfocus.seen(lambda: default_outputs((1,)).get(1) in (None, dev_id)):     # None: not readable
+        raise OSError("the sound stayed where it was")
 
 
 def _which(op: str, devs: list[dict]):
@@ -757,7 +769,11 @@ def headphones(op: str, name: str = ""):
         if not dev["connected"]:
             return f"{label} isn't connected."
         ok = any([bt.send(f, KSPROPERTY_ONESHOT_DISCONNECT) for f in dev["filters"]])
-        return f"Disconnected {label}." if ok else f"Windows didn't let me disconnect {label}."
+        if not ok:
+            return f"Windows didn't let me disconnect {label}."
+        gone = winfocus.seen(lambda: not any(d["connected"] for d in bt.devices() if d["key"] == dev["key"]),
+                             4.0, _get("sleep"), 0.25)
+        return f"Disconnected {label}." if gone else f"I asked Windows to disconnect {label}, but it's still connected."
     if not dev["connected"]:
         for f in dev["filters"]:
             bt.send(f, KSPROPERTY_ONESHOT_RECONNECT)
@@ -788,15 +804,37 @@ def headphones(op: str, name: str = ""):
     return first + " Sound is on it now."
 
 
-def bluetooth_audio_list() -> list[dict]:
-    """Read-only: names and whether each paired Bluetooth audio device is connected."""
-    return [{"name": d["name"], "connected": d["connected"]} for d in _get("bt").devices()]
-
-
 # ---- lock -------------------------------------------------------------------------------
 
+def is_locked() -> bool:
+    """Is the PC locked, or on its sign-in screen?"""
+    u = ctypes.WinDLL("user32", use_last_error=True)       # our own handle: its types are nobody else's
+    u.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    u.OpenInputDesktop.restype = wintypes.HANDLE
+    u.CloseDesktop.argtypes = [wintypes.HANDLE]
+    desk = u.OpenInputDesktop(0, False, 1)
+    if not desk:
+        return True                          # the sign-in screen, or Windows' own question
+    u.CloseDesktop(desk)
+    try:                                     # WTSSessionInfoEx: 0 = locked, also behind the clock picture
+        w = ctypes.WinDLL("wtsapi32")
+        w.WTSQuerySessionInformationW.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_int,
+                                                  ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.DWORD)]
+        w.WTSFreeMemory.argtypes, w.WTSFreeMemory.restype = [ctypes.c_void_p], None
+        p, n = ctypes.c_void_p(), wintypes.DWORD()
+        if not w.WTSQuerySessionInformationW(None, 0xFFFFFFFF, 25, ctypes.byref(p), ctypes.byref(n)):
+            return False
+        try:
+            return n.value >= 20 and ctypes.c_long.from_address(p.value + 16).value == 0
+        finally:
+            w.WTSFreeMemory(p)
+    except Exception as e:
+        log.debug("is it locked? (%s)", type(e).__name__)
+        return False
+
+
 def _lock_real() -> bool:
-    return bool(ctypes.windll.user32.LockWorkStation())
+    return bool(ctypes.windll.user32.LockWorkStation()) and winfocus.seen(is_locked, 2.0)
 
 
 def lock_pc() -> str:
@@ -863,11 +901,6 @@ def clipboard_back(n: int = 1) -> str:
     if looks_secret(text):
         return f"Copied back {which}. I won't show it: it looks like a password or code."
     return f"Copied back: '{preview(text)}'.{tail}"
-
-
-def clipboard_status() -> dict:
-    """Read-only: is history on, and how many items (no contents)."""
-    return _get("clip")("status", 0)
 
 
 # ---- screenshots -----------------------------------------------------------------------
@@ -1224,10 +1257,6 @@ def _norm(text: str) -> str:
 _PCT = r"(?P<lvl>\d{1,3}|(?!percent\b)[a-z]+(?: (?!percent\b)[a-z]+)?)(?: percent)?"
 _TO = r"(?:to|at|on)"
 _BRIGHT = r"(?:brightness|brightness level|backlight)"
-_LESS = r"(?:dim|dimmer|darker|lower|less bright|reduce|decrease|down)"
-_MORE = r"(?:brighter|brighten|lighter|more bright|increase|raise|up)"
-
-
 def _level(word: str) -> int | None:
     from .commands import _word_number
     w = word.strip()

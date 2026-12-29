@@ -3,18 +3,22 @@
 Owner item 6 (2026-11-20). "Show numbers" (also "show labels", "number the buttons",
 "label this") puts small numbered tags on the buttons, links, boxes, list rows, tabs and
 check boxes of the window in front, like Windows Voice Access, on whichever of his three
-screens that window is. Then "click 7", "click number 12", "open the third link",
-"click the text box", "click Play" (a tag's name), "hide numbers". The tags go away on
+screens that window is. Then "click 7", "click number 12", "hide numbers" (a thing named in
+words is the small agent's). The tags go away on
 "hide numbers", after a click, when the window in front changes or moves, or after
 about 60 s.
 
 Where the targets come from (free, local, CPU only: rule 54, no Claude):
+  - a browser's page: control mode's own reader (control_see.See.scene), so both count the
+    same things. It reads the page through UI Automation, and what has no name there gets
+    the words the picture shows.
   - UI Automation: the window's control tree, read in ONE cached call
-    (FindAllBuildCache) for the clickable control types; visible, on screen, enabled.
+    (FindAllBuildCache) for the clickable control types; visible, on screen, enabled. The
+    browser's own bars, an app, and a page the scene doesn't give (private, or too slow).
   - Windows OCR (Windows.Media.Ocr through jarvis/ocr.ps1, a PowerShell helper that
-    stays open like jarvis/media_sessions.ps1): Brave hides page contents from
-    accessibility, so on a browser page (or an app with almost nothing in its tree) the
-    words on screen become targets, grouped into lines and split where a line has wide
+    stays open like jarvis/media_sessions.ps1): on a page without a scene, or in an app
+    with almost nothing in its tree, the words on screen become targets, grouped into
+    lines and split where a line has wide
     gaps (a row of menu items). Capture: jarvis.eyes.capture of the window (BitBlt), a
     gray picture sent over a pipe; nothing is saved to disk. The tags' own window is
     left out of captures.
@@ -31,12 +35,13 @@ after. Safety tiers (a design rule), the screen agent's own checks (jarvis.agent
     / comment / sign out... (`agent.risky_label`), programs and installers
     (`agent.EXEC_RE`), password / card / comment boxes (`SECRET_FIELD`, `PUBLIC_FIELD`);
   - mail and chats: tags may show, clicks are refused (look only, like the screen
-    agent: a click in a chat could open, call or send);
+    agent: a click in a chat could open, call or send). The browser's own tab strip and
+    toolbar around such a page are not the page: judged by themselves;
   - easier tier (like, subscribe, follow, save, watch later, sign in, accept cookies,
     closing a tab, a Settings change, any click on a sign-in page): `tools.Confirm`
     ("Click 'Like' on YouTube? Say 'allowed, allowed'."), bound to that window, page and
-    control: resume() checks all three again before it clicks.
-"Click the text box" only puts the cursor there: typing is not part of this.
+    control: resume() checks all three again before it clicks. A like, follow, save or a tab's
+    close button is marked at_once: the app calls resume() without asking.
 """
 from __future__ import annotations
 
@@ -53,6 +58,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .typer import _key
+
 log = logging.getLogger("jarvis")
 
 ACTIONS = frozenset({"labels"})
@@ -61,7 +68,7 @@ SCRIPT = Path(__file__).with_name("ocr.ps1")
 DEFAULTS = {
     "timeout_s": 60.0,        # tags go away after this long
     "watch_s": 0.4,           # how often the watcher checks the window while tags show
-    "ocr": "auto",            # "auto" (browsers, or apps with few controls), "always", "off"
+    "ocr": "auto",            # "auto" (a page without a scene, or an app with few controls), "always", "off"
     "ocr_min_uia": 8,         # "auto": OCR an app when UIA finds fewer targets than this
     "ocr_upscale": 1.0,       # picture scale for OCR on 100% screens (1.0 = as is)
     "max_labels": 150,        # most tags at once (the rest of a long page is left out)
@@ -75,6 +82,11 @@ KIND_OF = {"ButtonControl": "button", "SplitButtonControl": "button",
            "ListItemControl": "item", "TreeItemControl": "item", "DataItemControl": "item",
            "MenuItemControl": "menu", "TabItemControl": "tab",
            "CheckBoxControl": "check", "RadioButtonControl": "check"}
+# control_see's roles as control types; clickable things of any other kind count as "text".
+CTRL_OF = {"button": "ButtonControl", "link": "HyperlinkControl", "listitem": "ListItemControl",
+           "treeitem": "TreeItemControl", "menuitem": "MenuItemControl", "tab": "TabItemControl",
+           "tick": "CheckBoxControl", "radio": "RadioButtonControl", "slider": "SliderControl",
+           "group": "GroupControl", "image": "ImageControl", "custom": "CustomControl", "text": "TextControl"}
 OCR_CTRL = "OcrText"
 MIN_SIDE = 6                  # px: smaller is not something to click
 CONTAINER_SHARE = 0.6         # a "control" covering 60%+ of the window is a container
@@ -131,7 +143,7 @@ def from_elements(elems: list[dict], win: tuple[int, int, int, int]) -> list[Tar
     seen: dict[tuple, int] = {}
     win_area = max(1, _area(win))
     for e in elems:
-        kind = KIND_OF.get(e.get("type") or "")
+        kind = e.get("kind") or KIND_OF.get(e.get("type") or "")
         if not kind or e.get("offscreen") or e.get("enabled") is False:
             continue
         r = e.get("rect")
@@ -259,20 +271,6 @@ _HINDI = {"ek": 1, "do": 2, "teen": 3, "tin": 3, "char": 4, "chaar": 4, "paanch"
 _NUM_WORD = "|".join(sorted(list(_ONES) + list(_TENS) + list(_HINDI), key=len, reverse=True))
 NUM = rf"(?P<num>\d{{1,3}}|(?:{'|'.join(_TENS)})(?:[\s-](?:{'|'.join(k for k, v in _ONES.items() if 1 <= v <= 9)}))?|{_NUM_WORD})"
 
-_ORD = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4,
-        "4th": 4, "fifth": 5, "5th": 5, "sixth": 6, "6th": 6, "seventh": 7, "7th": 7,
-        "eighth": 8, "8th": 8, "ninth": 9, "9th": 9, "tenth": 10, "10th": 10, "last": -1,
-        "pehla": 1, "pahla": 1, "pehli": 1, "pahli": 1, "dusra": 2, "doosra": 2,
-        "dusri": 2, "doosri": 2, "teesra": 3, "tisra": 3, "teesri": 3, "tisri": 3,
-        "chautha": 4, "chauthi": 4, "paanchva": 5, "panchva": 5, "paanchvi": 5}
-ORD = "(?P<ord>" + "|".join(sorted(_ORD, key=len, reverse=True)) + ")"
-_KIND_WORDS = {"link": "link", "links": "link", "result": "link", "search result": "link",
-               "button": "button", "box": "box", "text box": "box", "search box": "box",
-               "field": "box", "text field": "box", "checkbox": "check", "check box": "check",
-               "option": "item", "item": "item", "row": "item"}
-KIND = "(?P<kind>" + "|".join(sorted(map(re.escape, _KIND_WORDS), key=len, reverse=True)) + ")"
-
-
 def parse_number(s: str) -> int | None:
     s = (s or "").strip().lower().replace("-", " ")
     if not s:
@@ -320,33 +318,9 @@ _CLICK_N = [
     rf"karna|kijiye|do))?",
     rf"(?:number|no) {NUM} (?:dabao|daba do|click karo|click)",
 ]
-_OPEN = r"(?:open|click|click on|tap|tap on|select|go to|visit|press|hit)"
-_CLICK_ORD = [
-    rf"{_OPEN} (?:the )?{ORD} {KIND}(?: (?:on|in) (?:the |this )?(?:page|screen|list|window))?",
-    rf"{ORD} {KIND} (?:kholo|khol do|open karo|pe click karo|par click karo|click karo|"
-    rf"dabao|daba do)",
-]
-_BOX = [
-    r"(?:click|tap|go|put the cursor) (?:on |in |into |to )?(?:the )?(?P<hint>search|text|"
-    r"input|name|url|address)? ?(?P<box>box|field|bar)",
-]
-_CLICK_NAME = [
-    r"(?:click|tap)(?: on)? (?:the )?(?P<name>[\w'&+.-]+(?: [\w'&+.-]+){0,5}?)"
-    r"(?: (?:button|link|tab|icon|option))?",
-    r"press (?:the )?(?P<name>[\w'&+.-]+(?: [\w'&+.-]+){0,4}?) (?:button|link|icon)",
-    r"(?P<name>[\w'&+.-]+(?: [\w'&+.-]+){0,3}?) (?:pe|par) click (?:karo|kar do|kardo)",
-]
-# Not a request: talk about a click, TV / video lines, "click here", "click it".
-_NOT_NAME = re.compile(r"^(?:it|this|that|here|there|them|me|him|her|on|away|again|"
-                       r"something|anything|everything|around|the|a|an)$|\b(?:here|below|"
-                       r"above|description|bio|down there|in the|the link in|yesterday|"
-                       r"(?<!watch )later|tomorrow)\b")
-_TRAIL_APP = re.compile(r"\s+(?:on|in) (?:the |this )?(?:youtube|spotify|netflix|brave|"
-                        r"browser|page|screen|window|app|website|site)$")
-
 _C = lambda ps: [re.compile(rf"^{_LEADS}(?:{p}){_ENDS}$") for p in ps]  # noqa: E731
 _RX_SHOW, _RX_HIDE = _C(_SHOW), _C(_HIDE)
-_RX_N, _RX_ORD, _RX_BOX, _RX_NAME = _C(_CLICK_N), _C(_CLICK_ORD), _C(_BOX), _C(_CLICK_NAME)
+_RX_N = _C(_CLICK_N)
 
 
 def _norm(text: str) -> str:
@@ -357,19 +331,7 @@ def _norm(text: str) -> str:
         t = (text or "").lower().strip()
     t = t.replace("#", " number ").replace("'s ", "s ")
     t = " ".join(t.split())
-    # normalize() drops a last "now" as filler, but on a button it is part of the name:
-    # "click Not now" clicked "not" (2026-11-24 audit). "Skip now", "Watch now" too.
-    raw = " ".join(re.sub(r"[^\w#' ]+", " ", (text or "").lower()).split())
-    if raw.endswith(" now") and not t.endswith(" now") and re.search(
-            r"\b(?:click|tap|press|hit|select)\b", t) and not re.search(r"\d\s*$", t):
-        t += " now"
     return t
-
-
-# "Not now" is a button of its own; the bare word would also match "Not interested"
-# (the other "now" buttons, "Play now", "Skip now", keep their plain name: "Play" must
-# still find a "Play" button).
-_NOW_BUTTONS = {"not"}
 
 
 def _decide(t: str) -> tuple[str, dict] | None:
@@ -384,31 +346,7 @@ def _decide(t: str) -> tuple[str, dict] | None:
         if m:
             n = parse_number(m.group("num"))
             if n and 1 <= n <= 999:
-                return "labels", {"op": "click", "n": n, "ordinal_kind": "", "name": ""}
-    for rx in _RX_ORD:
-        m = rx.match(t)
-        if m:
-            return "labels", {"op": "click", "n": _ORD[m.group("ord")],
-                              "ordinal_kind": _KIND_WORDS[m.group("kind")],
-                              "name": "search" if "search" in m.group("kind") else ""}
-    for rx in _RX_BOX:
-        m = rx.match(t)
-        if m:
-            hint = m.group("hint") or ""
-            if m.group("box") == "bar" and not hint:
-                return None                           # "click the bar": which one?
-            name = hint if hint in ("search", "name", "url", "address") else ""
-            return "labels", {"op": "click", "n": 0, "ordinal_kind": "box", "name": name}
-    for rx in _RX_NAME:
-        m = rx.match(t)
-        if m:
-            name = _TRAIL_APP.sub("", m.group("name")).strip()
-            if not name or _NOT_NAME.search(name) or parse_number(name) is not None:
-                return None
-            if t.endswith(" now") and not name.endswith(" now") and \
-                    name.split()[-1] in _NOW_BUTTONS:
-                name += " now"              # the button is "Not now", not "Not"
-            return "labels", {"op": "click", "n": 0, "ordinal_kind": "", "name": name}
+                return "labels", {"op": "click", "n": n}
     return None
 
 
@@ -433,7 +371,7 @@ def _press_shown(t: str) -> tuple[str, dict] | None:
         return None
     n = parse_number(m.group("num"))
     if n and 1 <= n <= 999:
-        return "labels", {"op": "click", "n": n, "ordinal_kind": "", "name": ""}
+        return "labels", {"op": "click", "n": n}
     return None
 
 
@@ -453,9 +391,7 @@ def match(text: str, alt: str | None = None) -> tuple[str, dict] | None:
         other = _decide(_norm(alt))
         if other is None or other[1]["op"] != "click":
             return None
-        a, b = got[1], other[1]
-        if (a["n"], a["ordinal_kind"]) != (b["n"], b["ordinal_kind"]) or \
-                _key(a["name"]) != _key(b["name"]):
+        if got[1]["n"] != other[1]["n"]:
             return None
     return got
 
@@ -470,44 +406,10 @@ def asks(text: str) -> tuple[str, dict] | None:
     return _decide(t)
 
 
-def _key(name: str) -> str:
-    return " ".join(re.findall(r"[^\W_]+", (name or "").lower()))
-
-
 # ---- picking a target -----------------------------------------------------------------------------
 
 def by_number(targets: list[Target], n: int) -> Target | None:
     return next((t for t in targets if t.n == n), None)
-
-
-def by_ordinal(targets: list[Target], n: int, kind: str) -> Target | None:
-    """The nth target of that kind in reading order (n = -1: the last). On a browser
-    page OCR text counts as links when nothing is a real link."""
-    pool = [t for t in targets if t.kind == kind]
-    if kind == "link" and not pool:
-        pool = [t for t in targets if t.kind == "text"]
-    if not pool or n == 0:
-        return None
-    if n < 0:
-        return pool[n] if -n <= len(pool) else None
-    return pool[n - 1] if n <= len(pool) else None
-
-
-SEARCHY = re.compile(r"search|find|query|look ?up", re.I)
-
-
-def boxes(targets: list[Target], hint: str = "") -> list[Target]:
-    pool = [t for t in targets if t.kind == "box"]
-    if hint:
-        if hint in ("url", "address"):
-            named = [t for t in pool if re.search(r"address|url|location", t.name, re.I)]
-        else:
-            named = [t for t in pool if re.search(re.escape(hint) if hint != "search"
-                                                  else SEARCHY.pattern, f"{t.name} {t.aid}",
-                                                  re.I)]
-        if named:
-            return named
-    return pool
 
 
 def by_name(targets: list[Target], name: str) -> list[Target]:
@@ -550,9 +452,25 @@ class Restricted(str):
 
 CHAT_LOOK = ("That's a chat, so the numbers are only to look: I don't click in chats. "
              "Ask me to open someone's chat by name instead.")
+
+
+def _failed(text: str) -> str:
+    """Nothing was done: a tools.Failed, so the small agent or a second try goes on."""
+    from .tools import Failed
+    return Failed(text)
+
+
 CHANGED = "The window changed, so I didn't click."
 PAGE_CHANGED = "The page changed, so I didn't click. Say 'show numbers' again."
 CLICK_SAY = "Say 'click' and a number."
+
+
+# Likes, follows and saves go on his order (owner, 29 Dec 2026). The button's whole name, so
+# that "Save password", "Don't save" and "Subscribe" still ask.
+FREE_LABEL = re.compile(
+    r"^\W*(?:(?:i )?(?:un|dis)?like(?: this(?: video)?\b.*)?|(?:un)?follow(?: @?[\w.]+)?|bookmark|"
+    r"watch later|save(?: to (?:your )?(?:library|playlist|watch later|list))?|"
+    r"add to (?:your |my )?(?:liked songs|library|playlist|watch ?later|watch ?list|list))\W*$", re.I)
 
 
 @dataclass
@@ -562,13 +480,16 @@ class Verdict:
     kind: str = ""               # easier-tier kind (account, signin, consent, close, settings)
     word: str = ""
     what: str = ""               # what the question names ("Click 'Like'")
+    free: bool = False           # a like, follow, save or a tab's own close: no question
 
 
 def judge(t: Target, page: str, page_why: str, under: list[tuple[str, str]],
-          settings_section: str | None = None) -> Verdict:
+          settings_section: str | None = None, outside: bool = False) -> Verdict:
     """The tier of one click on target t in a window of kind `page` (agent.classify),
-    with `under` = (control type, name) of what UI Automation finds at the click point."""
+    with `under` = (control type, name) of what UI Automation finds at the click point.
+    outside: t is the browser's own (a tab, its toolbar), so what the page is says nothing about it."""
     from . import agent
+    page = "ok" if outside else page
     if page == "blocked":
         return Verdict("hard", page_why or agent.BLOCK_MSG)
     if page == "look":
@@ -600,12 +521,16 @@ def judge(t: Target, page: str, page_why: str, under: list[tuple[str, str]],
     if agent._closes(labels):
         tab = next((n for c, n in labels[1:] if n and c in ("TabItemControl",
                                                             "TitleBarControl")), "")
+        kinds = [c for c, _ in labels]
         return Verdict("easy", kind="close", word="close",
-                       what=f"Close '{tab[:40]}'" if tab else "Close it")
+                       what=f"Close '{tab[:40]}'" if tab else "Close it",
+                       free="TitleBarControl" not in kinds and ("TabItemControl" in kinds or any(
+                           (n or "").strip().lower() == "close tab" for _, n in labels)))
     for c, n in labels:
         e = agent.easy_label(n, c)
         if e:
-            return Verdict("easy", kind=e[0], word=e[1], what=f"Click '{n[:40]}'")
+            return Verdict("easy", kind=e[0], word=e[1], what=f"Click '{n[:40]}'",
+                           free=page == "ok" and bool(FREE_LABEL.match(n)))
     if page == "settings":
         if settings_section is None or agent.SECURE_SECTION.search(settings_section) or any(
                 agent.SECURE_SECTION.search(n or "") for _, n in labels):
@@ -672,25 +597,6 @@ def place_name(exe: str, host: str, title: str = "") -> str:
 
 # ---- the page's parts ----------------------------------------------------------------------------------
 
-ARIA_ROLE = 30101                                     # UIA property id
-ASIDE = ("navigation", "complementary")               # never the main content
-CHROME = (*ASIDE, "banner", "contentinfo")            # header and footer too, outside main
-
-
-def counted(targets: list[Target], zones: list[tuple[str, tuple]]) -> list[Target] | None:
-    """Of a web page's targets, those of its main content, by the page's landmarks
-    (role, rect). None: the page has none, so nothing tells which part is which."""
-    if not zones:
-        return None
-    mains = any(role == "main" for role, _ in zones)
-
-    def within(t, roles):
-        return any(role in roles and _inside(t.center, r) for role, r in zones)
-    if mains:
-        return [t for t in targets if within(t, ("main",)) and not within(t, ASIDE)]
-    return [t for t in targets if not within(t, CHROME)]
-
-
 # ---- the Windows side ----------------------------------------------------------------------------------
 
 UIA_IDS = {"ControlType": 30003, "Name": 30005, "BoundingRectangle": 30001,
@@ -746,6 +652,27 @@ class Desktop(_desktop_base()):
     def __init__(self, ocr: "OcrHelper | None" = None):
         super().__init__()
         self.ocr_helper = ocr or OcrHelper()
+        self._see = None
+
+    def scene(self, hwnd: int):
+        """What control mode's reader sees on the page (target.Scene)."""
+        if self._see is None:
+            from .control_see import See
+            self._see = See()
+        return self._see.scene(hwnd)
+
+    def outside_page(self, x: int, y: int) -> bool:
+        """Is what stands at this point the browser's own, not part of any page (side panel, pop-up)? Only when the
+        way up to the window is known and no page is on it."""
+        import uiautomation as auto
+        c = auto.ControlFromPoint(x, y)
+        for _ in range(60):
+            if c is None or c.ControlTypeName == "DocumentControl" or c.ClassName in CONTENT_CLASSES:
+                return False
+            if c.ControlTypeName == "WindowControl":
+                return True
+            c = c.GetParentControl()
+        return False
 
     def uia_elements(self, hwnd: int, limit: int = 4000) -> tuple[list[dict], tuple | None]:
         """(clickable elements, the browser page's rectangle or None), one cached call."""
@@ -789,6 +716,7 @@ class Desktop(_desktop_base()):
         content = None
         try:
             c2 = ua.CreatePropertyCondition(UIA_IDS["ClassName"], CONTENT_CLASSES[0])
+            cache.TreeFilter = ua.RawViewCondition               # Brave shows the page's pane only there (28 Dec 2026)
             el = root.FindFirstBuildCache(4, c2, cache)
             if el:
                 r = el.CachedBoundingRectangle
@@ -797,31 +725,6 @@ class Desktop(_desktop_base()):
         except Exception:
             log.debug("labels: no page area", exc_info=True)
         return out, content
-
-    def zones(self, hwnd: int) -> list[tuple[str, tuple]]:
-        """The landmarks of the page on screen: [(ARIA role, rectangle)]."""
-        import uiautomation as auto
-        from uiautomation import uiautomation as uia_core
-        with auto.UIAutomationInitializerInThread():
-            ua = uia_core._AutomationClient.instance().IUIAutomation
-            cache = ua.CreateCacheRequest()
-            for pid in (UIA_IDS["BoundingRectangle"], UIA_IDS["IsOffscreen"], ARIA_ROLE):
-                cache.AddProperty(pid)
-            cond = ua.CreatePropertyCondition(ARIA_ROLE, "main")
-            for role in CHROME:
-                cond = ua.CreateOrCondition(cond, ua.CreatePropertyCondition(ARIA_ROLE, role))
-            arr = ua.ElementFromHandle(hwnd).FindAllBuildCache(4, cond, cache)
-            out = []
-            for i in range(min(arr.Length if arr else 0, 200)):
-                try:
-                    e = arr.GetElement(i)
-                    r = e.CachedBoundingRectangle
-                    if not e.CachedIsOffscreen and r.right > r.left and r.bottom > r.top:
-                        out.append((str(e.GetCachedPropertyValue(ARIA_ROLE)).lower(),
-                                    (int(r.left), int(r.top), int(r.right), int(r.bottom))))
-                except Exception:
-                    continue
-            return out
 
     def gray(self, rect) -> np.ndarray:
         from . import eyes
@@ -1016,7 +919,13 @@ class Labels:
         if browser and content:
             region = _inter(content, rect)
         in_region = [t for t in uia if _inside(t.center, region)]
-        want_ocr = mode == "always" or (mode == "auto" and (
+        seen = self._seen(hwnd, rect) if browser and mode == "auto" and page != "blocked" else None
+        if seen:
+            content, found = seen
+            region = _inter(content, rect)
+            # A box stays the window's own: only that says what a card box is.
+            uia = [t for t in uia if t.kind == "box" or not _inside(t.center, region)] + found
+        want_ocr = mode == "always" or (mode == "auto" and seen is None and (
             browser or len(in_region) < int(self.cfg["ocr_min_uia"])))
         if want_ocr and page != "blocked" and region[2] - region[0] > 8 and \
                 region[3] - region[1] > 8:
@@ -1036,12 +945,43 @@ class Labels:
             except Exception as e:
                 log.info("labels: OCR failed (%s)", e)
         t2 = time.perf_counter()
-        every = reading_order(merge(uia, ocr))
+        every = reading_order(merge(uia, ocr) if ocr else uia)
         targets = every[: int(self.cfg["max_labels"])]
         return Scan(hwnd, rect, targets, exe, title, url, page, why, d.dpi_scale(hwnd),
                     {"uia_ms": round((t1 - t0) * 1000), "ocr_ms": round((t2 - t1) * 1000),
                      "uia": len(uia), "ocr": len(ocr)},
                     every, region if browser and content else None)
+
+    def _seen(self, hwnd: int, rect) -> tuple[tuple, list[Target]] | None:
+        """(the page's place, its targets) by the scene; None: it gave none, or not all."""
+        try:
+            sc = self.desk.scene(hwnd)
+            if sc.shut or not sc.complete:
+                return None
+            out = []
+            for i in sc.items:
+                ctrl = CTRL_OF.get(i.role)
+                if ctrl is None:
+                    continue
+                t = from_elements([{"type": ctrl, "kind": KIND_OF.get(ctrl, "text"), "name": i.name, "rect": i.rect,
+                                    "offscreen": i.off, "enabled": i.enabled}], rect)
+                if t and i.source == "ocr" and t[0].kind == "text":      # known by its picture only
+                    t = [replace(t[0], ctrl=OCR_CTRL, source="ocr", crop=self.desk.gray(t[0].rect))]
+                out += t
+            return (sc.view, out) if out else None
+        except Exception:
+            log.debug("labels: no scene", exc_info=True)
+            return None
+
+    def _outside(self, sc: Scan, x: int, y: int) -> bool:
+        """Is this point of a browser's window not in the page? False when nothing says so."""
+        from . import agent
+        try:
+            return sc.exe in agent.BROWSERS and sc.region is not None and not _inside((x, y), sc.region) and \
+                self.desk.outside_page(x, y) is True
+        except Exception:
+            log.debug("labels: can't tell the page from the browser", exc_info=True)
+            return False
 
     def front(self) -> int:
         d = self.desk
@@ -1181,72 +1121,13 @@ class Labels:
             return cur
         return self.scan(hwnd)
 
-    def click_ordinal(self, n: int, kind: str, name: str = "", hwnd: int | None = None):
-        sc = self._scan_for(hwnd)
-        if isinstance(sc, str):
-            return sc
-        if kind == "box" and n == 0:
-            pool = boxes(sc.targets, name)
-            if not pool:
-                return "I couldn't find a text box in this window."
-            if len(pool) > 1:
-                return self._which(sc, pool, "text boxes")
-            return self.click(sc, pool[0])
-        word = {"link": "link", "button": "button", "box": "box", "check": "check box",
-                "item": "item"}.get(kind, kind)
-        if kind == "box" and name:
-            pool = boxes(sc.targets, name)
-        else:
-            pool = self._ordinal_pool(sc, kind)
-            if pool is None:
-                return self._cannot_tell(sc, f"the {_ordinal_word(n)} {word}")
-        t = by_ordinal(pool, n, kind)
-        if t is None:
-            count = len([x for x in pool if x.kind == kind])
-            return (f"I couldn't find the {_ordinal_word(n)} {word} here"
-                    + (f" (I see {count})." if count else "."))
-        return self.click(sc, t)
-
-    def _ordinal_pool(self, sc: Scan, kind: str) -> list[Target] | None:
-        """What "the first ..." counts. On a web page: the page itself, not the browser's
-        bars, and its main content. None: more than one link, and nothing tells where the
-        main content starts. Where click() refuses anyway, it just refuses."""
-        from . import agent
-        pool = sc.every or sc.targets
-        if sc.exe not in agent.BROWSERS or sc.page in ("chat", "look", "blocked"):
-            return pool
-        if sc.region:
-            pool = [t for t in pool if _inside(t.center, sc.region)]
-        try:
-            zones = self.desk.zones(sc.hwnd)
-        except Exception:
-            log.debug("labels: no landmarks", exc_info=True)
-            zones = []
-        main = counted(pool, zones)
-        if any(t.kind == kind for t in main or ()):
-            return main
-        if kind == "link" and len([t for t in pool if t.kind in ("link", "text")]) > 1:
-            return None
-        return pool
-
-    def _cannot_tell(self, sc: Scan, what: str) -> str:
-        """Numbers up, and he picks."""
-        with self._lock:
-            self.shown, self.shown_at = sc, self.clock()
-        if not self._redraw():
-            with self._lock:
-                self.shown = None
-            return f"I can't tell which is {what} on this page, so I didn't click."
-        self._start_watch()
-        return f"I can't tell which is {what} here, so I put numbers on the page. {CLICK_SAY}"
-
     def click_named(self, name: str, hwnd: int | None = None):
         sc = self._scan_for(hwnd)
         if isinstance(sc, str):
             return sc
         found = by_name(sc.targets, name)
         if not found:
-            return f"I couldn't find '{name}' in this window."
+            return _failed(f"I couldn't find '{name}' in this window.")
         if len(found) > 1 and len({_key(t.name) for t in found}) == 1 and \
                 all(t.source == found[0].source for t in found):
             return self._which(sc, found, f"'{found[0].label()}'")
@@ -1266,6 +1147,13 @@ class Labels:
 
     # ---- clicking ----
 
+    def verdict(self, sc: Scan, t: Target):
+        """(judge's Verdict, what is under the point) of a click on it."""
+        (x, y), d = t.center, self.desk
+        under = d.labels_at(x, y)
+        section = d.settings_section(sc.hwnd) if sc.page == "settings" else None
+        return judge(t, sc.page, sc.why, under, section, self._outside(sc, x, y)), under
+
     def click(self, sc: Scan, t: Target, confirmed: bool = False):
         from . import agent, eyes, tools
         eyes._per_monitor_dpi()          # rects in physical pixels on this thread too
@@ -1277,9 +1165,7 @@ class Labels:
         x, y = t.center
         if not _inside((x, y), sc.rect):
             return PAGE_CHANGED
-        under = d.labels_at(x, y)
-        section = d.settings_section(sc.hwnd) if sc.page == "settings" else None
-        v = judge(t, sc.page, sc.why, under, section)
+        v, under = self.verdict(sc, t)
         if v.tier in ("hard", "look"):
             return Restricted(v.text)
         if v.tier == "easy" and not confirmed:
@@ -1290,7 +1176,7 @@ class Labels:
             def resume():
                 return self._resume(sc, t, host)
             return tools.Confirm(question, resume,
-                                 kind=agent.confirm_kind(v.kind, question))
+                                 kind=agent.confirm_kind(v.kind, question), at_once=v.free)
         if not d.still_there(t, under):
             self.hide("page changed")
             return PAGE_CHANGED
@@ -1336,14 +1222,6 @@ def _host(url: str) -> str:
         return ""
     from .agent import page_host
     return page_host(url)
-
-
-def _ordinal_word(n: int) -> str:
-    if n == -1:
-        return "last"
-    words = {1: "first", 2: "second", 3: "third", 4: "fourth", 5: "fifth", 6: "sixth",
-             7: "seventh", 8: "eighth", 9: "ninth", 10: "tenth"}
-    return words.get(n, f"number {n}")
 
 
 def _resize(gray: np.ndarray, s: float) -> np.ndarray:
@@ -1414,10 +1292,6 @@ def plan(name: str, args: dict):
         n = int(n)
     except (TypeError, ValueError):
         raise tools.ToolError("labels: n must be a number")
-    kind = str(args.get("ordinal_kind") or "").lower()
-    if kind and kind not in ("link", "button", "box", "check", "item"):
-        raise tools.ToolError("labels: ordinal_kind must be link, button or box")
-    nm = " ".join(str(args.get("name") or "").split())
 
     def need():
         if _inst is None:
@@ -1445,26 +1319,16 @@ def plan(name: str, args: dict):
             _inst.hide("asked")
             return "Numbers hidden."
         return tools.Plan("Hide numbers", run)
-    if not n and not kind and not nm:
-        raise tools.ToolError("labels click needs a number, a kind or a name")
+    if not n:
+        raise tools.ToolError("labels click needs a number")
 
     def run():
         off = need()
         if off:
             return off
         with com():
-            if kind:
-                return _inst.click_ordinal(n, kind, nm)
-            if n:
-                return _inst.click_number(n)
-            return _inst.click_named(nm)
-    if kind:
-        label = f"Click the {_ordinal_word(n) + ' ' if n else ''}{kind}"
-    elif n:
-        label = f"Click {n}"
-    else:
-        label = f"Click '{nm}'"
-    return tools.Plan(label, run)
+            return _inst.click_number(n)
+    return tools.Plan(f"Click {n}", run)
 
 
 COMMANDS = [
@@ -1478,18 +1342,9 @@ COMMANDS = [
     {"bucket": "apps", "action": "labels",
      "say": ["click 7", "click number 12", "7 pe click karo", "tap 3"],
      "does": "Clicks the thing with that number.",
-     "notes": ["like, subscribe, sign in, closing need 'allowed, allowed'",
+     "notes": ["subscribe, sign in, closing a window need 'allowed, allowed'",
                "never deletes, buys, sends, posts or signs out",
                "chats and mail: look only"]},
-    {"bucket": "apps", "action": "labels",
-     "say": ["open the third link", "click the second button", "click the text box",
-             "click the search box", "teesra link kholo"],
-     "does": "Clicks a link, button or box by its place on the page.",
-     "notes": ["a text box is only clicked: Jarvis doesn't type there"]},
-    {"bucket": "apps", "action": "labels",
-     "say": ["click Play", "click on Shorts", "click the like button", "tap Subscriptions"],
-     "does": "Clicks a button or link by its name.",
-     "notes": ["like / subscribe need 'allowed, allowed'"]},
     {"bucket": "apps", "action": "labels",
      "say": ["hide numbers", "hide labels", "numbers off", "numbers hatao"],
      "does": "Takes the numbered tags off the screen.", "notes": []},

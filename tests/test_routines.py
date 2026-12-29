@@ -173,7 +173,7 @@ class Making(Base):
         self.planned = []
         with mock.patch.object(extras, "_on", True), \
                 mock.patch.object(extras, "modules", return_value=[routines, timers, whenends]), \
-                mock.patch("jarvis.fastlane.enabled", lambda: False), mock.patch("jarvis.split.voice", lambda *a, **k: None):
+                mock.patch("jarvis.fastlane.enabled", lambda: False):
             a._decide_and_act(text, 0, pending, entry, {"strong": True})
         return entry
 
@@ -199,9 +199,7 @@ class Making(Base):
 
     def test_any_other_command_closes_it(self):
         self.ask_delete()                          # an answer to a later question of another lane
-        with mock.patch("jarvis.answers.fill", return_value=("netflix_open", {"title": "Dune"})):
-            self.app_says("Dune", {"question": "Which show?", "request": "open netflix", "fill": {"x": 1},
-                                   "at": time.monotonic()})
+        self.app_says("Dune", {"question": "Which show?", "request": "open netflix", "at": time.monotonic()})
         self.assertFalse(routines.waiting())
 
     def warning(self):
@@ -384,8 +382,6 @@ class Editing(Base):
 
 class Leaving(Base):
     def test_leaving_and_welcome_back(self):
-        changes = []
-        routines.on_away(changes.append)
         r = self.do("I'm leaving")
         self.assertEqual(r, "Paused Spotify (Artist - Song).\n"
                             "Next block: Valuation notes, 21:00–22:00.\n" +
@@ -399,7 +395,6 @@ class Leaving(Base):
         self.assertEqual(text, "Welcome back.\nWhile you were away, your pasta timer ended "
                                "at 8:10 pm.")
         self.assertFalse(routines.is_away())
-        self.assertEqual(changes, [True, False])
         self.assertEqual(self.hooks.shown[-1], (text, "Jarvis", None))
         self.assertEqual(routines.input_seen(), "")           # not away: nothing
 

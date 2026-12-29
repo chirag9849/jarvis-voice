@@ -36,9 +36,9 @@ Optional fields added 2026-12-22 (one key for every app that thinks with the sam
         and asks only when it finds none.
 
 Optional field added 2026-12-10 (an add-on the person may leave out; the window shows it as one tick under the app):
-    "options": [{"id": "backup_brain", "label": "Backup brain", "about": "one plain line", "size_mb": 3000,
-                 "default": false, "show_if": "nvidia", "add": [["python", "scripts/setup_models.py", "--backup"]],
-                 "remove": [["python", "scripts/setup_models.py", "--remove-backup"]]}]
+    "options": [{"id": "big_model", "label": "Bigger model", "about": "one plain line", "size_mb": 3000,
+                 "default": false, "show_if": "nvidia", "add": [["python", "scripts/setup_models.py", "--big"]],
+                 "remove": [["python", "scripts/setup_models.py", "--remove-big"]]}]
                                                 add and remove are lists of commands (run in the app's folder, "python"
                                                 = its own venv); show_if is one of SHOW_IFS: the tick is hidden on a
                                                 PC that does not match (nvidia = there is an NVIDIA graphics card).

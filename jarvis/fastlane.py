@@ -102,10 +102,6 @@ class Item:
     def paused(self) -> bool:
         return self.status == "Paused"
 
-    @property
-    def app_key(self) -> str:
-        return self.site
-
 
 @dataclass
 class State:
@@ -281,7 +277,7 @@ def _front_url(hwnd: int) -> str:
 
 def snapshot() -> State | None:
     """What plays and what's in front, from the real modules. None while the lane is
-    off. Cheap (measured 2026-11-20, scripts/probe_players.py): media list ~3 ms warm,
+    off. Cheap (measured 2026-11-20): media list ~3 ms warm,
     windows ~5 ms, the address bar 0-40 ms only with Brave in front."""
     if not _ON:
         return None
@@ -445,7 +441,6 @@ LANES: list[tuple[str, list[re.Pattern]]] = [
 # Volume: (direction, patterns); "set" ones carry the level as group n. "PC volume" names
 # the PC's own volume (rule 39; 2026-11-18..20: "Set PC volume to 24 / 55%" all went to
 # Claude): no app.
-_VOL_UP = r"(?:up|louder|higher)"
 # "Turn speaker volume to 40" (2026-11-23 02:20, Claude: the PC's volume, 1.5-9 s).
 _PC = (r"(?:(?:my |the )?(?:pc|pc's|computer|computer's|system|laptop|windows|speaker|"
        r"speakers|master|overall|main) )")

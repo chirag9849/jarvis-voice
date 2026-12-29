@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from jarvis import catalog, commands, commands_page, equity, guardian, secondbrain, spend, tools
+from jarvis import catalog, commands, commands_page, equity, guardian, secondbrain, spend, tools, whichbrowser
 
 ROOT = Path(__file__).resolve().parent.parent
 EM = "—"
@@ -48,14 +48,14 @@ class Completeness(unittest.TestCase):
 
     def test_commands_rules(self):
         acts = _commands_rule_actions()
-        self.assertTrue({"jarvis_shutdown", "credit", "api_resume", "spend", "local_progress",
+        self.assertTrue({"jarvis_shutdown", "credit", "api_resume", "spend",
                          "media", "volume", "answer", "ask"} <= acts, acts)
         self.assertEqual(self.missing(acts), set())
 
     def test_app_routed_actions(self):
-        # app._decide_and_act: spend.plan, _local_plan, guardian.plan (guardian / agents /
+        # app._decide_and_act: spend.plan, guardian.plan (guardian / agents /
         # stocks), and "steps" (several actions in one request).
-        names = set(spend.FIXED) | {"local_progress", "guardian", "agents", "stocks", "steps"}
+        names = set(spend.FIXED) | {"guardian", "agents", "stocks", "steps"}
         for n in ("guardian", "agents", "stocks"):
             self.assertIsNotNone(guardian.plan(n, {}), n)
         self.assertEqual(self.missing(names), set())
@@ -89,6 +89,22 @@ class Completeness(unittest.TestCase):
     def test_plumbing_is_small_and_real(self):
         self.assertEqual(catalog.PLUMBING, {"ignore", "ask"})
         self.assertTrue(catalog.PLUMBING <= set(tools.SPEC_BY_NAME))
+
+    def test_every_card_is_of_something_that_still_exists(self):
+        """The other way round: a tool or action that goes takes its card with it."""
+        real = {s["name"] for s in tools.SPECS} | _commands_rule_actions() | set(spend.FIXED) | set(secondbrain.TOOLS)
+        for name in catalog.FEATURE_MODULES:
+            real |= set(__import__(name, fromlist=["x"]).ACTIONS)
+        # Said to the app itself, no tool: app._decide_and_act, the listener, jarvis.again and jarvis.control_start.
+        real |= {"steps", "terminate", "allowed", "blocked", "wake_over_media", "start_over", "again", "control_mode"}
+        self.assertEqual(self.have - real, set())
+
+    def test_the_cards_of_the_app_itself_are_heard_by_it(self):
+        from jarvis import again, control_mode, control_start
+        self.assertTrue(again.TRY.match("try again"))
+        self.assertTrue(control_mode.opens("open control mode", None))
+        self.assertTrue(control_mode.leaves("exit control mode"))
+        self.assertEqual(control_start.order("set the control mode limit to 300"), ("limit", 300.0))
 
     def test_new_tool_without_card_fails(self):
         fake = list(tools.SPECS) + [{"name": "brand_new_tool", "parameters": {},
@@ -142,20 +158,8 @@ class Entries(unittest.TestCase):
                     if catalog.FIXED in e["notes"]:
                         got = commands.match(p, mode="model")
                         self.assertEqual(got and got[0], e["action"], p)
-                    elif e["action"] in secondbrain.TOOLS:
-                        got = secondbrain.intent(p)
-                        self.assertEqual(got and got[0], e["action"], p)
                     elif e["action"] == "add_task":
                         self.assertIsNotNone(guardian.adds(p), p)
-
-    def test_second_brain_ops(self):
-        with mock.patch.object(secondbrain, "is_running", lambda fresh=False: True):
-            ops = set()
-            for e in catalog.BASE:
-                if e["action"] == secondbrain.CONTROL:
-                    for p in e["say"]:
-                        ops.add(secondbrain.intent(p)[1]["action"])
-        self.assertEqual(ops, set(secondbrain.CONTROL_ACTIONS))
 
     def test_own_commands_phrases_match(self):
         for c in commands_page.COMMANDS:
@@ -215,8 +219,16 @@ class Words(unittest.TestCase):
                   "list your commands", "list all your commands", "help", "Jarvis, help",
                   "show me your commands", "what commands do you have",
                   "open the commands page", "saare commands dikhao",
-                  "kya kya kar sakte ho", "show me Jarvis commands", "give me the command list"):
+                  "commands", "kya kya kar sakte ho", "show me Jarvis commands", "give me the command list"):
             self.assertEqual(commands_page.match(t), ("commands_page", {"bucket": ""}), t)
+
+    def test_match_tour(self):
+        for t in ("show me the tour", "Hey Jarvis, show me the tour.", "open the tutorial", "start the tour again",
+                  "give me a tour", "tutorial", "how do I use Jarvis"):
+            self.assertEqual(commands_page.match(t), ("commands_page", {"bucket": "tour"}), t)
+        for t in ("start the model tour", "play the tour", "search YouTube for a guitar tutorial", "Eras tour",
+                  "open the tour video", "how do I use Excel"):
+            self.assertIsNone(commands_page.match(t), t)
 
     def test_match_bucket(self):
         cases = {"show me Spotify commands": "music", "Spotify commands": "music",
@@ -239,7 +251,7 @@ class Words(unittest.TestCase):
                   "what can I say", "show me banana commands", "play Spotify",
                   "I'll show you the commands later", "she said tell me all commands",
                   "what can you do about the noise", "Spotify and YouTube commands",
-                  "commands", "open Spotify", "these are the help desk commands"):
+                  "open Spotify", "these are the help desk commands"):
             self.assertIsNone(commands_page.match(t), t)
 
     def test_alt_disagrees(self):
@@ -296,10 +308,18 @@ class LooseWords(unittest.TestCase):
                              ("commands_page", {"bucket": ""}))
 
 
+def _other_browser(render) -> str:
+    with mock.patch.object(whichbrowser, "is_brave", lambda: False):
+        return render()
+
+
 class Page(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
+        links = mock.patch.object(commands_page, "_link_on", return_value=True)     # the author's own page
+        links.start()
+        self.addCleanup(links.stop)
 
     def tearDown(self):
         commands_page.disable()
@@ -353,23 +373,51 @@ class Page(unittest.TestCase):
         says = {p for e in catalog.entries() for p in e["say"]}
         for phrase, _what in commands_page.FILL_STARTERS:
             self.assertIn(phrase, says)
-        for phrase in commands_page.NEEDS:
-            self.assertIn(phrase, says)
-        with mock.patch.object(commands_page, "_link_on",
-                               side_effect=lambda p: p not in commands_page.NEEDS):
-            shown = [p for p, _w in commands_page.starters()]
+        linked = set().union(*commands_page.NEEDS.values())
+        self.assertLessEqual(linked, catalog.all_actions())
+        gone = {p for e in catalog.entries() if e["action"] in linked for p in e["say"]}
+        with mock.patch.object(commands_page, "_link_on", side_effect=lambda action: action not in linked):
+            shown = [p for p, _w in commands_page.starters(says - gone)]
             page = commands_page.render()
-            cool = [p for _t, p, _w in commands_page.cool_ones()]
+            cool = [p for _t, p, _w in commands_page.cool_ones(says - gone)]
         self.assertEqual(len(shown), len(commands_page.STARTERS))
         self.assertEqual(len(shown), len(set(shown)))
-        self.assertFalse(set(shown) & set(commands_page.NEEDS))
-        self.assertFalse(set(cool) & set(commands_page.NEEDS))
+        self.assertFalse((set(shown) | set(cool)) & gone)
+        self.assertNotIn("what did my agents do today", page)   # nor in the list, nor on a tile
+        self.assertNotIn("how are my stocks", page)
         top = page.split("Things you might not know")[0]      # the "Try these first" part
         self.assertNotIn(">open popcorn<", top)
         self.assertIn(">what time is it<", top)                # works on any PC
-        with mock.patch.object(commands_page, "_link_on", return_value=True):
-            self.assertEqual(commands_page.starters(), commands_page.STARTERS)
-            self.assertEqual(commands_page.cool_ones(), commands_page.COOL)
+        self.assertEqual(commands_page.starters(says), commands_page.STARTERS)
+        self.assertEqual(commands_page.cool_ones(says), commands_page.COOL)
+
+    def test_tour(self):
+        linked = set().union(*commands_page.NEEDS.values())
+        says = {p for e in catalog.entries() if e["action"] not in linked for p in e["say"]}
+        for title, lead, phrases, points in commands_page.TOUR:
+            for phrase, _what in phrases:                        # one list of commands: the catalog, on any install
+                self.assertIn(phrase, says)
+            for m in re.findall("\u201c([^\u201d{]+)\u201d", " ".join([title, lead, *points, *(w for _p, w in phrases)])):
+                self.assertIn(m.lower(), {p.lower() for p in says} | {"allowed"})
+        page = commands_page.render()
+        self.assertEqual(page.count('<h2 tabindex="-1">'), 10)
+        self.assertEqual(page.count('<svg class="art"'), 9)       # a drawing for every step but the list
+        self.assertIn("Hey Jarvis, what time is it", page)
+        commands_page.enable({}, opener=lambda url, title: None, wake="models/hey_nova.onnx")
+        self.addCleanup(setattr, commands_page, "_wake", commands_page._wake)
+        tour = commands_page._tour_html()
+        self.assertIn("Say \u201cHey Nova\u201d", tour)
+        self.assertNotIn("Jarvis", tour)
+        self.assertNotIn("Brave", _other_browser(commands_page._tour_html))
+
+    def test_tour_on_request(self):
+        opened = []
+        with mock.patch.object(commands_page, "FILE", self.dir / "commands.html"):
+            commands_page.enable({}, opener=lambda url, title: opened.append((url.rsplit("/", 1)[1], title)))
+            for _ in range(2):                                   # as often as he likes
+                p = commands_page.plan(*commands_page.match("show me the tour"))
+                self.assertEqual((p.label, p.run()), ("Commands  \u00b7  Tour", "Opened the tour."))
+        self.assertEqual(opened, [("commands.html#tour", "Jarvis commands \u00b7 Tour")] * 2)
 
     def test_render_escapes(self):
         mod = types.ModuleType("fake_feature_esc")

@@ -21,7 +21,7 @@ from jarvis.phone_brain.inbox import Inbox
 from jarvis.phone_brain.links import Blocked, NotOpened, Page, Unreachable
 from jarvis.phone_brain.save import Again, Tools, file_type, save
 
-from tests.test_telegram_link import TOKEN, FileApi, PhoneBase
+from tests.test_telegram_link import FileApi, PhoneBase
 
 REAL_SB = Path(os.environ.get("SECOND_BRAIN_HOME") or Path(__file__).resolve().parents[2] / "Second Brain")
 HAVE_SB = (REAL_SB / "secondbrain" / "store.py").is_file()

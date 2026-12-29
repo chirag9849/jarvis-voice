@@ -8,7 +8,7 @@ import types
 import unittest
 from unittest import mock
 
-from jarvis import catalog, control_gate, control_talk, extras, learnlocal, office, selflearn
+from jarvis import catalog, control_gate, control_talk, extras, office
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -320,8 +320,6 @@ class Wiring(Case):
     def test_registered(self):
         self.assertEqual(catalog.FEATURE_MODULES["jarvis.office"], office.ACTIONS)
         self.assertGreater(extras.MODULES.index("office"), extras.MODULES.index("usefolder"))
-        self.assertIn("save_pdf", learnlocal.NEVER_LOCAL)
-        self.assertIn("save_pdf", selflearn.NEVER)
         self.assertIn("save_pdf", control_talk.TO_CLAUDE)
         self.assertIsNone(control_gate.tool("save_pdf", {}, feature=True))
 

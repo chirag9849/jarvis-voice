@@ -1,5 +1,5 @@
-"""The Suite's first HTTPS call on a fresh Windows: a missing root certificate is fetched once, then one retry
-(Sandbox test, 2026-12-10). Fakes only: no network, no PowerShell."""
+"""The Suite's first HTTPS call on a fresh Windows: a missing root certificate is fetched, up to twice
+(Sandbox tests, 2026-12-10 and 2026-12-29). Fakes only: no network, no PowerShell."""
 import ssl
 import unittest
 import urllib.error
@@ -26,15 +26,18 @@ class Reply:
 
 
 class FakeWorld(W.RealWorld):
-    def __init__(self, plat="windows", ps_out="ok", ps_code=0):
-        self.plat, self.ps_out, self.ps_code, self.ran = plat, ps_out, ps_code, []
+    def __init__(self, plat="windows"):
+        self.plat, self.ran, self.slept = plat, [], []
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
 
     def platform(self):
         return self.plat
 
     def run(self, argv, cwd=None, input=None, timeout=None):
         self.ran.append(argv)
-        return W.Ran(self.ps_code, self.ps_out)
+        return W.Ran(0, "")
 
 
 class CertRetryTests(unittest.TestCase):
@@ -47,7 +50,7 @@ class CertRetryTests(unittest.TestCase):
             except W.NetworkError as err:
                 return err, opened.call_count
 
-    def test_fetches_root_then_retries_once(self):
+    def test_fetches_root_then_retries(self):
         w = FakeWorld()
         reply, calls = self.call(w, [cert_error(), Reply()])
         self.assertEqual(reply.status, 200)
@@ -57,12 +60,17 @@ class CertRetryTests(unittest.TestCase):
         self.assertIn("'https://suite-invite.example.workers.dev/'", cmd)
         self.assertNotIn("/v1/activate", cmd)
 
-    def test_second_failure_is_reported_not_looped(self):
+    def test_a_second_fetch_when_the_first_did_not_bring_it(self):
         w = FakeWorld()
-        err, calls = self.call(w, [cert_error(), cert_error(), Reply()])
+        reply, calls = self.call(w, [cert_error(), cert_error(), Reply()])
+        self.assertEqual((reply.status, calls, len(w.ran), w.slept), (200, 3, 2, [0, 3]))
+
+    def test_third_failure_is_reported_not_looped(self):
+        w = FakeWorld()
+        err, calls = self.call(w, [cert_error()] * 3 + [Reply()])
         self.assertIsInstance(err, W.NetworkError)
         self.assertTrue(err.cert_failed)
-        self.assertEqual(calls, 2)
+        self.assertEqual(calls, 3)
 
     def test_the_retry_reads_the_certificates_again(self):
         # urlopen without a context keeps its first list for good, so the root Windows just fetched was never seen
@@ -88,12 +96,6 @@ class CertRetryTests(unittest.TestCase):
         self.assertIsInstance(err, W.NetworkError)
         self.assertFalse(err.cert_failed)
         self.assertEqual((calls, w.ran), (1, []))
-
-    def test_windows_fetch_failed_no_retry(self):
-        w = FakeWorld(ps_out="no")
-        err, calls = self.call(w, [cert_error(), Reply()])
-        self.assertIsInstance(err, W.NetworkError)
-        self.assertEqual(calls, 1)
 
     def test_origin_only_plain_https(self):
         self.assertEqual(W.https_origin("https://a.b.dev/x?y=1"), "https://a.b.dev/")

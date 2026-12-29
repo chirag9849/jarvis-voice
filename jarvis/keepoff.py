@@ -44,6 +44,8 @@ def _find():
 
 
 class TextBox:
+    every = EVERY_S             # longer while only control mode's small logo is up
+
     def __init__(self, find=_find, clock=time.monotonic):
         self._find, self.clock = find, clock
         self._got = (None, -STALE_S)
@@ -84,4 +86,4 @@ class TextBox:
         while True:
             self._on.wait()
             self.look()
-            time.sleep(EVERY_S)
+            time.sleep(self.every)

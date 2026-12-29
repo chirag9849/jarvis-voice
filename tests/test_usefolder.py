@@ -340,8 +340,7 @@ class ThroughTheApp(Case):
         self.assertNotEqual(entry.get("tool"), "dialog_folder", entry)
 
     def test_never_learnt_and_allowed_in_control_mode(self):
-        from jarvis import control_gate, learnlocal
-        self.assertIn("dialog_folder", learnlocal.NEVER_LOCAL)
+        from jarvis import control_gate
         self.assertIsNone(control_gate.tool("dialog_folder", {}, feature=True))
 
 

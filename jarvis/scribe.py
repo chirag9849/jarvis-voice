@@ -59,6 +59,7 @@ import numpy as np
 import requests
 
 from . import spend
+from .island import ownlook
 
 log = logging.getLogger("jarvis")
 
@@ -68,6 +69,7 @@ URL = "https://api.elevenlabs.io/v1/speech-to-text"   # the India host refused h
 APP_TERMS = ["Jarvis", "Spotify", "YouTube", "Netflix", "WhatsApp", "Brave", "VLC",
              "ChatGPT", "Gmail", "Wispr Flow"]
 STRIKES = 3              # late / failed answers in a row before it rests
+OUTAGE_REST_S = 10.0     # the rest when no connection could be made at all
 _TERM_OK = re.compile(r"^[\w\s'&.\-]+$")
 # Realtime (Scribe v3 Live). Docs, read 2026-11-18: wss .../v1/speech-to-text/realtime,
 # xi-api-key header (server side), input_audio_chunk {audio_base_64, commit, sample_rate},
@@ -88,7 +90,11 @@ _COMMIT, _CLOSE, _TIMEOUT = object(), object(), object()
 
 
 class ScribeError(Exception):
-    """A failed call. The message never contains the key."""
+    """A failed call. The message never contains the key. offline: it never reached them."""
+
+    def __init__(self, text: str, offline: bool = False):
+        super().__init__(text)
+        self.offline = offline
 
 
 def user_env_key(name: str = ENV) -> str:
@@ -692,7 +698,7 @@ class Scribe:
         resp = getattr(e, "response", None)
         status = getattr(resp, "status_code", None)
         if status is None:
-            return ScribeError(f"couldn't connect ({type(e).__name__}){_where(e, self.live_url)}")
+            return ScribeError(f"couldn't connect ({type(e).__name__}){_where(e, self.live_url)}", offline=True)
         raw = getattr(resp, "body", b"") or b""
         try:
             body = json.loads(raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw)
@@ -755,7 +761,7 @@ class Scribe:
                 if attempt == 0 and self._clock() - t0 < 1.0:
                     continue
                 raise ScribeError(f"network error ({type(e).__name__})"
-                                  f"{_where(e, self.url)}") from None
+                                  f"{_where(e, self.url)}", offline=True) from None
             except requests.RequestException as e:
                 raise ScribeError(f"request failed ({type(e).__name__})") from None
         if r.status_code != 200:
@@ -849,10 +855,11 @@ class Scribe:
         with self._lock:
             return self._sent if self._day == self._today() else 0.0
 
-    def outcome(self, ok: bool) -> None:
+    def outcome(self, ok: bool, error: Exception | None = None) -> None:
         """The listener says whether the answer came in time. STRIKES late / failed in a
-        row: rest `cloud_rest` s (no network: each command would wait cloud_wait for
-        nothing), then try again."""
+        row: rest `cloud_rest` s (each command would wait cloud_wait for nothing), then
+        try again. error: why it failed; no connection at all rests only OUTAGE_REST_S,
+        as those come back within half a minute (Cloudflare WARP, 26 Dec 2026)."""
         with self._lock:
             if ok:
                 if self._strikes >= STRIKES:
@@ -862,6 +869,8 @@ class Scribe:
             self._strikes += 1
             if self._strikes >= STRIKES:
                 rest = float(self.cfg.get("cloud_rest", 120))
+                if getattr(error, "offline", False):
+                    rest = min(rest, OUTAGE_REST_S)
                 self._rest_until = self._clock() + rest
                 (log.warning if self._strikes == STRIKES else log.debug)(
                     "cloud hearing: %d late or failed answers in a row; Whisper alone for "
@@ -1017,6 +1026,12 @@ def choose(cloud: str, local: tuple[str, str], hearings: dict,
             from .hinglish import romanize
             return Choice(romanize(cloud).strip(), alt, cloud, "scribe",
                           "scribe wrote Hindi letters, no English hearing")
+        said = f" {' '.join(_words(cloud))} "
+        in_it = [f" {' '.join(_words(t))} " in said for t in (text, alt)]
+        if len(_words(alt)) >= 4 and in_it == [False, True] and \
+                f" {' '.join(_words(alt))} " not in f" {' '.join(_words(text))} ":
+            # Hindi letters after a whole English order: the hearing that has the order to the word.
+            text, alt, name = alt, text, _source(alt, hearings)
         return Choice(text, alt, cloud, name, "scribe wrote Hindi letters: Hindi hearing")
     if looks_made_up(cloud):
         return Choice(text, alt, hindi, name, "scribe heard no words")
@@ -1075,7 +1090,8 @@ HEDGE_WORDS = {
     "weather", "today", "like", "how", "are", "you", "can", "could", "would", "will",
     "i", "want", "to", "be", "go", "the", "a", "on", "list", "page", "subtitles", "intro",
     "episode", "latest", "channel", "speed", "faster", "slower", "x", "times", "netflix",
-    "spotify", "youtube", "brave", "wispr", "flow", "dictate", "theme", "glass", "dark",
+    "spotify", "youtube", "brave", "wispr", "flow", "dictate", "theme",
+    *([ownlook.NAME] if ownlook else []), "dark",
     "light", "and", "then", "with", "at", "by", "all", "everything", "other", "main",
     "right", "left", "middle", "projector", "transfer", "shift", "send", "put", "bring",
     "front", "focus", "switch", "current", "that", "this", "it", "playing", "was", "i'm",

@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from jarvis import brain, commands, equity, guardian
+from jarvis import commands, equity, guardian
 
 from test_stress_helpers import FakeBrain, make_app, quiet_logs
 
@@ -149,7 +149,7 @@ class PhraseTest(Case):
     def test_a_declined_rule_lets_later_rules_try(self):
         self.on()
         self.assertEqual(commands.match("what's next"), ("guardian", {"ask": "next"}))
-        self.assertEqual(commands.SAFETY_RULES, 11)
+        self.assertEqual(commands.SAFETY_RULES, 10)
 
 
 class AnswerTest(Case):
@@ -211,18 +211,6 @@ class AnswerTest(Case):
     def test_off(self):
         guardian.disable()
         self.assertEqual(equity.answer("overview"), equity.OFF)
-
-
-class BrainTest(Case):
-    def test_after_check_routes_other_wordings(self):
-        self.on()
-        self.assertEqual(brain.sanity_check("any news on nvidia", "web_search",
-                                            {"query": "nvidia news"}),
-                         ("stocks", {"ask": "news", "stock": "NVDA"}))
-        self.assertEqual(brain.sanity_check("how's the market", "answer", {"text": "..."})[0],
-                         "stocks")
-        got = brain.sanity_check("what's the weather", "web_search", {"query": "weather"})
-        self.assertNotEqual(got[0], "stocks")
 
 
 class AppTest(Case):

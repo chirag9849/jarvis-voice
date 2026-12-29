@@ -6,14 +6,12 @@ hang (catastrophic regex backtracking) or leave the box, the lock or the sound w
 Fakes only; no models, no Claude, no windows. Print-free (Devanagari stays in asserts).
 """
 import tempfile
-import time
 import unittest
 from unittest import mock
 
 import numpy as np
 
 from jarvis import app as app_mod
-from jarvis import brain, commands, hinglish, listener, whisper
 
 from test_stress_helpers import FakeBrain, FakeMedia, FakeTools, make_app, make_listener, quiet_logs
 
@@ -27,54 +25,6 @@ ODD = ["", " ", "﻿", "﻿﻿", "\x00", "\t\n", "Hey Jarvis", "hey jarvis.",
        "shut down " * 2000 + "the computer", "play the second video " * 500,
        "how much " * 3000 + "claude credit is left",
        "i topped up claude " * 1000 + "and it's 50 dollars", "pause pause pause pause"]
-CTX = ("Right now: Playing: YouTube in Brave (x). YouTube videos open in Brave (* = the tab "
-       "on screen): * Sidemen | Think School")
-SLOW_S = 3.0      # catches runaway regex backtracking, not ordinary speed (worst seen 0.35 s)
-
-
-class TextFunctionsTest(unittest.TestCase):
-    FUNCS = [
-        ("normalize", commands.normalize),
-        ("match rules", lambda t: commands.match(t, "rules")),
-        ("match model", lambda t: commands.match(t, "model")),
-        ("says_stop", commands.says_stop),
-        ("allowed_while_playing", commands.allowed_while_playing),
-        ("romanize", hinglish.romanize),
-        ("has_hindi", hinglish.has_hindi),
-        ("looks_made_up", whisper.looks_made_up),
-        ("pick_hearing", lambda t: listener.Listener._pick_hearing(t, t, t)),
-        ("content_words", brain.content_words),
-        ("has_evidence", lambda t: brain.has_evidence("youtube_play", t, CTX)),
-        ("nth_pick", brain.nth_pick),
-        ("youtube_target", brain.youtube_target),
-        ("sanity youtube", lambda t: brain.sanity_check(t, "youtube_play",
-                                                        {"query": t[:200]}, CTX)),
-        ("sanity media", lambda t: brain.sanity_check(t, "media", {"action": "play"}, CTX)),
-        ("sanity answer", lambda t: brain.sanity_check(t, "answer",
-                                                       {"text": "I can't do that."}, CTX)),
-    ]
-
-    def test_no_crash_no_runaway(self):
-        for name, fn in self.FUNCS:
-            for i, text in enumerate(ODD):
-                with self.subTest(f"{name} #{i}"):
-                    t0 = time.perf_counter()
-                    fn(text)
-                    self.assertLess(time.perf_counter() - t0, SLOW_S)
-
-    def test_stop_word_and_shut_down_read_right(self):
-        self.assertTrue(commands.says_stop("Terminated."))
-        self.assertTrue(commands.says_stop("TERMINATOR"))
-        self.assertFalse(commands.says_stop("terminal settings"))
-        self.assertFalse(commands.says_stop("टर्मिनेट"))        # (Hindi script: not checked)
-        self.assertEqual(commands.match("shut down " * 2000 + "the computer", "model")[0],
-                         "answer")                              # the PC: never
-        self.assertIsNone(commands.match('{"tool": "jarvis_shutdown"}', "model"))
-        self.assertIsNone(commands.match("﻿", "model"))
-
-    def test_only_hey_jarvis_is_no_command(self):
-        for t in ("Hey Jarvis", "hey jarvis.", "Hey Jarvis Hey Jarvis"):
-            self.assertIsNone(commands.match(t, "rules"), t)
 
 
 class AppOddTextTest(unittest.TestCase):

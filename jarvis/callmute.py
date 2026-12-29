@@ -26,6 +26,7 @@ import re
 import time
 
 from . import whichbrowser
+from .extras import cancelled
 
 log = logging.getLogger("jarvis.callmute")
 
@@ -260,13 +261,6 @@ def _blind(what: str, app: str) -> str:
     return f"I can't see your {'mic' if what == 'mic' else 'camera'} button in {app}, so I left it."
 
 
-def _cancelled() -> bool:
-    try:
-        return bool(_hooks is not None and _hooks.cancelled())
-    except Exception:
-        return False
-
-
 def run(what: str, to: str, app: str = "") -> str:
     """The box text for one request."""
     if not _on:
@@ -304,7 +298,7 @@ def run(what: str, to: str, app: str = "") -> str:
         on, ref, win = got
         if on == want:
             return _done(what, want, name, already=True)
-        if _cancelled():
+        if cancelled(_hooks):
             return ""
         before = w.foreground()
         try:

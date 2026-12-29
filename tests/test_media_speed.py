@@ -60,8 +60,7 @@ class PlayTest(unittest.TestCase):
                 mock.patch.object(browser, "bring_to_front", side_effect=up), \
                 mock.patch.object(u, "GetForegroundWindow", side_effect=lambda: self.front), \
                 mock.patch.object(browser, "_press_page_key",
-                                  side_effect=lambda w, vk: self.keys.append(vk) or True), \
-                mock.patch("jarvis.eyes.fallback", return_value=(False, None)):
+                                  side_effect=lambda w, vk: self.keys.append(vk) or True):
             out = browser.play_session(ms, s)
         return out, ms, clock.t
 
@@ -168,8 +167,8 @@ class OtherWaitsTest(unittest.TestCase):
     def test_a_tab_switch_waits_only_when_something_follows(self):
         for more, wait in (({}, 0.0), ({"play": True}, 0.2), ({"full_screen": True}, 0.2)):
             slept = []
-            hit = {"win": 1, "tab": 2, "site": "youtube", "title": "Some video", "name": "Some video"}
-            world = mock.Mock(tabs=lambda: [hit], sleep=slept.append)
+            hit = {"win": 1, "tab": 2, "site": "youtube", "title": "Some video", "name": "Some video", "showing": True}
+            world = mock.Mock(tabs=lambda: [hit], sleep=slept.append, showing_title=lambda win: hit["title"])
             world.play.return_value = world.full_screen.return_value = None
             with mock.patch.object(wincontrol, "find_named", return_value=hit):
                 self.assertIn("Switched", wincontrol.switch("some video", world=world, **more))

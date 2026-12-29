@@ -78,16 +78,24 @@ def running() -> bool:
                for p in psutil.process_iter(["name"]))
 
 
-def _press(keys: list[int]) -> None:
-    """Hold the keys down in order, let go in reverse (one shortcut press)."""
+def _down(keys: list[int]) -> None:
     from . import inputwatch
     inputwatch.own("key")
     for k in keys:
         user32.keybd_event(k, 0, 0, 0)
         time.sleep(0.02)
+
+
+def _up(keys: list[int]) -> None:
     for k in reversed(keys):
         user32.keybd_event(k, 0, 2, 0)
         time.sleep(0.02)
+
+
+def _press(keys: list[int]) -> None:
+    """Hold the keys down in order, let go in reverse (one shortcut press)."""
+    _down(keys)
+    _up(keys)
 
 
 # The text the last dictation copied (2026-11-18 19:21: "send her the latest text that was

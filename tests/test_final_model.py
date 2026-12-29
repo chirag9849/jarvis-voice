@@ -2,6 +2,7 @@
 
 Fake recognisers and temp folders only: no model, no sherpa-onnx decode, no data/."""
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,7 +10,7 @@ from unittest import mock
 
 import numpy as np
 
-from jarvis import config, listener, vocab
+from jarvis import speechmodels, config, listener, vocab
 from tests.test_stress_helpers import make_listener
 
 LETTERS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'-.,")
@@ -191,6 +192,22 @@ class OnTheWay(unittest.TestCase):
             self.refresh(lis, names)
         self.assertEqual(made.call_count, 2)
         self.assertIn("Red Kettle :", lis._hot)
+
+
+class OnDemandModel(unittest.TestCase):
+    def test_loaded_at_first_use_and_let_go_unless_held(self):
+        loads = []
+        m = speechmodels.OnDemand("m", lambda: loads.append(1) or SimpleNamespace(f=lambda: "ok"), 0.05)
+        self.assertEqual((m.loaded, loads), (False, []))
+        self.assertEqual((m.f(), m.f(), loads), ("ok", "ok", [1]))
+        time.sleep(0.3)
+        self.assertFalse(m.loaded)
+        m.hold(True)                                # control mode on
+        time.sleep(0.3)
+        self.assertEqual((m.loaded, loads), (True, [1, 1]))
+        m.hold(False)
+        time.sleep(0.3)
+        self.assertFalse(m.loaded)
 
 
 if __name__ == "__main__":

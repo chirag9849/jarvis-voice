@@ -1,6 +1,5 @@
 """jarvis.whenends: "when this ends, close popcorn" (2026-12-25). Scripted session lists and a
 fake clock; nothing real is read, shown or switched."""
-import os
 import sys
 import tempfile
 import threading

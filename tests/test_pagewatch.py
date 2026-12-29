@@ -17,7 +17,7 @@ from unittest import mock
 
 import certifi
 
-from jarvis import askpage, catalog, control_gate, extras, idlereplay, pagewatch as P, split, summarize as S
+from jarvis import askpage, catalog, control_gate, extras, idlereplay, pagewatch as P, summarize as S
 
 from test_extras_wiring import app_with_extras, decide  # noqa: E402
 
@@ -185,9 +185,6 @@ class Words(Base):
         self.assertEqual(catalog.FEATURE_MODULES["jarvis.pagewatch"], P.ACTIONS)
         self.assertIsNone(control_gate.tool("page_watch", {"do": "watch"}, feature=True))
         self.assertLess(extras.MODULES.index("pagewatch"), extras.MODULES.index("askpage"))
-        app = SimpleNamespace(cfg={"commands": {}}, _extras_on=lambda: True, _local_lanes=lambda w: None)
-        with mock.patch.object(extras, "_on", True):
-            self.assertIsNone(split._local(app, "watch this page", None, None, True))
 
 
 class Refused(Base):

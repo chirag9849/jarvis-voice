@@ -34,7 +34,7 @@ import threading
 import time
 from pathlib import Path
 
-from .config import DATA_DIR
+from .config import DATA_DIR, load_dict, save_json
 
 log = logging.getLogger("jarvis")
 
@@ -47,7 +47,7 @@ DEFAULT_DAYS = 7
 
 # ---- prices ---------------------------------------------------------------------------
 
-PRICES_CHECKED = "2026-11-18"
+PRICES_CHECKED = "2026-12-28"
 # Claude, dollars per million tokens. Source: Anthropic's reference in the claude-api
 # skill (shared/models.md and shared/model-migration.md), read 2026-11-18.
 # - Haiku 5.5: $0.10 / $0.50 when the prompt (input + cache read + cache write) is 100K
@@ -94,7 +94,7 @@ SCRIBE_FREE_MIN = 270
 SCRIBE_LIVE_FREE_MIN = 150
 
 NAMES = {"anthropic": "Claude", "elevenlabs": "ElevenLabs", "openai": "OpenAI"}
-INSTEAD = {"anthropic": "I'm using the local model now",
+INSTEAD = {"anthropic": "Only simple orders work now",
            "elevenlabs": "I'm hearing you with Whisper (local) now",
            "openai": "I'm using the local path now"}
 SAY = {"anthropic": "resume Claude", "elevenlabs": "resume ElevenLabs",
@@ -331,10 +331,7 @@ def _load_state() -> None:
 def _save_state() -> None:
     global _state_mtime
     try:
-        STATE.parent.mkdir(parents=True, exist_ok=True)
-        tmp = STATE.with_name(STATE.name + ".tmp")
-        tmp.write_text(json.dumps(_state, indent=1), encoding="utf-8")
-        tmp.replace(STATE)
+        save_json(STATE, _state)
         _state_mtime = STATE.stat().st_mtime
     except Exception:
         log.warning("spend: couldn't save %s", STATE.name, exc_info=True)
@@ -743,12 +740,7 @@ def report(scope: dict | None = None, api: str | None = None, now: float | None 
 
 
 def _read_state_file() -> dict:
-    try:
-        d = json.loads(STATE.read_text(encoding="utf-8"))
-        return {k: v for k, v in d.items() if isinstance(v, dict)} if isinstance(d, dict) \
-            else {}
-    except Exception:
-        return {}
+    return {k: v for k, v in load_dict(STATE).items() if isinstance(v, dict)}
 
 
 # ---- fixed phrases (commands.py) -> plans ---------------------------------------------

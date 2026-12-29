@@ -145,7 +145,7 @@ def args_text(cmd: dict | None) -> str:
 # The app a tool always works in ("play X on Sportify" is still Spotify).
 TOOL_APP = {"spotify_play": "Spotify", "spotify_resume": "Spotify", "pick_song": "Spotify",
             "netflix_open": "Netflix", "youtube_play": "YouTube", "youtube_open": "YouTube",
-            "youtube_search": "YouTube", "pick_video": "YouTube", "whatsapp_open": "WhatsApp",
+            "youtube_search": "YouTube", "whatsapp_open": "WhatsApp",
             "dictate": "Wispr Flow", "telegram": "Telegram"}
 
 

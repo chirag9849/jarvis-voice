@@ -147,6 +147,7 @@ class DryRunModulesTest(unittest.TestCase):
 def app_with_extras(decision=("answer", {"text": "Hi."})):
     a, mod = make_app(decision)
     a.extras_on = True
+    a.memory.recent = []
     a._run_plan = mock.Mock(side_effect=lambda plan, *x, **k: plan.run())
     a._resume_after = mock.Mock(return_value=False)
     a._ran = mock.Mock()

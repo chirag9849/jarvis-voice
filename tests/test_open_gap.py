@@ -7,7 +7,6 @@ is taken, and a short 0.3 s gap still opens the mode. Same fakes as test_control
 import threading
 import time
 import unittest
-from collections import deque
 
 import numpy as np
 
@@ -29,10 +28,11 @@ class OpenGapTest(Base):
     def run_case(self, gap_blocks, slow=0.3):
         """Wake, "open control mode", then `gap_blocks` of silence and "open calculator",
         all said while the hearing of the first phrase takes `slow` seconds."""
-        hold = threading.Event()
+        hold, heard = threading.Event(), threading.Event()
         real = self.app.handle
 
         def slow_handle(text, meta=None, *a, **k):
+            heard.set()
             if self.app.control is None:
                 hold.wait(WAIT)
             return real(text, meta, *a, **k)
@@ -43,7 +43,7 @@ class OpenGapTest(Base):
         self.lis.online.text = "open control mode"
         self.feed(12, True)
         self.feed(3, False)
-        self.until(lambda: self.lis.state == "busy" or self.app.control is not None, "busy")
+        self.until(heard.is_set, "the opening phrase")       # its words are read: the next ones may come
         self.assertIsNone(self.app.control)
         # He goes on while it is still being heard
         self.final.now = "open calculator"

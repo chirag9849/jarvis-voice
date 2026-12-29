@@ -17,6 +17,7 @@ from __future__ import annotations
 import functools
 import importlib
 import logging
+import re
 import threading
 
 log = logging.getLogger("jarvis.extras")
@@ -74,6 +75,14 @@ _lock = threading.Lock()
 _loaded: dict[str, object] = {}
 _failed: set[str] = set()
 _on = False
+
+
+def cancelled(hooks) -> bool:
+    """Did he stop the running command? False when that can't be asked."""
+    try:
+        return bool(hooks is not None and hooks.cancelled())
+    except Exception:
+        return False
 
 
 def _load(name: str):
@@ -165,6 +174,7 @@ def enable_all(cfg: dict, hooks, start: bool = True) -> list[str]:
                 app = getattr(hooks, "app", None)
                 extra = {"hooks": hooks,
                          "browser": ((cfg or {}).get("general") or {}).get("browser"),
+                         "wake": ((cfg or {}).get("wake") or {}).get("model"),
                          "memory": getattr(app, "memory", None),
                          "tools": getattr(app, "tools", None)}
                 fn(settings, **{k: v for k, v in extra.items() if k in params})
@@ -194,6 +204,7 @@ def match(text: str, alt: str | None = None):
     if not _on or not text:
         return None
     from .turn import one_sided
+    text, alt = _tab(text), alt and _tab(alt)
     held = one_sided(text, alt)          # "close popcorn" / "close popcorn when this ends":
     for mod in modules():                # only whenends reads such a pair
         fn = getattr(mod, "match", None)
@@ -220,6 +231,16 @@ def match(text: str, alt: str | None = None):
     return None
 
 
+# "Click the Netflix tab" is the browser's tab, not a thing on the page (26 Dec 2026: "that's a chat").
+_CLICK_TAB = re.compile(r"^\W*(?:click|press|tap)(?: on)? (?=(?:the |my )?([\w+]+) tab\W*$)", re.I)
+
+
+def _tab(text: str) -> str:
+    from .wincontrol import SITE_KEYS
+    m = _CLICK_TAB.match(text)
+    return "open " + text[m.end():] if m and m[1].lower() in SITE_KEYS else text
+
+
 CLOSE_HEARINGS = 0.72      # difflib ratio of the normalized hearings
 
 
@@ -240,11 +261,11 @@ def _ratio(x: str, y: str) -> float:
     return SequenceMatcher(None, x, y).ratio()
 
 
-def asks(text: str):
-    """The looser, still request-only checks, after Claude didn't do it."""
+def asks(text: str, names=()):
+    """The looser, still request-only checks, after Claude didn't do it. names: only these modules."""
     if not _on or not text:
         return None
-    for mod in modules():
+    for mod in modules(names or None):
         fn = getattr(mod, "asks", None)
         if fn is None:
             continue
@@ -287,7 +308,7 @@ def answer_pending(text: str):
 
 def waiting() -> bool:
     """Does a feature module wait for his answer right now (a routine's "save it?")? The
-    habit lane decides nothing then (jarvis.habits, 2026-11-21)."""
+    quick lane decides nothing then."""
     if not _on:
         return False
     for mod in modules():

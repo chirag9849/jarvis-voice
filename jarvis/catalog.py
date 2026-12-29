@@ -26,6 +26,7 @@ import logging
 import re
 
 from . import whichbrowser
+from .island import ownlook
 
 log = logging.getLogger("jarvis.catalog")
 
@@ -44,7 +45,7 @@ BUCKETS: list[tuple[str, str, str]] = [
      "Open chats, send a message after your OK, dictate with Wispr Flow."),
     ("email", "Email (drafts only)", "Emails are written for you. You always press Send."),
     ("agents", "AI agents (Outlook and Tasks Guardian, Equity Intelligence, Orchestrator, "
-               "Second Brain)", "The agents you built, asked and steered by voice."),
+               "Second Brain)", "Your tasks, stocks and notes, asked and steered by voice."),
     ("timers", "Timers and routines", "Timers, reminders on this PC and your routines."),
     ("reading", "Summaries and reading", "Summaries of pages, videos and documents."),
     ("memory", "Memory and history", "What Jarvis remembers, and what you did before."),
@@ -166,7 +167,7 @@ BASE: list[dict] = [
         "play Namastute from my Road Trip playlist", "Hindi playlist se Kesariya chala do"],
        "Searches inside that list only and plays the song. It never searches all of "
        "Spotify. Say \"playlist\" for a list Jarvis doesn't know by name.", [HINDI]),
-    _e("music", "pick_song", "A song by its place in the list",
+    _e("music", "screen_task", "A song by its place in the list",
        ["play the third song on this list", "play the fifth song", "play song number 2"],
        "Plays that row of the song list showing in Spotify."),
     _e("music", "media", "Pause, skip and go back",
@@ -185,7 +186,7 @@ BASE: list[dict] = [
         "play the newest MKBHD video", "play Interstellar trailer on screen 1"],
        "Finds the best match on YouTube and plays it in Brave.",
        [FULL, SCREEN_N, HINDI]),
-    _e("videos", "video", "A video you already had open",
+    _e("videos", "screen_task", "A video you already had open",
        ["play the Sidemen video I was watching", "continue the cooking video",
         "play a video"],
        "Plays a matching video already open in Brave first, else finds it on YouTube.",
@@ -194,14 +195,14 @@ BASE: list[dict] = [
        ["search YouTube for cold coffee recipe", "find Dhruv Rathee videos on YouTube",
         "change the search to vegan recipes"],
        "Shows YouTube's results in Brave, nothing plays."),
-    _e("videos", "youtube_open", "Open a YouTube channel",
+    _e("videos", "screen_task", "Open a YouTube channel",
        ["open Think School on YouTube", "open MrBeast on YouTube"],
        "Opens that channel's videos page (your subscriptions first), else the search."),
-    _e("videos", "pick_video", "A video by its place",
+    _e("videos", "screen_task", "The one you point at",
        ["play the third video on this list",
         "open Think School on YouTube and play the second video",
-        "play the second YouTube tab"],
-       "Counts the videos on the list in front (or your open tabs) and plays that one."),
+        "open the second movie", "play the second YouTube tab"],
+       "Finds it on the page in front, on any site (or among your open tabs), and opens or plays it."),
     _e("videos", "netflix_open", "Watch on Netflix",
        ["watch Dark on Netflix", "play Stranger Things on Netflix",
         "put on Money Heist on Netflix"],
@@ -248,18 +249,16 @@ BASE: list[dict] = [
        ["next tab", "go to the second tab", "reopen the tab I closed", "zoom in",
         "reload the page", "go back a page"],
        "Uses Brave's own keys."),
-    _e("web", "browser", "Any open Brave tab, by what it shows",
+    _e("web", "screen_task", "Any open Brave tab, by what it shows",
        ["go to the tab with the cricket score", "reload the YouTube tab",
         "close the ChatGPT tab", "open reddit.com in this tab",
         "open the Think School tab full screen", "open a new tab with Google Maps"],
        "Claude sees every open Brave tab and picks the one you mean: shows it, reloads it, "
-       "makes it full screen, sends it to a page, or closes it after your OK.",
-       ["closing needs 'allowed, allowed'"]),
-    _e("web", "screen_task", "Likes, subscribes and closing tabs",
-       ["like this video", "subscribe to this channel", "add this to Watch Later",
-        "close this tab"],
-       "Clicks it on the page after your OK.",
-       [ALLOWED, ON_SCREEN]),
+       "makes it full screen, sends it to a page, or closes it."),
+    _e("web", "screen_task", "Likes, follows and lists",
+       ["like this video", "subscribe to this channel", "add this to Watch Later"],
+       "Clicks it on the page at once: one more click takes it back.",
+       [ON_SCREEN]),
 
     # ---- apps, windows and screens ------------------------------------------------
     _e("apps", "open_app", "Open an app",
@@ -271,17 +270,16 @@ BASE: list[dict] = [
        ["maximize Brave", "minimize this", "bring up Spotify",
         "move Brave to my second monitor", "put VLC on the projector"],
        "Moves the window, keeping it maximized or full screen."),
-    _e("apps", "window_ctl", "Any open window, by what it shows",
+    _e("apps", "screen_task", "Any open window, by what it shows",
        ["bring up the Excel window with my budget", "minimize the Notepad window",
         "move the VLC window to screen 3", "close the Word window"],
        "Claude sees every open window and picks the one you mean: brings it up, sizes it, "
-       "moves it to a screen, or closes it after your OK. Never Jarvis, File Explorer or "
-       "a game.",
-       ["closing needs 'allowed, allowed'", SCREEN_N]),
+       "moves it to a screen, or closes it. Never Jarvis, File Explorer or a game.",
+       ["closing may ask first", SCREEN_N]),
     _e("apps", "keys", "Press any key or shortcut",
        ["press ctrl shift t", "hit page down three times", "press escape"],
-       "Presses it on the window in front, up to 10 times. Enter, Delete, Backspace, the "
-       "Windows key and keys that close, save or paste are never pressed.",
+       "Presses it on the window in front, up to 10 times. Delete, Backspace, the Windows "
+       "key and keys that close, save or paste are never pressed.",
        ["never while a game runs"]),
     _e("apps", "window", "Which screen is which",
        ["which monitor is which", "show me the screen numbers"],
@@ -311,10 +309,10 @@ BASE: list[dict] = [
         "open my saved downloads folder"],
        "Opens a folder or file you saved a name for, or finds it on your drives."),
     _e("pc", "screen_task", "Windows settings",
-       ["turn on night light", "open Bluetooth settings and turn it on"],
-       "Changes an ordinary Windows setting on screen after your OK. Security settings "
-       "are never changed.",
-       [ALLOWED, ON_SCREEN]),
+       ["turn on night light", "open the display settings"],
+       "Changes an ordinary display or sound setting on screen. Security, network and "
+       "system settings are never changed.",
+       [ON_SCREEN]),
 
     # ---- chats and dictation ------------------------------------------------------
     _e("chats", "whatsapp_open", "Open WhatsApp or a chat",
@@ -491,10 +489,10 @@ BASE: list[dict] = [
        ["any time"]),
     _e("safety", "allowed", "Give your OK",
        ["allowed, allowed", "send hi to Mom on WhatsApp, allowed allowed"],
-       "The OK for the easier tier: chat messages, signing in with a saved account, "
-       "ordinary settings, likes and follows, closing tabs, typing your words in a box. "
-       "Say it as a reply within 20 seconds, or inside the command itself. One OK, one "
-       "action.",
+       "The OK Jarvis waits for before a chat message, signing in with a saved account, "
+       "agreeing to something, or closing work that may not be saved. Say it as a reply "
+       "within 20 seconds, or inside the command itself. One OK, one action. When the box "
+       "asks for one 'allowed', one is enough.",
        ["anything else cancels"]),
     _e("safety", "blocked", "Never done by voice",
        ["delete this file", "buy this", "send the email", "change my password"],
@@ -513,8 +511,15 @@ BASE: list[dict] = [
     _e("safety", "start_over", "Start over",
        ["Hey Jarvis (again, mid command)"],
        "A second 'Hey Jarvis' drops what was being heard and listens fresh."),
+    _e("safety", "again", "Try again",
+       ["try again"],
+       "Does your last order once more, after it went wrong."),
 
     # ---- Jarvis itself ------------------------------------------------------------
+    _e("jarvis", "control_mode", "Control mode",
+       ["open control mode", "exit control mode", "set the control mode limit to 300"],
+       "Keep talking while Jarvis works: no 'Hey Jarvis' before each order. The first time, "
+       "a card says what it does and costs; say it again to switch it on."),
     _e("jarvis", "answer", "Quick questions",
        ["what time is it", "what's 15 percent of 2400", "how do you say thank you in Punjabi"],
        "A short answer in the box.",
@@ -538,14 +543,8 @@ BASE: list[dict] = [
        ["resume Claude", "Claude is topped up", "turn ElevenLabs back on"],
        "Uses an API again after you topped it up (Jarvis pauses one that runs out).",
        [FIXED]),
-    _e("jarvis", "local_progress", "How much runs locally",
-       ["how much is local now", "local progress", "how much runs without Claude"],
-       "How many commands Jarvis decides on this PC without Claude.",
-       [FIXED]),
-    _e("jarvis", "theme", "The box's look",
-       ["switch theme", "use the Sui theme", "use the glass theme"],
-       "Glass (light) or Sui (black with blue blocks).",
-       [REMEMBERED]),
+    *([_e("jarvis", "theme", "The box's look", ownlook.SAY, ownlook.ABOUT, [REMEMBERED])]
+      if ownlook else []),
     _e("jarvis", "set_default", "Default apps",
        ["make Outlook my default for email", "use Claude instead of ChatGPT from now on",
         "set my search engine to Bing"],
@@ -601,18 +600,6 @@ def feature_commands(modules: dict | None = None) -> list[dict]:
         except Exception:
             log.warning("catalog: %s COMMANDS unreadable", name, exc_info=True)
     return out
-
-
-def feature_actions(modules: dict | None = None) -> set[str]:
-    """The ACTIONS of every feature module that imports."""
-    acts: set[str] = set()
-    for name in (modules if modules is not None else FEATURE_MODULES):
-        try:
-            mod = importlib.import_module(name)
-            acts |= set(getattr(mod, "ACTIONS", None) or ())
-        except Exception:
-            continue
-    return acts
 
 
 def _key(e: dict) -> tuple:

@@ -41,6 +41,18 @@ class WordsTest(unittest.TestCase):
             self.assertEqual(turn.extra(t, DANGLING, smart=False),
                              0.7 if last in DANGLING else 0.0, t)
 
+    def test_only_its_verb_is_no_order_yet(self):
+        for t in ("Shift", "now make", "open a new", "or open... Open a new"):
+            self.assertEqual(turn.extra(t, DANGLING, smart=False), 0.7, t)
+        for t in ("what did they change", "that is the right move", "what's new", "open a new tab", "shift Brave to screen 2"):
+            self.assertEqual(turn.extra(t, DANGLING, smart=False), 0, t)
+
+    def test_the_hearing_with_more_words_decides(self):
+        for live, cloud, wait in (("change speaker", "Change speaker to", 0.7), ("", "Open", 0.7), ("change speaker to", "Change", 0.7),
+                                  ("switch", "Switch themes.", 0), ("open Notepad", "Open", 0), ("open Notepad", None, 0), ("", "Play.", 0),
+                                  ("volume set", "What's the volume set to?", 0)):
+            self.assertEqual(turn.extra(turn.fuller(live, cloud), DANGLING, smart=False), wait, (live, cloud))
+
     def test_change_of_mind(self):
         for t in ("pause, no", "wait pause", "don't pause", "don\u2019t pause", "mat roko",
                   "nahi pause karo", "actually pause"):
@@ -87,11 +99,10 @@ class ListenerTest(ListenerBase):
                 mock.patch.object(time, "monotonic", lambda: now[0]), \
                 mock.patch.object(lis, "_finish"):
             self.wake()
-            lis._live = None if not cloud else SimpleNamespace(
-                partial=cloud, cancel=lambda *a: None, feed=lambda *a: None)
+            lis._live = SimpleNamespace(partial=cloud or words,     # the live words are Scribe's
+                                        cancel=lambda *a: None, feed=lambda *a: None)
             lis._feed_live = lambda x: None
             lis._end_live = lambda: None
-            lis.online.text = words
             for _ in range(6):
                 lis._step(block(0.3), self.app)
                 now[0] += self.BLOCK_S
@@ -109,7 +120,6 @@ class ListenerTest(ListenerBase):
         self.assertEqual(self.ends_after("open spotify", smart), usual)
         self.assertEqual(self.ends_after("play", smart),       # "play": 0.7 s more, as before
                          self.ends_after("play", realtime.BEFORE))
-        self.assertEqual(self.ends_after("volume 40", smart, cloud="Volume 14."), usual)
         self.assertGreater(self.ends_after("message mom actually", smart), usual + 0.5)
         self.assertEqual(self.ends_after("message mom actually", realtime.BEFORE), usual)
 

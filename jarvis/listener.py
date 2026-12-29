@@ -1,11 +1,11 @@
 """The ears: mic -> wake word -> voice check -> live text -> end of speech -> final text.
 
 Runs on one background thread that reads the mic in 80 ms blocks. All models
-here run on the CPU, leaving the GPU to the language model.
+here run on the CPU; no speech model is in memory until one is needed (jarvis.speechmodels).
 
 States
   idle       only the wake word model runs (about 1 ms per block)
-  listening  after "Hey Jarvis": streaming partials into the box, watching for silence
+  listening  after "Hey Jarvis": Scribe's live words into the box, watching for silence
   busy       final transcript, voice check and the action; the mic only feeds the stop
              word's ears and the second-"Hey Jarvis" check
 A second "Hey Jarvis" while listening or busy starts the command over (_second_wake).
@@ -17,17 +17,18 @@ import re
 import threading
 import time
 from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
 
 import numpy as np
 import sherpa_onnx
 import sounddevice as sd
 from livekit.wakeword import WakeWordModel
 
-from . import commands, micwatch, realtime, timing, turn
+from . import commands, listen_after, micwatch, quicklane, realtime, timing, turn, vocab
 from . import early as early_work
 from .overlay import Overlay
 from .pcaudio import OutputMeter
-from .speechmodels import SpeechModels, _path, start_models
+from .speechmodels import BACKUP_KEEP_S, STREAM_KEEP_S, OnDemand, SpeechModels, _path
 from .voiceid import VoiceID
 from .vocab import hotwords, memory_names, second_pass as vocab_second_pass
 
@@ -85,7 +86,6 @@ READ_HUNG_MAX = 3                 # this many reads left behind: only say so
 BAD_LISTEN_BLOCKS = 12            # this many failed blocks in a row (~1 s) end a listen
 BAD_NOTE_BLOCKS = 125             # ... and this many (~10 s) are said in the box
 NOT_LATIN = re.compile(r"[\u0370-\u1fff\u3040-\uffff]")
-PARAKEET_MAX_S = 10.0             # never wait longer for Parakeet (a stuck decode)
 WAKE_CHECK_WAIT_S = 0.8           # longest wait for the unsure wake's check after the words
 NEAR_WAKE_HIS = 0.95              # his model this sure: see unchecked_near_wake
 WAKE_WHISPER_TIMEOUT_S = 1.0      # Whisper on the wake clip (~0.15 s); ElevenLabs waits on it
@@ -300,6 +300,31 @@ class Listener(SpeechModels):
     idle_stop_words = ()     # ...and these call it too ("stop", "skip": a routine's countdown)
     _stop_at = 0.0
     _wake_meta: dict = {}
+    _control = None
+    ear = None               # jarvis.stopword.SpokenStop (set in __init__)
+    stop_word = "terminate"
+
+    def _stop_ear(self):
+        if self.ear is None:
+            from .stopword import SpokenStop
+            self.ear = SpokenStop(self.stop_word, self.online, folder=None)
+        elif isinstance(self.ear, Future):
+            self.ear = self.ear.result()         # still loading just after a start: wait
+        return self.ear
+
+    @property
+    def control(self):
+        """jarvis.control_live's session, while control mode is on. It reads both local models."""
+        return self._control
+
+    @control.setter
+    def control(self, value) -> None:
+        for model in (getattr(self, "online", None), getattr(self, "final", None)):
+            if isinstance(model, OnDemand):
+                model.hold(value is not None)
+        if value is not None and isinstance(getattr(self, "online", None), OnDemand):
+            self.online.get()    # set by the command's thread: the mic loop never waits for this load
+        self._control = value
     _no_box = False          # listening without the box (sound playing)
     _unsure = False          # this wake might be talk: no live words in the box
     _input_stop = False      # he clicked or typed while Jarvis listened (stop_for_input)
@@ -313,7 +338,6 @@ class Listener(SpeechModels):
     _looking = False
     _look_every = micwatch.RECHECK_S
     voicelog = None          # jarvis.voicelog.VoiceLog: keeps what was heard (app sets it)
-    control = None           # jarvis.control_live.ControlLive while control mode is on
     _raw_block = None        # this block before echo cancelling (None: it didn't run)
     _wake_clip = None        # the audio that woke Jarvis, for the voice log
     _his_sure = False        # his model at its trigger, not the PC's own sound: short_hey counts
@@ -350,7 +374,7 @@ class Listener(SpeechModels):
     _live_flight = None
     _live_lock = threading.Lock()
 
-    def __init__(self, cfg: dict, overlay: Overlay, voice: VoiceID, models: tuple | None = None):
+    def __init__(self, cfg: dict, overlay: Overlay, voice: VoiceID):
         self.cfg = cfg
         self.stt = cfg["stt"]
         self.overlay = overlay
@@ -359,7 +383,6 @@ class Listener(SpeechModels):
         self._thread: threading.Thread | None = None
         self.state = "idle"
 
-        part, online, final, t0 = models or start_models(self.stt)
         self.wake = WakeWordModel(models=[_path(cfg["wake"]["model"])], sess_options=light_onnx())
         self.wake_name = self.wake.model_names[0]
         self.threshold = voice.wake_threshold or float(cfg["wake"]["threshold"])
@@ -407,14 +430,19 @@ class Listener(SpeechModels):
         vcfg.sample_rate = RATE
         self.vad = sherpa_onnx.VoiceActivityDetector(vcfg, buffer_size_in_seconds=30)
 
-        self.online, self.final = online.result(), final.result()
-        self._pieces = part._pieces
-        log.info("speech-to-text models loaded in %.1f s", time.monotonic() - t0)
+        # No speech model is loaded here (jarvis.speechmodels): the cloud does the hearing.
+        self.online = OnDemand("streaming hearing", self._load_online, STREAM_KEEP_S)
+        self.final = OnDemand("backup hearing (Parakeet)", self._load_final, BACKUP_KEEP_S)
 
         self._ring: deque[np.ndarray] = deque(maxlen=int(WAKE_CLIP_S * RATE / BLOCK) + 1)
         self._last_wake = 0.0
         self._pause_only = False
         self.stop_word = cfg["general"].get("stop_word", "terminate")
+        from .stopword import SpokenStop
+        # On its own thread: its 0.6 s load held up "ready" (29 Dec 2026).
+        pool = ThreadPoolExecutor(1, thread_name_prefix="stop-ear")
+        self.ear = pool.submit(SpokenStop, self.stop_word, self.online)
+        pool.shutdown(wait=False)
         self._stop_stream = None      # listens for the stop word while a command runs
         self._app = None
         # Set by the finish thread when Jarvis asked a question; the listener thread then
@@ -449,8 +477,16 @@ class Listener(SpeechModels):
                 self.loop.far = None
         self._wake_meta: dict = {}
 
+    def _warm_backup(self, app) -> None:
+        """The cloud failed: load the backup ahead, unless Whisper is there to hear it."""
+        if not getattr(getattr(app, "whisper", None), "ready", False) and isinstance(self.final, OnDemand):
+            self.final.warm()
+
     def _hear_final(self, audio: np.ndarray) -> str:
-        """Parakeet's words (under _final_lock)."""
+        """The backup's (Parakeet's) words, under _final_lock. Loads it first when it isn't up."""
+        if isinstance(self.final, OnDemand):
+            self.final.get()                     # its word pieces are known only now
+            self._refresh_hotwords(getattr(self, "_app", None))
         def hear(a: np.ndarray) -> str:
             st = self.final.create_stream(hotwords=self._hot) if self._hot else \
                 self.final.create_stream()
@@ -467,8 +503,7 @@ class Listener(SpeechModels):
         return text
 
     def _refresh_hotwords(self, app) -> None:
-        """His names for Parakeet, worked out again only when they changed. Never on the
-        way of a command: at the start and after a hearing is done."""
+        """His names for Parakeet, worked out again only when they changed."""
         if self._pieces is None:
             return
         try:
@@ -485,7 +520,6 @@ class Listener(SpeechModels):
     def start(self, app) -> None:
         self._app = app
         self._running = True
-        self._refresh_hotwords(app)
         self.pc_sound.start()
         if self.loop is not None:
             self.loop.start()
@@ -885,18 +919,110 @@ class Listener(SpeechModels):
             gen, question = req if isinstance(req, tuple) else (self._gen, req)
             if gen == self._gen:
                 self._begin(self._wake_voice, self._wake_s, prompt=question)
+        if self._after_due and self.state == "idle":
+            self._after_open(app, time.monotonic())
         if self._busy_sound and self.state != "busy":
             self._replay_busy_sound()
         if self.control is not None and self.state == "idle":
             self.control.step(x)                 # control mode: always listening
         elif self.state == "idle":
             self._idle_step(x)
+            if self._after is not None and self.state == "idle":
+                self._after_step(x, app, time.monotonic())
         elif self.state == "listening":
             self._listen_step(x, app)
         else:
             self._busy_step(x, app)
         if self.idle_stop is not None and self.state == "idle":
             self._hear_idle_stop(x)
+
+    # ---- "undo" / "try again" without "Hey Jarvis" (jarvis.listen_after) ---------------
+
+    _after = None            # the sentences heard since a command that did something
+    _after_due = False       # set when such a command is over
+
+    def _after_open(self, app, now: float) -> None:
+        self._after_due = False
+        self._after = listen_after.Sentences(now, BLOCK / RATE)
+        self.vad.reset()
+        kept = list(self._busy_sound or ())  # what he said while the box still showed
+        for i, (x, _) in enumerate(kept):
+            if self._after is not None:
+                self._after_step(x, app, now - (len(kept) - 1 - i) * BLOCK / RATE)
+
+    def _after_step(self, x: np.ndarray, app, now: float) -> None:
+        w, pcs = self._after, self.pc_sound
+        if w.over(now):
+            return                           # kept: a sentence from it may still be in hearing
+        if self.control is not None or self._watching or \
+                (hasattr(pcs, "mic_taken") and pcs.mic_taken()) or (hasattr(pcs, "call_app") and pcs.call_app()):
+            self._after = None               # he is talking to someone else
+            return
+        self.vad.accept_waveform(x)
+        speaking = self.vad.is_speech_detected()
+        while not self.vad.empty():
+            self.vad.pop()
+        got = w.step(x, speaking, now, bool(pcs.playing()))
+        if got is None:
+            return
+        audio, spoke, playing, began = got
+        pc = listen_after.pc_played(self.loop, began, now, playing)
+        if pc is None:
+            log.debug("after a command: what the PC played can't be checked")
+            return
+        if pc:                               # a film may say "try again": only a voice over the PC's sound counts
+            end = spoke - float(self.stt.get("min_silence", 0.5)) + 0.1
+            room = self.echo.room_check(end) if self.echo is not None else None
+            if room is None or room["verdict"] != "voice":
+                log.debug("after a command: not clearly a voice over the PC's sound")
+                return
+        threading.Thread(target=self._after_hear, args=(w, app, audio, pc), daemon=True, name="after").start()
+
+    def _after_hear(self, w, app, audio: np.ndarray, pc=()) -> None:
+        try:
+            got = listen_after.hear(self, app, audio, RATE, pc)
+        except Exception:
+            log.exception("couldn't hear what came after the command")
+            return
+        if got is None:
+            return
+        with self._state_lock:
+            if self._after is not w or self.state != "idle":
+                return                       # "Hey Jarvis" or another of these came first
+            self._after, self._stop_stream, self.state = None, None, "busy"
+            self._finisher, gen = threading.current_thread(), self._gen
+        log.info("after a command, without \"Hey Jarvis\": %r", got[0])
+        again_after = False
+        try:
+            self._mark_flight(app, gen)      # "terminate" stops it from now on
+            again_after = app.handle(got[0], {"alt": got[1], "strong": True, "gen": gen})
+        except Exception:
+            log.exception("failed to run %r", got[0])
+            self._land_flight(app, gen)
+        finally:
+            with self._state_lock:
+                if gen == self._gen:         # else a second "Hey Jarvis" owns the listener
+                    self._after_due = again_after is True
+                    self._hand_back(app, gen)
+
+    def _hand_back(self, app, gen: int) -> None:
+        """A command is over (under _state_lock, on its own thread): listen for the answer
+        to what it asked, else idle."""
+        # The wake models are reset on the listener thread (_step): it may be
+        # scoring them right now.
+        self._reset_due = True
+        question = getattr(app, "follow_up", None)
+        if question and self._running:
+            app.follow_up = None
+            # Not self._begin() here: this is the "finish" thread, and _begin
+            # creates a stream on the live recogniser while the listener
+            # thread may be decoding with it (the stop-word ear). sherpa-onnx
+            # isn't thread-safe: that crashed Jarvis on 2026-11-17 right after
+            # "Which andre ginge video?". The listener thread picks this up
+            # on its next block.
+            self._follow_request = (gen, question)
+        else:
+            self.state = "idle"
 
     def _reset_wake(self, stock: bool = True) -> None:
         """Clear both wake models' memory of the last seconds. The trained model was
@@ -980,14 +1106,8 @@ class Listener(SpeechModels):
                  and self.stop_model.score(self.personal.last) >= self.stop_model.threshold)
         if not heard:
             if self._idle_ear[0] is not callback:
-                self._idle_ear = (callback, self.online.create_stream())
-            stream = self._idle_ear[1]
-            stream.accept_waveform(RATE, x)
-            while self.online.is_ready(stream):
-                self.online.decode_stream(stream)
-            said = self.online.get_result(stream)
-            heard = commands.says_stop(said, self.stop_word) or \
-                any(w in said.lower().split() for w in self.idle_stop_words)
+                self._idle_ear = (callback, self._stop_ear().stream())
+            heard = self._stop_ear().heard(self._idle_ear[1], x, self.idle_stop_words)
         if heard:
             log.info("stop word heard during the countdown")
             self.idle_stop, self._idle_ear = None, (None, None)
@@ -1319,6 +1439,7 @@ class Listener(SpeechModels):
         "pause / stop" or "shut down" (owner's rule, 2026-11-17).
         quiet: a video was turned down to listen; no box until the words are known (a
         false wake is then only the dip), but any request counts."""
+        self._after, self._after_due = None, False   # a new listen ends the wait for "undo"
         if self.control is not None:
             # Not "busy" from the command that opened the mode (a second "Hey Jarvis" while
             # its note shows): step() hands control mode the sound only when idle.
@@ -1337,7 +1458,7 @@ class Listener(SpeechModels):
         self._audio: list[np.ndarray] = []
         self._raw_audio: list[np.ndarray] = []   # before echo cancelling, for the voice log
         self._aec_used = False
-        self._stream = self.online.create_stream()
+        self._stream = self._stop_ear().stream()         # the stop word, while he talks
         self.vad.reset()
         self._t0 = time.monotonic()
         # Its timing marks (jarvis.timing), None when off. again: right after another
@@ -1820,14 +1941,11 @@ class Listener(SpeechModels):
         if self._second_wake(x, app, score, mine):
             return                               # listening again: a new command
         if self._stop_stream is None:
-            self._stop_stream = self.online.create_stream()
+            self._stop_stream = self._stop_ear().stream()
             self._stop_sent = False
         if self._stop_sent:
             return
-        self._stop_stream.accept_waveform(RATE, x)
-        while self.online.is_ready(self._stop_stream):
-            self.online.decode_stream(self._stop_stream)
-        if commands.says_stop(self.online.get_result(self._stop_stream), self.stop_word):
+        if self._stop_ear().heard(self._stop_stream, x):
             log.info("stop word heard while the command was being carried out")
             self._stop_sent = True
             self._cancel_flight("terminate")     # a command still being heard: drop it
@@ -2028,10 +2146,14 @@ class Listener(SpeechModels):
         if self._live is not None and self._speech_at is not None:
             self._feed_live(x)                   # only queues: never waits on the network
 
-        self._stream.accept_waveform(RATE, x)
-        while self.online.is_ready(self._stream):
-            self.online.decode_stream(self._stream)
-        text = self.online.get_result(self._stream).strip()
+        live = self._live
+        # A title is no stop word ("play Terminator 2"); without live words it can't be told.
+        if self._stop_ear().heard(self._stream, x) and not commands._TITLE_VERB.match(self._partial):
+            self._stop_now(app)
+            return
+        if getattr(live, "error", None) is not None:
+            self._warm_backup(app)               # while he still talks
+        text = str(getattr(live, "partial", "") or "").strip()      # the live words are Scribe's
         if text and text != self._partial:
             self._partial = text
             if self._times is not None:
@@ -2076,7 +2198,7 @@ class Listener(SpeechModels):
         done = elapsed > self.stt["max_command"]
         if self._quiet_since is not None:
             # The VAD only reports silence after min_silence, so this is extra wait.
-            extra = turn.extra(self._partial, DANGLING,
+            extra = turn.extra(turn.fuller(self._partial, getattr(self._live, "partial", "")), DANGLING,
                                smart=self._way.uses("smart_end") and not self._follow)
             done = done or now - self._quiet_since >= extra
         if not done and quiet_s is not None and not self._follow and \
@@ -2098,21 +2220,10 @@ class Listener(SpeechModels):
             audio = np.concatenate(self._audio)[self._speech_at:]
             raw = (np.concatenate(self._raw_audio)[self._speech_at:]
                    if getattr(self, "_aec_used", False) else None)
-            # The streaming model's own full hearing, as a second opinion for the AI
-            # (on the owner's recordings the better of the two had 25% word errors vs
-            # 35% for Parakeet alone). Here, on the listener thread: sherpa-onnx isn't
-            # thread-safe.
-            alt = self._partial
-            try:
-                self._stream.input_finished()
-                while self.online.is_ready(self._stream):
-                    self.online.decode_stream(self._stream)
-                alt = self.online.get_result(self._stream).strip() or alt
-            except Exception:
-                log.debug("couldn't finish the streaming hearing", exc_info=True)
             self._mark_flight(app, self._gen)        # "terminate" stops it from now on
             self._finisher = threading.Thread(
-                target=self._finish, args=(audio, self._partial, app, alt, raw, self._gen),
+                # Scribe's live words are no second hearing of Scribe's own: none is passed.
+                target=self._finish, args=(audio, "", app, "", raw, self._gen),
                 kwargs={"marked": True, "live": live, "way": self._way, "early": early,
                         "held": bool(getattr(self, "_live_held", False)),
                         "times": self._times, "cid": self._cid},
@@ -2194,7 +2305,7 @@ class Listener(SpeechModels):
         gen = self._gen if gen is None else gen
         if not marked:
             self._mark_flight(app, gen)
-        handed, said_nothing, relisten = False, True, False
+        handed, said_nothing, relisten, again_after = False, True, False, False
         vlog, streaming, new_cid = self.voicelog, alt or partial, cid
         cid = None
         heard_w: dict = {}
@@ -2371,25 +2482,6 @@ class Listener(SpeechModels):
                 en_done.set()
             if not hindi_too:
                 hi_done.set()
-            # Parakeet on the CPU, on its own thread (sherpa-onnx under _final_lock: an old
-            # finish thread may be in it). Into this command's own heard_p only.
-            heard_p: dict = {}
-            p_done, p_want = threading.Event(), threading.Event()
-            p_want.set()
-
-            def run_parakeet() -> None:
-                try:
-                    with self._final_lock:
-                        if gen != self._gen or not p_want.is_set():
-                            return                   # no longer needed: not worth the CPU
-                        heard_p["text"] = self._hear_final(audio.astype(np.float32))
-                except Exception as e:
-                    heard_p["error"] = e
-                    log.warning("parakeet failed (%s)", e)
-                finally:
-                    p_done.set()
-                self._refresh_hotwords(app)          # for the next command
-            threading.Thread(target=run_parakeet, daemon=True, name="parakeet").start()
             until = time.monotonic() + float(getattr(wh, "cfg", {}).get("timeout", 3.0)) + 0.5
             en_done.wait(max(0.0, until - time.monotonic()))
             from .scribe import choose, describe, local_is_enough
@@ -2397,45 +2489,52 @@ class Listener(SpeechModels):
             english = heard_w.get("text", "")
             english_in = bool(english.strip()) and not looks_made_up(english)
 
-            def scribe_answered() -> bool:
-                return (call is not None and call.done and call.error is None
-                        and bool((call.text or "").strip()) and not looks_made_up(call.text))
-            # Parakeet is waited for (the hedge decides on it, it's the fallback and the
-            # second hearing) unless Scribe has answered and Whisper's English is in
-            # first (lead, 2026-11-18): then it goes along only if it's already done.
-            p_until = time.monotonic() + PARAKEET_MAX_S
-            while not p_done.is_set() and time.monotonic() < p_until:
-                if english_in and scribe_answered():
-                    break
-                p_done.wait(0.005)
-            if not p_done.is_set():
-                p_want.clear()                       # if it hasn't started yet, it won't
-                skipped.append("parakeet")
-            text_p = heard_p.get("text", "") if p_done.is_set() else ""
-            local = self._pick_hearing(english, text_p, streaming)
-            agreed = early is not None and p_done.is_set() and early.enough(english, text_p)
+            # Whisper's English and Scribe's live words agreeing on fixed command words ("pause the video") is
+            # enough (lead, 2026-11-18): no wait. Else Scribe gets up to cloud_live_wait (realtime) / cloud_wait
+            # (batch) more seconds.
+
+            def backup() -> str:
+                """Parakeet's words. It waits for its load: the sound is here, so nothing is lost."""
+                if not getattr(self.final, "loaded", True):
+                    log.info("hearing: loading the backup")
+                    if not pause_only and (call is None or call.error is not None or failed):
+                        self.overlay.message("No cloud hearing. Loading the backup, one moment.", status="Jarvis")
+                try:
+                    with self._final_lock:
+                        return self._hear_final(audio.astype(np.float32))
+                except Exception as e:
+                    log.warning("parakeet failed (%s)", e)
+                    return ""
+            # Control mode's early work may settle on two local hearings (early.enough): it gets both, as before.
+            pair = getattr(early, "hearing", None) is not None
+            failed = False
+            text_p = backup() if pair else ""
+            hedge = pair and early.enough(english, text_p)
             if call is not None:
-                # The local hearing is ready. Whisper and Parakeet agreeing on fixed
-                # command words ("pause the video") is enough (lead, 2026-11-18): no
-                # wait. Else Scribe gets up to cloud_live_wait (realtime) / cloud_wait
-                # (batch) more seconds.
                 local_ms = (time.monotonic() - t) * 1000
-                hedge = agreed or \
-                    "parakeet" not in skipped and local_is_enough(english, text_p)
+                hedge = hedge or local_is_enough(english, str(getattr(call, "partial", "") or ""))
                 if not hedge:
                     on_time = call.wait(sc.wait_s)
                     if not getattr(call, "cancelled", False):   # not his "terminate"
-                        sc.outcome(on_time and call.error is None)
+                        sc.outcome(on_time and call.error is None, call.error)
+                    failed = not on_time or call.error is not None
                 if live is not None:
                     live.close()                  # has its answer, or is no longer waited for
                     with self._live_lock:
                         if self._live_flight is live:
                             self._live_flight = None
+            # The backup only when neither the cloud nor Whisper has the words: no internet, no credit, an error,
+            # or no cloud hearing asked.
+            if not pair and (call is None or failed) and not english_in and current():
+                text_p = backup()
+            elif not pair:
+                skipped.append("parakeet")
+            local = self._pick_hearing(english, text_p, streaming)
             # The Hindi pass only when Scribe can't be the main hearing (none, late,
             # failed, nothing usable) and the hedge didn't decide.
             from .whisper import looks_made_up
             cloud = call.text if call is not None and on_time and call.error is None else ""
-            if hindi_too and not hi_done.is_set() and not hedge and not agreed \
+            if hindi_too and not hi_done.is_set() and not hedge \
                     and (not cloud.strip() or looks_made_up(cloud)):
                 if not shared and not on_demand:
                     hi_done.wait(max(0.0, until - time.monotonic()))
@@ -2458,6 +2557,13 @@ class Listener(SpeechModels):
                            "streaming": streaming, "hindi": hindi_heard},
                           sc.names_only(terms) if call is not None else ())
             text, alt, won = pick.text, pick.alt, pick.won
+            if vocab.enabled():
+                named = vocab.settle(text, (cloud, heard_w.get("text", ""), text_p, streaming),
+                                     quicklane._NAMES())
+                if named != text:
+                    log.info("hearing: another name fits what the hearings have, and is on this PC")
+                    # The second hearing stays another one than the first: what they differ in still counts.
+                    text, alt = named, text if vocab.soundalike.same_spelling(named, alt) else alt
             if call is not None:
                 log.info("hearing: %s", describe(call, on_time, pick, heard_w.get("ms"),
                                                  local_ms, sc, hedge=hedge))
@@ -2555,7 +2661,7 @@ class Listener(SpeechModels):
                 meta["times"] = times
             remember(heard=text, dropped=None)
             handed = True
-            app.handle(text, meta)
+            again_after = app.handle(text, meta)
         except Exception:
             log.exception("failed to finish command")
             hide()
@@ -2585,21 +2691,8 @@ class Listener(SpeechModels):
                             if cancel is not None:
                                 cancel()
                         self._ended(app, said_nothing)
-                    # The wake models are reset on the listener thread (_step): it may be
-                    # scoring them right now.
-                    self._reset_due = True
-                    question = getattr(app, "follow_up", None)
-                    if question and self._running:
-                        app.follow_up = None
-                        # Not self._begin() here: this is the "finish" thread, and _begin
-                        # creates a stream on the live recogniser while the listener
-                        # thread may be decoding with it (the stop-word ear). sherpa-onnx
-                        # isn't thread-safe: that crashed Jarvis on 2026-11-17 right after
-                        # "Which andre ginge video?". The listener thread picks this up
-                        # on its next block.
-                        self._follow_request = (gen, question)
-                    else:
-                        self.state = "idle"
+                    self._after_due = again_after is True
+                    self._hand_back(app, gen)
 
     @staticmethod
     def _after_last_wake(text: str, alt: str, hindi: str) -> tuple[str, str, str, bool]:

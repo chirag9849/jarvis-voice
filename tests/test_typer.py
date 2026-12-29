@@ -10,7 +10,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from jarvis import agent, brain, catalog, extras, tools, typer
+from jarvis import agent, catalog, extras, tools, typer
 from jarvis.labels import Target
 
 PRIME = "https://www.primevideo.com/region/eu/search/ref=atv_nb_sug"
@@ -50,6 +50,7 @@ class FakeWorld:
         self.front_ok = True
         self.game = False
         self.address = None              # the focus Ctrl+L gives
+        self.takes = None                # the box that takes keys typed while no box has the cursor
 
     def prepare(self):
         pass
@@ -137,6 +138,8 @@ class FakeWorld:
         self.events.append(("type", text))
         if self.on_type:
             self.on_type()
+        if self.takes and not typer.editable(self.focus):
+            self.focus = dict(self.takes)
         if self.focus is not None and self.echo and self.focus.get("value") is not None:
             old = "" if self._selected else self.focus.get("value") or ""
             self.focus["value"] = old + text
@@ -273,71 +276,6 @@ class Phrases(Base):
     def test_asks_after_claude(self):
         self.assertEqual(typer.asks("type Hunger Games Catching Fire")[0], "type_text")
         self.assertIsNone(typer.asks("what is the weather"))
-
-
-class FromModel(Base):
-    """brain.sanity_check: Claude's screen_task for "type X" (20:50) lands here."""
-
-    GOAL = {"goal": 'Type "Hunger Games Catching Fire" into the address and search bar',
-            "app": "brave"}
-
-    def setUp(self):
-        super().setUp()
-        self.on(FakeWorld())
-
-    def test_the_2050_command(self):
-        self.assertEqual(typer.from_model("Type Hunger Games Catching Fire.", "screen_task",
-                                          self.GOAL),
-                         ("type_text", {"text": "Hunger Games Catching Fire",
-                                        "enter": False, "where": ""}))
-
-    def test_one_step_of_several_uses_his_words(self):
-        got = typer.from_model("open prime video and type hunger games and search",
-                               "screen_task", {"goal": 'Type "Hunger Games" in the search box'})
-        self.assertEqual(got, ("type_text", {"text": "hunger games", "enter": True,
-                                             "where": ""}))
-
-    def test_words_not_his_are_never_typed(self):
-        self.assertIsNone(typer.from_model("open prime video and type hunger games",
-                                           "screen_task",
-                                           {"goal": 'Type "Catching Fire" in the search box'}))
-        self.assertIsNone(typer.from_model("open prime video", "screen_task",
-                                           {"goal": 'Type "prime video" in the search box'}))
-
-    def test_chat_messages_and_other_tools_stay(self):
-        self.assertIsNone(typer.from_model("send hi to Mom on WhatsApp", "screen_task",
-                                           {"goal": "send hi to Mom", "message": "hi",
-                                            "to": "Mom"}))
-        self.assertIsNone(typer.from_model("type Hunger Games", "spotify_play",
-                                           {"query": "Hunger Games"}))
-        # "type hello in Notepad" names an app: typed there (2026-11-22), no screen agent.
-        self.assertEqual(typer.from_model("type hello in Notepad", "screen_task",
-                                          {"goal": 'Type "hello" in Notepad'}),
-                         ("type_text", {"text": "hello", "enter": True, "where": "",
-                                        "app": "notepad", "auto_enter": True}))
-        # One step after "open Notepad": typed into the window then in front.
-        self.assertEqual(typer.from_model("open notepad and type hello", "screen_task",
-                                          {"goal": 'Type "hello" in Notepad'})[1]["text"],
-                         "hello")
-
-    def test_dictate_with_words_is_typing(self):
-        self.assertEqual(typer.from_model("type Hunger Games", "dictate", {})[0], "type_text")
-        self.assertIsNone(typer.from_model("type what I say", "dictate", {}))
-
-    def test_off(self):
-        typer.disable()
-        self.assertIsNone(typer.from_model("Type Hunger Games Catching Fire.", "screen_task",
-                                           self.GOAL))
-
-    def test_sanity_check_routes_it(self):
-        got = brain.sanity_check("Type Hunger Games Catching Fire.", "screen_task",
-                                 dict(self.GOAL))
-        self.assertEqual(got[0], "type_text")
-        self.assertEqual(got[1]["text"], "Hunger Games Catching Fire")
-        typer.disable()
-        # Off: as before (the evidence check drops it; the feature router then decides).
-        self.assertEqual(brain.sanity_check("Type Hunger Games Catching Fire.",
-                                            "screen_task", dict(self.GOAL)), ("ignore", {}))
 
 
 # ---- the box he means ---------------------------------------------------------------------
@@ -687,6 +625,7 @@ class NativeBoxes(Base):
         w = FakeWorld(exe=exe, title=title, url="",
                       focus={"type": "ListItemControl", "name": "file.txt", "hwnd": 100})
         w.boxes = [dict(b) for b in boxes]
+        w.takes = edit("")                                 # the window hands its keys to its own input
         return self.on(w)
 
     def test_the_one_search_box_among_others(self):

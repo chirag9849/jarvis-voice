@@ -32,8 +32,9 @@ import time
 from pathlib import Path
 
 import numpy as np
+import sherpa_onnx
 
-from . import wakeword
+from . import commands, wakeword
 from .config import DATA_DIR, ROOT
 
 log = logging.getLogger("jarvis")
@@ -78,6 +79,66 @@ class PersonalStop:
         if features is None or len(features) != self.dim:
             return 0.0
         return float(model_scores(self.m, np.asarray(features, np.float32)[None])[0])
+
+
+KWS_DIR = ROOT / "models" / "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
+KWS_PART = "{}-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
+# The model's own word pieces (its bpe.model); another stop word is split by the longest piece that fits.
+KWS_PIECES = {"terminate": "\u2581 TER M IN ATE", "stop": "\u2581ST O P", "skip": "\u2581S K I P"}
+ROUTINE_WORDS = ("stop", "skip")    # a routine's countdown takes these too (jarvis.apphooks)
+
+
+def _pieces(word: str, known: list[str]) -> str:
+    rest, out = "\u2581" + word.upper().replace(" ", "\u2581"), []
+    while rest:
+        out.append(max((p for p in known if rest.startswith(p)), key=len))
+        rest = rest[len(out[-1]):]
+    return " ".join(out)
+
+
+class SpokenStop:
+    """"terminate" heard in the sound itself by a keyword spotter of a few MB, next to his trained one. Without its
+    files the streaming model's text does it, as before (`online`, then loaded at the first listen)."""
+
+    def __init__(self, word: str, online, folder: Path | None = KWS_DIR):
+        self.word, self.online, self.kws = word.lower(), online, None
+        if folder is None:
+            return                              # the recogniser's text, asked for
+        try:
+            parts = {k: folder / KWS_PART.format(k) for k in ("encoder", "decoder", "joiner")}
+            if not all(f.is_file() for f in (*parts.values(), folder / "tokens.txt")):
+                raise FileNotFoundError(f"{folder.name} is not there or not complete")    # else the process dies
+            with open(folder / "tokens.txt", encoding="utf-8") as f:
+                known = [line.split()[0] for line in f if line.strip()]
+            lines = [f"{KWS_PIECES.get(w) or _pieces(w, known)} :2.0 #0.1 @{w.replace(' ', '_')}"
+                     for w in dict.fromkeys((self.word, *ROUTINE_WORDS))]
+            with tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "keywords.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+                self.kws = sherpa_onnx.KeywordSpotter(
+                    tokens=str(folder / "tokens.txt"), keywords_file=str(Path(tmp) / "keywords.txt"),
+                    num_threads=1, **{k: str(f) for k, f in parts.items()})
+        except Exception as e:
+            log.warning("stop word: no keyword spotter (%s); the streaming model hears it", e)
+
+    def stream(self):
+        return (self.kws or self.online).create_stream()
+
+    def heard(self, stream, x: np.ndarray, also: tuple = ()) -> bool:
+        """Feed one block; is the stop word (or one of `also`) in it now?"""
+        stream.accept_waveform(16000, x)
+        if self.kws is None:
+            while self.online.is_ready(stream):
+                self.online.decode_stream(stream)
+            text = self.online.get_result(stream)
+            return commands.says_stop(text, self.word) or any(w in text.lower().split() for w in also)
+        hit = False
+        while self.kws.is_ready(stream):
+            self.kws.decode_stream(stream)
+            got = self.kws.get_result(stream).replace("_", " ")
+            if got:
+                self.kws.reset_stream(stream)
+                hit = hit or got == self.word or got in also
+        return hit
 
 
 def _read(pattern_dir: Path, glob: str) -> list[np.ndarray]:

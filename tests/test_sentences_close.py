@@ -381,7 +381,6 @@ class Scenes3(Base):
 
     def test_the_old_names_are_harmless(self):
         w = world()
-        wc.note_front(w)
         wc.note_failed("open_app", {"name": "x"}, w)
         wc.note_done("volume", {}, w)
 

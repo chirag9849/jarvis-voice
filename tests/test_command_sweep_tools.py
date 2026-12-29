@@ -49,11 +49,6 @@ class BraveTabByNumberTest(unittest.TestCase):
     def test_the_box_names_the_action(self):
         self.assertEqual(control.describe("brave", "tab_3"), "tab 3")
 
-    def test_the_model_can_choose_them(self):
-        spec = next(s for s in tools.SPECS if s["name"] == "app_control")
-        self.assertIn("tab_5", spec["parameters"]["action"]["enum"])
-        self.assertIn("tab_2", spec["description"])
-
     def test_dangerous_keys_are_still_refused(self):
         for keys in ("ctrl+w", "ctrl+shift+w", "alt+f4"):
             with self.assertRaises(control.BadKeys):
@@ -99,51 +94,6 @@ class ChatAppsOnTheWebTest(unittest.TestCase):
         with mock.patch.object(tools.Tools, "_browse_how") as browse:
             t.plan("open_app", {"name": "Instagram"}).run()
         self.assertEqual(browse.call_args.args[0], "https://www.instagram.com")
-
-
-class TextWithNothingToSayTest(unittest.TestCase):
-    def setUp(self):
-        for p in (mock.patch.object(tools.Tools, "_front_now", return_value=(0, "")),):
-            p.start()
-            self.addCleanup(p.stop)
-        self.t = make_tools()
-
-    def ask_for(self, args):
-        plan = self.t.plan("screen_task", args)
-        self.assertTrue(plan.ask, args)
-        return plan.ask
-
-    def test_no_words_asks_what_to_say(self):
-        self.assertEqual(self.ask_for({"goal": "text Rohan"}), "What should I say to Rohan?")
-        self.assertEqual(self.ask_for({"goal": "message Priya on Discord", "app": "discord"}),
-                         "What should I say to Priya?")
-        self.assertEqual(self.ask_for({"goal": "send a message to Mom on WhatsApp",
-                                       "app": "whatsapp"}), "What should I say to Mom?")
-        self.assertEqual(self.ask_for({"goal": "DM Sam", "to": "Sam Verma"}),
-                         "What should I say to Sam Verma?")
-        self.assertEqual(self.ask_for({"goal": "tell Rohan"}), "What should I say to Rohan?")
-
-    def test_opening_or_checking_a_chat_does_not_ask(self):
-        for goal, app in (("open Rohan's chat", "whatsapp"),
-                          ("check my Slack messages", "slack"),
-                          ("read my Telegram messages", "telegram"),
-                          ("open the chat with Rohan", None)):
-            self.assertIsNone(tools.chat_target(goal, app), goal)
-            with mock.patch.object(tools.Tools, "_run_screen", return_value="ran") as run, \
-                    mock.patch.object(tools.Tools, "_ask") as ask:
-                plan = self.t.plan("screen_task", {"goal": goal, "app": app})
-            self.assertFalse(plan.ask, goal)
-            ask.assert_not_called()
-            run.assert_not_called()
-
-    def test_a_message_with_words_still_goes_to_the_confirmation(self):
-        plan = self.t.plan("screen_task", {"goal": "text Rohan", "message": "on my way",
-                                           "to": "Rohan", "app": "whatsapp"})
-        self.assertFalse(plan.ask)
-        self.assertIsInstance(plan.run(), tools.Confirm)
-
-    def test_not_a_chat_app_does_not_ask(self):
-        self.assertIsNone(tools.chat_target("message Rohan", "gmail"))
 
 
 class WindowsFoldersTest(unittest.TestCase):

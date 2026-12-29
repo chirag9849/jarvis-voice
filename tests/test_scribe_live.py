@@ -21,6 +21,7 @@ from unittest import mock
 import numpy as np
 
 from jarvis import listener, scribe, spend, voicelog
+from jarvis.speechmodels import OnDemand
 from jarvis.listener import Listener
 
 
@@ -680,6 +681,15 @@ class ListenerBase(Base):
         lis._finisher.join(WAIT)
         self.assertFalse(lis._finisher.is_alive())
 
+    def live_words(self, words):
+        """Scribe's live text while he talks."""
+        self.server.on_audio = lambda ws, m: ws.push({"message_type": "partial_transcript", "text": words})
+
+    def heard_live(self):
+        until = time.monotonic() + WAIT
+        while not self.lis._live.partial and time.monotonic() < until:
+            time.sleep(0.01)
+
     def rows(self):
         f = self.dir / "voice_log" / "index.jsonl"
         return [json.loads(x) for x in f.read_text("utf-8").splitlines()] if f.exists() else []
@@ -728,9 +738,11 @@ class ThroughTheListener(ListenerBase):
 
     def test_hedge_fixed_words_heard_alike_do_not_wait(self):
         self.server.hold = threading.Event()        # Scribe would answer late
-        lis = self.make(whisper="Pause the video.", parakeet=("pause the video",))
+        self.live_words("pause the video")
+        lis = self.make(whisper="Pause the video.")
         self.wake()
-        self.speak(words="pause the video")
+        self.speak()
+        self.heard_live()
         t0 = time.monotonic()
         self.end()
         self.assertLess(time.monotonic() - t0, WAIT / 2)   # no cloud_live_wait (5 s here)
@@ -965,9 +977,11 @@ class WhisperPasses(ListenerBase):
     def test_the_hedge_sends_no_hindi(self):
         self.server.hold = threading.Event()
         wh = FakeWhisper("Pause the video.", shared=True, hi_texts=[HINDI])
-        self.make(wh=wh, parakeet=("pause the video",))
+        self.live_words("pause the video")
+        self.make(wh=wh)
         self.wake()
-        self.speak(words="pause the video")
+        self.speak()
+        self.heard_live()
         self.end()
         self.assertEqual(wh.calls, ["en"])
         self.assertTrue(self.rows()[0]["hedge"])
@@ -1038,72 +1052,72 @@ class WhisperPasses(ListenerBase):
         self.end()
         self.assertEqual(wh.calls, [])
         text, meta = self.handled[0]
-        self.assertEqual(text, REPLY)              # Scribe, with Parakeet second
-        self.assertEqual(meta["alt"], "open think cool on youtube")
+        self.assertEqual(text, REPLY)              # Scribe alone: no backup is loaded for it
+        self.assertEqual(meta["alt"], "")
 
 
-class ParakeetNotWaited(ListenerBase):
-    """Once Scribe has answered and Whisper's English is in, Parakeet isn't waited for
-    (lead, 2026-11-18); the hedge, the fallback and Whisper-less commands still wait."""
+class BackupOnlyWhenNeeded(ListenerBase):
+    """No speech model is loaded while the cloud or Whisper has the words (29 Dec 2026)."""
 
-    def test_scribe_and_whisper_in_so_a_slow_parakeet_is_skipped(self):
-        gate = threading.Event()
-        self.addCleanup(gate.set)
-        lis = self.make(parakeet=("first parakeet", "second parakeet"))
-        lis.final.gates = [gate]
+    def on_demand(self, lis, words="open think cool on youtube"):
+        self.loads, self.heard = [], []
+
+        def load():
+            time.sleep(0.3)                        # a real load takes about 2 s
+            self.loads.append(1)
+            final = FakeFinal(words)
+            decode = final.decode_stream
+            final.decode_stream = lambda st: (self.heard.append(1), decode(st))
+            return final
+        lis.final = OnDemand("backup", load, 300)
+        lis._pieces = None
+
+    def test_scribe_and_whisper_in_the_backup_is_not_loaded(self):
+        lis = self.make()
+        self.on_demand(lis)
         self.wake()
         self.speak()
-        t0 = time.monotonic()
         self.end()
-        self.assertLess(time.monotonic() - t0, WAIT / 2)
-        text, meta = self.handled[0]
-        self.assertEqual(text, REPLY)
-        self.assertEqual(meta["alt"], "Open things school on YouTube.")    # Whisper
-        row = self.rows()[0]
-        self.assertIsNone(row["parakeet"])
-        self.assertIn("parakeet", row["skipped"])
-        # The next command: Scribe fails, so Parakeet is waited for; the late first
-        # decode (released meanwhile) keeps its own text.
+        self.assertEqual(self.handled[0][0], REPLY)
+        self.assertEqual(self.loads, [])
+        self.assertIn("parakeet", self.rows()[0]["skipped"])
+        # Scribe fails, Whisper has the words: still no load.
         self.server.on_audio = lambda ws, m: ws.drop()
         lis.state = "idle"
         self.wake()
         self.speak()
-        threading.Timer(0.05, gate.set).start()
         self.end()
-        text, meta = self.handled[1]
-        self.assertEqual(text, "Open things school on YouTube.")
-        self.assertEqual(meta["alt"], "second parakeet")
-        self.assertEqual(self.rows()[1]["parakeet"], "second parakeet")
-        self.assertNotIn("parakeet", self.rows()[1]["skipped"] or [])
+        self.assertEqual(self.handled[1][0], "Open things school on YouTube.")
+        self.assertEqual(self.loads, [])
 
-    def test_the_hedge_still_waits_for_parakeet(self):
-        self.server.hold = threading.Event()
-        gate = threading.Event()
-        lis = self.make(whisper="Pause the video.", parakeet=("pause the video",))
-        lis.final.gates = [gate]
-        self.wake()
-        self.speak(words="pause the video")
-        threading.Timer(0.05, gate.set).start()    # Parakeet a little slow, Scribe slower
-        self.end()
-        row = self.rows()[0]
-        self.assertTrue(row["hedge"])
-        self.assertEqual(row["parakeet"], "pause the video")
-        self.assertNotIn("parakeet", row["skipped"] or [])
-
-    def test_without_whisper_parakeet_is_waited_for_as_the_second_hearing(self):
-        gate = threading.Event()
+    def test_a_cloud_failure_loads_it_and_the_words_already_spoken_are_heard(self):
+        self.server.on_audio = lambda ws, m: ws.drop()
         wh = FakeWhisper()
         wh.ready = False                           # a game has the graphics card
         lis = self.make(wh=wh)
-        lis.final.gates = [gate]
+        self.on_demand(lis)
+        given = []
+        real = lis._hear_final
+        lis._hear_final = lambda a: given.append(len(a)) or real(a)
         self.wake()
         self.speak()
-        threading.Timer(0.05, gate.set).start()
         self.end()
-        text, meta = self.handled[0]
-        self.assertEqual(text, REPLY)
-        self.assertEqual(meta["alt"], "open think cool on youtube")
-        self.assertIsNone(self.rows()[0]["skipped"])
+        self.assertEqual(self.handled[0][0], "open think cool on youtube")
+        self.assertEqual((self.loads, self.heard), ([1], [1]))
+        self.assertEqual(given, [len(np.concatenate(lis._audio)[lis._speech_at:])])   # all of it
+        self.assertIn("Loading the backup", str(lis.overlay.message.call_args))
+
+    def test_the_hedge_needs_no_backup(self):
+        self.server.hold = threading.Event()
+        self.live_words("pause the video")
+        lis = self.make(whisper="Pause the video.")
+        self.on_demand(lis)
+        self.wake()
+        self.speak()
+        self.heard_live()
+        self.end()
+        self.assertTrue(self.rows()[0]["hedge"])
+        self.assertEqual(self.loads, [])
 
 
 class HindiOnDemand(ListenerBase):

@@ -166,7 +166,7 @@ class LikeTest(Base):
     def test_video_confirm_then_like(self):
         self.w.show_page("Cats compilation - YouTube", YT)
         c = self.run_plan("like", {"target": "video"})
-        self.assertIsInstance(c, tools.Confirm)
+        self.assertTrue(c.at_once)
         self.assertEqual(c.question,
                          "Like this YouTube video, Cats compilation? Say 'allowed, allowed'.")
         self.assertEqual(self.w.yt_likes, [])                    # nothing before the OK
@@ -193,6 +193,11 @@ class LikeTest(Base):
         out = self.run_plan("like", {"target": "video"}).resume()
         self.assertIsInstance(out, tools.Failed)
 
+    def test_a_question_from_the_click_is_not_reported_as_liked(self):
+        self.w.show_page("Cats compilation - YouTube", YT)
+        self.w.yt_like_result = tools.Confirm("Click it?", lambda: "Clicked.")
+        self.assertIs(self.run_plan("like", {"target": "video"}).resume(), self.w.yt_like_result)
+
     def test_real_yt_like_without_labels(self):
         # Also hide the package attribute: once another test file imported labels,
         # `from . import labels` finds it there and sys.modules alone doesn't hide it
@@ -209,6 +214,7 @@ class LikeTest(Base):
     def test_song(self):
         self.w.sessions = [Session("Spotify.exe", "Playing", "Somebody", "Gotye")]
         c = self.run_plan("like", {"target": "song"})
+        self.assertTrue(c.at_once)
         self.assertEqual(c.question, "Like Somebody by Gotye on Spotify? Say 'allowed, allowed'.")
         self.assertEqual(self.w.sp_likes, [])
         self.assertEqual(c.resume(), "Added Somebody to your Liked Songs.")
@@ -282,6 +288,7 @@ class MatchTest(unittest.TestCase):
            "smash that like button", "what song should I play", "which song do you like",
            "I'll watch this later", "I'll save this for later", "he said like this video",
            "like this", "like it", "what's the plan", "remove it", "continue",
+           "show me my watch later", "add this to watch later", "save this to watch later",   # YouTube's list
            "the later list is long", "I was watching that last night"]
 
     def test_positives(self):

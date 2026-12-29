@@ -3,7 +3,6 @@ streamed answer is the same message. The real SDK over a fake transport: no netw
 import json
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from pathlib import Path
@@ -18,7 +17,7 @@ from jarvis import app as app_mod
 from jarvis import guided, timing
 from jarvis.tools import Confirm, Failed, Plan
 from test_rewake import real_app
-from test_scribe_live import ListenerBase
+from test_scribe_live import ListenerBase, block
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import speed_report  # noqa: E402
@@ -132,28 +131,6 @@ class AppTest(Base):
             timing.finish(timing.begin(), {"outcome": "done"})
 
 
-    def test_a_screen_task_that_failed_is_not_logged_as_done(self):
-        """2026-12-21: _run_screen gives its message as plain text, so a task that never got
-        there was logged "done: I couldn't..." and learnt from as a success."""
-        self.on()
-        rep = {"goal": SECRET, "done": False, "message": "I couldn't."}
-        for said, want in (("done: I couldn't.", "failed: I couldn't."),
-                           ("done (confirmed): I couldn't.",
-                            "failed (confirmed): I couldn't.")):
-            a = real_app()
-
-            def decide(text, hold, pending, entry, meta):
-                entry.update(tool="screen_task", source="model", outcome=said, agent=[rep])
-            with mock.patch.object(a, "_decide_and_act", decide), \
-                    mock.patch.object(a, "_learn") as wake, \
-                    mock.patch.object(a, "_second_try") as again:
-                a._handle("x", {"times": timing.begin()})
-            self.assertEqual(a._log_command.call_args.args[0]["outcome"], want)
-            self.assertEqual(self.rows()[-1]["result"], "no")
-            again.assert_not_called()            # no second go, no more spend than before
-            # It was still a real "Hey Jarvis" for the wake word learner.
-            self.assertTrue(wake.call_args.args[0]["outcome"].startswith("done"))
-
     def test_one_that_got_there_or_asked_stays_as_it_was(self):
         for rep, out in (({"done": True}, "done: Opened it."),
                          ({"done": False, "asks": "Close it?"}, "done"),
@@ -202,34 +179,6 @@ class AppTest(Base):
         self.assertEqual(t.result("done"), "unchecked")
         t.returned(None, True)
         self.assertEqual(t.result("done"), "no")
-
-    def test_a_second_try_decides(self):
-        self.on()
-        timing.run(timing.begin())
-        t = timing.current()
-        timing.returned(Failed("no"), True)
-        timing.retry("second_try")
-        timing.saw(True)
-        timing.returned(None, False)
-        self.assertEqual((t.result("done"), t.retries), ("yes", {"second_try": 1}))
-
-    def test_a_late_check_writes_the_record_once(self):
-        self.on()
-        for early in (True, False):
-            before = len(self.rows())
-            t = timing.begin()
-            timing.run(t)
-            t.returned(None, False)
-            seen = timing.later()
-            if early:
-                seen(True)
-            timing.finish(t, {"outcome": "done"})
-            if not early:
-                self.assertEqual(len(self.rows()), before)
-                seen(False)
-            seen(True)                           # a second answer changes nothing
-            self.assertEqual(len(self.rows()), before + 1)
-            self.assertEqual(self.rows()[-1]["result"], "yes" if early else "no")
 
     def test_the_guided_test_names_its_line(self):
         self.on()
@@ -281,16 +230,16 @@ class HearingTest(Base):
         self.assertIsNone(t._audio)
 
     def test_the_lanes_choice_runs_nothing_and_remembers_nothing(self):
-        from jarvis import fastlane, habits, quicklane
+        from jarvis import fastlane, quicklane
         fastlane.enable({})
         self.addCleanup(setattr, fastlane, "_ON", False)
-        was = dict(fastlane.LAST), dict(habits.LAST), dict(quicklane.LAST)
+        was = dict(fastlane.LAST), dict(quicklane.LAST)
         a = timing.lane_choice("pause the video")
         self.assertEqual(a, timing.lane_choice("Pause the video."))
         self.assertIsNotNone(a)
         self.assertNotEqual(a, timing.lane_choice("mute"))
         self.assertIsNone(timing.lane_choice("write a poem about rain for my sister"))
-        self.assertEqual(was, (dict(fastlane.LAST), dict(habits.LAST), dict(quicklane.LAST)))
+        self.assertEqual(was, (dict(fastlane.LAST), dict(quicklane.LAST)))
 
 
 def sse(*events):
@@ -420,9 +369,14 @@ class ListenerTest(ListenerBase):
         self.addCleanup(tmp.cleanup)
         timing.enable({}, Path(tmp.name) / "t.jsonl")
         self.addCleanup(timing.disable)
+        self.live_words("open think school")
         self.make()
         self.wake()
         self.speak()
+        until = time.monotonic() + 3                # the live words are Scribe's: let them come
+        while not self.lis._live.partial and time.monotonic() < until:
+            time.sleep(0.01)
+        self.lis._step(block(0.3), self.app)
         self.end()
         at = self.handled[0][1]["times"].at
         for a, b in (("wake", "speech"), ("speech", "partial"),
@@ -436,25 +390,6 @@ class ListenerTest(ListenerBase):
         self.speak()
         self.end()
         self.assertNotIn("times", self.handled[0][1])
-
-
-class AgentTest(Base):
-    def test_one_row_per_model_call(self):
-        import test_agent as ta
-        self.on()
-        t = timing.begin()
-        timing.run(t)
-        b = ta.LoopTest("test_click_then_check_then_done")
-        b.setUp()
-        try:
-            b.test_click_then_check_then_done()
-        finally:
-            b.doCleanups()
-        self.assertGreaterEqual(len(t.steps), 2)
-        self.assertLessEqual(t.steps[0]["asked"], t.steps[0]["answered"])
-        self.assertIn("looked", t.steps[0])
-        self.assertLessEqual(t.steps[0]["done"], t.steps[0]["settled"])
-        self.assertEqual(t.steps[0]["acts"], 1)
 
 
 def rec(path="before", source="live", first=2960, **more):

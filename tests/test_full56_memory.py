@@ -52,19 +52,6 @@ class ContactTests(Base):
         self.assertIsNone(self.m.contact("my"))
 
 
-class SendQuestionTests(Base):
-    def test_the_question_names_the_saved_person_it_will_go_to(self):
-        from jarvis import tools
-        self.save("Riya Kapoor")
-        t = tools.Tools.__new__(tools.Tools)
-        t.memory, t.cfg = self.m, {"agent": {}}
-        t._bind = lambda app: {}
-        ask = t._screen_task("tell Riya I am late", "whatsapp", "I am late", "Riya").run()
-        self.assertEqual(ask.question, 'Send "I am late" to Riya Kapoor on WhatsApp?')
-        ask = t._screen_task("tell Priya I am late", "whatsapp", "I am late", "Priya").run()
-        self.assertEqual(ask.question, 'Send "I am late" to Priya on WhatsApp?')
-
-
 class RuleTests(Base):
     def test_a_rule_about_something_else_is_kept(self):
         pairs = (("open YouTube on the second screen", "open Netflix on the second screen"),

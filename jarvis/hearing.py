@@ -32,6 +32,7 @@ import re
 import threading
 
 from .config import DATA_DIR
+from .commands import normalize_or_empty as _norm
 
 log = logging.getLogger("jarvis")
 
@@ -154,14 +155,13 @@ _FORMS = [
 _RX = [(re.compile(rf"^{_POL}(?:{p})(?: please| now)?$"), op) for p, op in _FORMS]
 
 
-def _norm(text: str) -> str:
-    from .commands import normalize
-    return normalize(text or "")
-
-
 def _one(t: str) -> tuple[str, dict] | None:
     for rx, op in _RX:
         if rx.match(t):
+            return "hearing", {"op": op}
+    from .soundalike import score
+    for say, op in (("use local hearing", "local"), ("use elevenlabs hearing", "cloud")):
+        if score(t, say) >= 0.95:            # "use local earring"
             return "hearing", {"op": op}
     return None
 

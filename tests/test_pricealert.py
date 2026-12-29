@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from jarvis import catalog, commands, control_gate, extras, guardian, idlereplay, split
+from jarvis import catalog, commands, control_gate, extras, guardian, idlereplay
 from jarvis import pricealert as P
 
 from test_extras_wiring import app_with_extras, decide  # noqa: E402
@@ -192,9 +192,6 @@ class Words(Base):
     def test_wired(self):
         self.assertEqual(catalog.FEATURE_MODULES["jarvis.pricealert"], P.ACTIONS)
         self.assertIsNone(control_gate.tool("price_alert", {"do": "set"}, feature=True))
-        app = SimpleNamespace(cfg={"commands": {}}, _extras_on=lambda: True, _local_lanes=lambda w: None)
-        with mock.patch.object(extras, "_on", True):
-            self.assertIsNone(split._local(app, "tell me if Nvidia drops below 130", None, None, True))
 
 
 class Setting(Base):

@@ -565,7 +565,7 @@ class InTheApp(unittest.TestCase):
                          (False, True, False, "old"))
 
     def test_stop_during_the_countdown_reaches_the_plan(self):
-        from tests.test_habits import run, wired_app
+        from tests.wired import run, wired_app
         a, mod = wired_app()
         a._extras_on = mock.Mock(return_value=True)
         with mock.patch.object(routineclock, "_counting", "work setup"):
@@ -575,7 +575,7 @@ class InTheApp(unittest.TestCase):
 
 class SaidToTheApp(Base):
     def test_the_words_reach_routines(self):
-        from tests.test_habits import run, wired_app
+        from tests.wired import run, wired_app
         for text, op in (("Run my work setup every weekday at 9.", "schedule"),
                          ("At 11 p.m. run my night routine.", "schedule"), ("What's scheduled?", "scheduled"),
                          ("Stop running work setup every day.", "unschedule"),
@@ -589,32 +589,6 @@ class SaidToTheApp(Base):
                     entry = run(a, mod, text)
                 self.assertEqual((entry["tool"], entry["args"]["op"]), ("routine", op))
                 a.brain.decide.assert_not_called()
-
-    def test_claude_never_runs_one_now_that_has_a_time(self):
-        run = ("routine", {"op": "run", "name": "work setup"})
-        two = ("steps", {"steps": [{"tool": "routine", "args": run[1]},
-                                   {"tool": "open_app", "args": {"name": "Spotify"}}]})
-        for decided, text in ((run, "Kindly run work setup at 9."), (run, "I'd like work setup in ten minutes."),
-                              (run, "Could we have work setup at nine thirty?"),
-                              (two, "I want you to run work setup at nine and open Spotify."),
-                              (two, "Kindly run work setup every day and open Spotify.")):
-            got = routineclock.claude_ran_now(decided, text, None)
-            self.assertIsNotNone(got, text)
-            self.assertIn("I did nothing", got[1]["say"])
-        self.assertIsNotNone(routineclock.claude_ran_now(run, "Kindly run work setup.", "Kindly run work setup at 9."))
-        for decided, text in ((run, "Kindly run work setup."), (two, "Kindly run work setup and open Spotify."),
-                              (run, "Kindly run work setup and remind me at 9 to call mom."),
-                              (run, "Kindly run work setup and set a timer for 10 minutes."),
-                              (run, "Kindly run work setup and join my meeting at 9."),
-                              (("open_app", {"name": "Spotify"}), "Open Spotify at 9."), (("ignore", {}), "x at 9")):
-            self.assertIsNone(routineclock.claude_ran_now(decided, text, None), text)
-
-    def test_the_app_asks_it_of_claudes_answer(self):
-        from tests.test_habits import wired_app
-        a, _mod = wired_app()
-        a.brain.decide.return_value = ("routine", {"op": "run", "name": "work setup"})
-        for text, op in (("Kindly run work setup at 9.", "schedule"), ("Kindly run work setup.", "run")):
-            self.assertEqual(a._ask_brain(text, {}, None, None, {}, 0.0)[1]["op"], op)
 
 
 if __name__ == "__main__":

@@ -49,15 +49,11 @@ pass a fake one, or patch DESKTOP.
 from __future__ import annotations
 
 import ctypes
-import difflib
-import json
 import logging
 import re
 import subprocess
-import threading
 import time
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from . import timing
 
@@ -66,7 +62,6 @@ log = logging.getLogger("jarvis")
 FAMILY = "AppleInc.AppleTVWin_nzyj5cx40ttqa"
 APP_ID = FAMILY + "!App"
 EXE = "appletv.exe"
-NAME = "Apple TV"
 
 # The one internal action (a feature-module action and an internal tools.py spec, so it
 # also runs when the feature modules are off): appletv {op, title, seconds}.
@@ -80,29 +75,19 @@ READY_POLL = 0.25
 READY_SETTLE = 1.5         # a drawn UI whose parts this file doesn't know, steady this long
 MIN_DRAWN = 25             # controls that make a window "drawn" when no known part shows
 WARM_AFTER = 20.0          # running this long and drawn: ready at once
-SEARCH_BOX_WAIT = 3.0      # after showing the search page
-SEARCH_WAIT = 10.0         # for the results (a running app)
-SEARCH_WAIT_COLD = 20.0    # right after a start
-DETAILS_WAIT = 10.0        # for a title's page after opening a result
-MONEY_SETTLE = 1.0         # a page showing only Buy / Rent: a moment more for a Play
 PLAY_WAIT = 12.0           # for a stream to start (DRM, buffering)
 STATE_WAIT = 2.5           # for play / pause to show in the media list or the sound
 FULL_WAIT = 1.5            # for one full-screen try to show
-ANSWER_S = 16.0            # "Which show?" is answered within this (the app listens 15 s)
 SOUND = 0.003              # Apple TV louder than this counts as playing
 MAX_NODES = 2500           # controls read in one look (a page of tiles is big)
 MAX_DEPTH = 40
-MIN_SCORE = 0.7            # how well a result's name must fit the title asked
 SEEK_STEP = 10             # seconds per arrow key (a skip button says its own)
 MAX_SEEK = 30              # presses at most (control.MAX_SEEK_PRESSES)
 STOPPED = "I stopped."
 
-NOTES_FILE = Path(__file__).resolve().parent.parent / "data" / "appletv.json"
-
 _CFG: dict = dict(DEFAULTS)
 _TOOLS = None              # the app's Tools (stop word, config), set by enable()
 _notes_on = False          # remembered picks are written only after enable() (not tests)
-_lock = threading.Lock()
 _pending: dict = {}        # "Which show?" asked: {"at": clock}
 
 
@@ -154,19 +139,6 @@ _GENERIC = re.compile(
     r"my movie|my series|what i was watching|where i left off|where i left|watching|"
     r"playing|the next episode|next episode|shows?|movies?|films?|tv|tv shows?|stuff|"
     r"content|again|apple tv|apple tv plus|apple tv\+|it again|the next one)$")
-_ANSWER_NOT = re.compile(
-    r"^(?:no|nope|nothing|never ?mind|cancel|stop|leave it|forget it|nahi|kuch nahi|"
-    r"rehne do|rehnay do|terminate|not now|skip it)\b")
-_COMMAND_START = re.compile(
-    r"^(?:open|pause|close|quit|search|turn|set|switch|move|call|send|remind|what|how|"
-    r"why|who|when|where|volume|mute|unmute|next|previous|skip|go|make|put|shut|lock|"
-    r"tell|show me all|start a timer|add|is|are|can|could|do|does)\b")
-# Another app in an answer: a new command, not a title for Apple TV.
-_OTHER_APPS = re.compile(r"\b(?:spotify|youtube|you tube|netflix|prime video|hotstar|"
-                         r"whatsapp|brave|vlc|chrome|gmail|instagram|telegram)\b")
-# The episode part of a title: searched and matched without it ("Ted Lasso season 2").
-_EPISODE_PART = re.compile(r"(?i)\s+(?:season|series|episode|ep|part|chapter|s\d{1,2}|"
-                           r"s\d{1,2}\s*e\d{1,3})\b.*$")
 
 
 _LEAD = re.compile(r"(?i)^(?:(?:(?:hey|hi|ok|okay|a|hay|he|hei)\s+)?jarvis\b\s*|"
@@ -190,10 +162,6 @@ def _clean_cased(text: str | None) -> str:
             break
         t = t2
     return t.strip()
-
-
-def _clean(text: str | None) -> str:
-    return _clean_cased(text).lower()
 
 
 def _group(m: re.Match, cased: str, name: str = "title") -> str:
@@ -222,13 +190,6 @@ def clean_title(title: str | None) -> str:
     t = re.sub(r"(?i)^(?:the (?:show|series|movie|film) |(?:show|series|movie|film) )", "", t)
     t = re.sub(r"(?i)\s+(?:please|now|for me)$", "", t)
     return t.strip(" .,!?\"'")
-
-
-def core_title(title: str) -> str:
-    """"Ted Lasso season 2" -> "Ted Lasso": what the search and the match use (the
-    page's Play / Resume picks the episode)."""
-    core = _EPISODE_PART.sub("", title or "").strip()
-    return core or (title or "").strip()
 
 
 def _title_ok(title: str) -> bool:
@@ -325,51 +286,11 @@ def _match_one(text: str | None, d=None):
     return got if front else None
 
 
-def title_pending(d=None) -> bool:
-    """Did Apple TV just ask "Which show or film?" (within ANSWER_S)?"""
-    with _lock:
-        at = _pending.get("at")
-    return at is not None and _desk(d).clock() - at <= ANSWER_S
-
-
-def _ask_title(d=None) -> None:
-    with _lock:
-        _pending.clear()
-        _pending["at"] = _desk(d).clock()
-
-
-def _done_asking() -> None:
-    with _lock:
-        _pending.clear()
-
-
-def answer_title(text: str | None) -> str | None:
-    """His answer to "Which show or film?" as a title, else None ("never mind", a new
-    command, another app named)."""
-    cased = _clean_cased(text)
-    t = cased.lower()
-    if not t or _ANSWER_NOT.match(t):
-        return None
-    m = re.match(rf"^{_PLAY_V} ", t)
-    if m and len(cased) == len(t):
-        cased, t = cased[m.end():], t[m.end():]
-    if _COMMAND_START.match(t) or _OTHER_APPS.search(t) or len(t.split()) > 12:
-        return None
-    title = clean_title(cased)
-    return title if _title_ok(title) else None
-
-
 def match(text: str, alt: str | None = None):
     """(action, args) for a clear Apple TV request (a whole request, rule 27), else None.
     Also his answer to Apple TV's own "Which show?" while it is fresh. When a second
     hearing exists and names something else entirely, Claude decides (brain.sanity_check
     still lands Apple TV choices here)."""
-    if title_pending():
-        title = answer_title(text)
-        _done_asking()
-        if title:
-            log.info("apple tv: %r answers 'Which show?'", text)
-            return "appletv", {"op": "play_title", "title": title}
     got = _match_one(text)
     if got is None:
         return None
@@ -388,106 +309,7 @@ def asks(text: str):
     return _match_one(text)
 
 
-_PLAY_TOOLS = ("netflix_open", "youtube_play", "video", "spotify_play")
-
-
-def route(text: str, tool: str, args: dict, *, alt: str | None = None,
-          answering: bool = False, multi: bool = False):
-    """Claude's choice for words about Apple TV, moved to the app (design note
-    20:52: never the browser). None when it isn't about Apple TV or isn't one of these
-    choices: the brain's usual checks decide. brain.sanity_check calls it and still
-    requires a request to Jarvis (a design rule). A question about Apple TV that Claude
-    searched the web for stays a web search. multi: one of several actions from one
-    request ("open Apple TV and play X" as two tools): mapped by its own tool only."""
-    args = dict(args or {})
-    if tool in ACTIONS:
-        return None
-    if answering:
-        if not title_pending():
-            return None
-        title = clean_title(str(args.get("title") or args.get("query") or "")) \
-            or (answer_title(text) or "")
-        if tool in _PLAY_TOOLS + ("youtube_search", "web_search", "open_app", "answer",
-                                  "ask", "screen_task") and _title_ok(title):
-            _done_asking()
-            return "appletv", {"op": "play_title", "title": title}
-        return None
-    said = names_it(text) or names_it(alt)
-    if not said:
-        # Only the model's arguments say Apple TV: opening it is all that's taken.
-        return ("appletv", {"op": "open"}) if tool == "open_app" and names_it(
-            args.get("name")) else None
-    got = None if multi else (_match_one(text) or (_match_one(alt) if alt else None))
-    if got is not None:
-        return got
-    if tool == "open_app":
-        return "appletv", {"op": "open"}
-    if tool in _PLAY_TOOLS:
-        title = clean_title(str(args.get("title") or args.get("query") or ""))
-        return ("appletv", {"op": "play_title", "title": title}) if _title_ok(title) \
-            else ("appletv", {"op": "play"})
-    if tool == "media":
-        op = {"play": "play", "pause": "pause", "play_pause": "play_pause", "next": "next",
-              "previous": "previous"}.get(str(args.get("action") or ""))
-        return ("appletv", {"op": op}) if op else None
-    if tool == "next_episode":
-        return "appletv", {"op": "next"}
-    if tool == "app_control":
-        action = str(args.get("action") or "")
-        if action in ("full_screen", "exit_full_screen", "previous"):
-            return "appletv", {"op": action}
-        if action in ("next", "next_episode"):
-            return "appletv", {"op": "next"}
-        if action in ("forward", "back"):
-            out = {"op": action}
-            if args.get("seconds"):
-                out["seconds"] = int(args["seconds"])
-            return "appletv", out
-    return None
-
-
 # ---- remembered picks -----------------------------------------------------------------
-
-def _words(s: str) -> list[str]:
-    s = (s or "").lower().replace("&", " and ")
-    s = re.sub(r"[’']", "", s)
-    return [w for w in re.split(r"[^a-z0-9ऀ-ॿ]+", s) if w]
-
-
-def _key(title: str) -> str:
-    return " ".join(_words(core_title(title)))
-
-
-def _load_notes() -> dict:
-    try:
-        got = json.loads(NOTES_FILE.read_text(encoding="utf-8"))
-        return got if isinstance(got, dict) else {}
-    except Exception:
-        return {}
-
-
-def remembered(title: str) -> str | None:
-    """The result that played the last time this title was asked (its name as shown)."""
-    got = _load_notes().get(_key(title))
-    return got.get("result") if isinstance(got, dict) else None
-
-
-def learn(title: str, result: str) -> None:
-    """Remember which result played for this title. Only once Jarvis enabled the module:
-    tests write nothing unless they point NOTES_FILE at a temp file and enable it."""
-    if not _notes_on or not title or not result:
-        return
-    try:
-        notes = _load_notes()
-        notes[_key(title)] = {"result": result, "at": time.strftime("%Y-%m-%d %H:%M")}
-        if len(notes) > 300:                      # keep the newest
-            notes = dict(sorted(notes.items(), key=lambda kv: kv[1].get("at", ""))[-300:])
-        NOTES_FILE.parent.mkdir(parents=True, exist_ok=True)
-        NOTES_FILE.write_text(json.dumps(notes, indent=1, ensure_ascii=False),
-                              encoding="utf-8")
-    except Exception:
-        log.debug("apple tv: couldn't save a remembered pick", exc_info=True)
-
 
 # ---- reading its window ---------------------------------------------------------------
 
@@ -525,13 +347,6 @@ def _rect(c):
         return (int(r.left), int(r.top), int(r.right), int(r.bottom))
     except Exception:
         return None
-
-
-def _offscreen(c) -> bool:
-    try:
-        return bool(c.IsOffscreen)
-    except Exception:
-        return False
 
 
 def _enabled(c) -> bool:
@@ -593,26 +408,6 @@ def _invoke(c) -> bool:
     except Exception:
         log.debug("apple tv: invoke failed on %r", _name(c), exc_info=True)
         return False
-
-
-def _select(c) -> bool:
-    try:
-        p = _pattern(c, "select")
-        if p is None:
-            return False
-        _call(p, "Select")
-        return True
-    except Exception:
-        return False
-
-
-def _scroll_into_view(c) -> None:
-    try:
-        p = _pattern(c, "scroll")
-        if p is not None:
-            _call(p, "ScrollIntoView")
-    except Exception:
-        pass
 
 
 # The parts of the window that are never results: WinUI's NavigationView pane and the
@@ -753,121 +548,7 @@ def player_controls(root) -> dict:
     return out
 
 
-def find_search_box(root):
-    """(box, its ancestors) or (None, ()). A box named / labelled "Search" first; else
-    the window's only text box."""
-    edits = []
-    for c, _, path in _walk(root):
-        if _is_search_box(c):
-            return c, path
-        if _kind(c) == "EditControl":
-            edits.append((c, path))
-    return edits[0] if len(edits) == 1 else (None, ())
-
-
-def _query_button(box_path):
-    """The search box's own "search" button (WinUI's AutoSuggestBox: QueryButton)."""
-    for anc in reversed(box_path[-3:]):
-        for c, _, _ in _walk(anc, limit=60, max_depth=4):
-            if _kind(c) != "ButtonControl":
-                continue
-            if _aid(c) == "QueryButton" or re.match(r"(?i)^(?:search|submit search|go)$",
-                                                     _name(c)):
-                return c
-    return None
-
-
 # ---- matching a result to the title ---------------------------------------------------
-
-def _first_part(label: str) -> str:
-    """"Ted Lasso, Comedy, TV Show" / "Ted Lasso - Season 1" / "Ted Lasso. 2020" ->
-    "Ted Lasso" (the title part of a result's name)."""
-    return re.split(r",|\s[-–·|]\s|\.\s", label or "", maxsplit=1)[0].strip()
-
-
-def score(query: str, label: str) -> float:
-    """How well a result's name fits the title asked, 0-1."""
-    q = _words(query)
-    first = _words(_first_part(label))
-    whole = _words(label)
-    if not q or not whole:
-        return 0.0
-    qs = " ".join(q)
-    if qs == " ".join(first) or qs == " ".join(whole):
-        return 1.0
-    if " ".join(whole).startswith(qs + " ") or " ".join(first).startswith(qs + " "):
-        return 0.9
-
-    def has(w: str, pool: list[str]) -> bool:
-        return w in pool or any(len(w) > 3 and difflib.SequenceMatcher(None, w, p).ratio()
-                                >= 0.85 for p in pool)
-    cover = sum(1 for w in q if has(w, whole)) / len(q)
-    ref = " ".join(first) or " ".join(whole)
-    seq = difflib.SequenceMatcher(None, qs, ref).ratio()
-    return round(0.6 * cover + 0.4 * seq, 3)
-
-
-@dataclass
-class Hit:
-    score: float
-    order: int
-    target: object
-    name: str
-    offscreen: bool = False
-
-
-_CLICKABLE = {"ListItemControl", "ButtonControl", "HyperlinkControl", "DataItemControl",
-              "TreeItemControl"}
-# A tile drawn by a repeater can be a plain group: its text's group, close above it.
-_TILE_GROUPS = {"GroupControl", "CustomControl"}
-
-
-def _tile_of(path: tuple):
-    """The clickable part a result's text sits in: the nearest clickable ancestor, else a
-    group at most 3 levels up; None (a page's own heading is no result)."""
-    for a in reversed(path):
-        if _kind(a) in _CLICKABLE:
-            return a
-    for a in list(reversed(path))[:3]:
-        if _kind(a) in _TILE_GROUPS:
-            return a
-    return None
-
-
-def results(root, title: str, prefer: str | None = None) -> list[Hit]:
-    """The results that fit the title, best first: a control's own name, or a text in
-    it (a tile's own name can be its data class's), its clickable tile the target.
-    Sidebar, suggestions, prices, sign-in and action buttons ("Play Ted Lasso") left
-    out; the one that played last time (prefer) first."""
-    hits: list[Hit] = []
-    seen = set()
-    for i, (c, _, path) in enumerate(_walk(root, skip=_skip_pane)):
-        kind = _kind(c)
-        if kind not in _CLICKABLE and kind != "TextControl":
-            continue
-        name = _name(c)
-        if not name or _NAV.match(name) or _MONEY.search(name) or _SIGNIN.search(name) \
-                or _PLAY.match(name) or _is_search_box(c):
-            continue
-        s = score(title, name)
-        if s < MIN_SCORE:
-            continue
-        target = c if kind in _CLICKABLE else _tile_of(path)
-        if target is None:
-            continue
-        key = (_kind(target), _rect(target), _name(target))
-        if key in seen:
-            continue
-        seen.add(key)
-        preferred = bool(prefer) and _words(_first_part(name)) == _words(
-            _first_part(prefer))
-        if preferred:
-            s += 0.5
-        hits.append(Hit(s, i, target, name, _offscreen(target)))
-        if preferred or (s >= 1.0 and not prefer and not hits[-1].offscreen):
-            break          # nothing can beat it: the rest of a big page isn't read
-    hits.sort(key=lambda h: (-h.score, h.offscreen, h.order))
-    return hits
 
 
 def page_buttons(root, before: frozenset = frozenset()) -> dict:
@@ -891,14 +572,6 @@ def page_buttons(root, before: frozenset = frozenset()) -> dict:
             out["play"], out["play_name"] = c, name
             break                 # its first Play is the one pressed; the rest can wait
     return out
-
-
-def _buttons_now(root) -> frozenset:
-    if root is None:
-        return frozenset()
-    return frozenset((_kind(c), _name(c), _rect(c)) for c, _, _ in _walk(root, skip=_skip_pane)
-                     if _kind(c) in ("ButtonControl", "HyperlinkControl",
-                                     "SplitButtonControl") and _name(c))
 
 
 # ---- the real world -------------------------------------------------------------------
@@ -1098,23 +771,6 @@ class Desktop:
         finally:
             user32.SetCursorPos(cursor.x, cursor.y)
 
-    def eyes_full_screen(self, hwnd: int) -> bool:
-        """The last try: the eyes click the player's full-screen button (paid, rare)."""
-        try:
-            from . import eyes
-            if eyes.get() is None:
-                return False
-            job = ("This is the Apple TV app playing a video. Make the video full screen: "
-                   "move the mouse over the video so its controls show, then click the "
-                   "full-screen button (top right of the video). Click nothing else.")
-            worked, _ = eyes.fallback(job, hwnd, what="Apple TV",
-                                      check=lambda: self.is_full(hwnd))
-            return bool(worked)
-        except Exception:
-            log.debug("apple tv: the eyes couldn't make it full screen", exc_info=True)
-            return False
-
-
 DESKTOP = Desktop()
 
 
@@ -1143,13 +799,6 @@ def _check(cancel) -> None:
 class Restricted(str):
     """A refusal the box shows red ("Restricted", rule 32; agent.is_refusal reads it)."""
     restricted = True
-
-
-def money_message(title: str, offer: str) -> Restricted:
-    what = f"{title} needs" if title else "That needs"
-    return Restricted(f"{what} buying, renting or a subscription on Apple TV (it offers "
-                      f"\"{offer}\"). I never pay or subscribe: its page is open if you "
-                      "want to do that yourself.")
 
 
 SIGN_IN_MSG = "Apple TV wants you to sign in. Do that there yourself, then ask me again."
@@ -1323,7 +972,7 @@ def play(d=None, cancel=None) -> object:
     """"Play / resume Apple TV": a paused Apple TV plays (its session, the player's Play,
     Space), checked. Nothing paused: open it (started if needed), then the player's Play
     or a Resume / Continue on screen, else "Which show or film?"."""
-    from .tools import Failed, Question
+    from .tools import Failed
     d = _desk(d)
     try:
         ss = d.sessions()
@@ -1365,8 +1014,7 @@ def play(d=None, cancel=None) -> object:
                 return Failed("Apple TV didn't start playing.",
                               [f"pressed {_name(btn)!r} on its page; nothing played"],
                               "not_started")
-        _ask_title(d)
-        return Question("Which show or film on Apple TV?")
+        return Failed("Apple TV is open, but nothing plays yet.")
     except _Stop:
         return STOPPED
 
@@ -1377,143 +1025,6 @@ def play_pause(d=None, cancel=None):
     if ss and any(s.playing for s in ss):
         return pause(d, cancel)
     return play(d, cancel)
-
-
-def _activate(d, hwnd: int, ctrl) -> bool:
-    """Open a result: its Invoke, else a click on it (a grid's tile often only selects
-    through UI Automation), scrolled into view first."""
-    if _invoke(ctrl):
-        return True
-    if _offscreen(ctrl):
-        _scroll_into_view(ctrl)
-    return d.click(hwnd, ctrl)
-
-
-def search(d, r: Ready, title: str, cancel=None) -> str | None:
-    """Type the title in Apple TV's search and send it. None when sent, else why not."""
-    from .tools import Failed
-    root = d.root(r.hwnd) or r.root
-    box, path = find_search_box(root) if root is not None else (None, ())
-    if box is None and root is not None:
-        nav = next((c for c, _, _ in _walk(root) if _kind(c) in _NAV_KINDS and
-                    re.match(r"(?i)^search$", _name(c))), None)
-        if nav is not None:
-            if not _invoke(nav) and not _select(nav):
-                d.click(r.hwnd, nav)
-            end = d.clock() + SEARCH_BOX_WAIT
-            while box is None and d.clock() < end:
-                _check(cancel)
-                d.sleep(0.2)
-                root = d.root(r.hwnd) or root
-                box, path = find_search_box(root)
-    if box is None:
-        return Failed("I couldn't find Apple TV's search box.",
-                      ["looked for its search box and the sidebar's Search; neither "
-                       "showed"], "no_search")
-    if not d.set_value(box, title):
-        return Failed(f"I couldn't type {title} into Apple TV's search.",
-                      ["its search box took no text through UI Automation"], "no_search")
-    d.sleep(0.15)
-    q = _query_button(path)
-    if q is not None and _invoke(q):
-        log.info("apple tv: searched %r (its search button)", title)
-        return None
-    if d.set_focus(box) and d.has_focus(box) and d.press(r.hwnd, "enter"):
-        # Enter only into the search box itself: a search, nothing else (a design rule).
-        log.info("apple tv: searched %r (Enter in its search box)", title)
-        return None
-    log.info("apple tv: typed %r; no search button and no focus for Enter", title)
-    return None                      # it may search as it's typed: the results tell
-
-
-def play_title(title: str, d=None, cancel=None, *, start: bool = True,
-               only_search: bool = False) -> object:
-    """"Play X on Apple TV": search, the best-fitting result, its Play / Resume, checked.
-    start False: its page only ("open X on Apple TV"). only_search: the results only.
-    Never a Buy / Rent / Subscribe / trial / sign-in control (a design rule)."""
-    from .tools import Failed
-    d = _desk(d)
-    title = clean_title(title)
-    if not _title_ok(title):
-        return play(d, cancel)
-    core = core_title(title)
-    try:
-        r = ensure_ready(d, cancel)
-        if r.hwnd:
-            d.bring_up(r.hwnd)
-        if not r.ready:
-            return _not_ready(r)
-        d.say("Searching Apple TV", core)
-        out = search(d, r, core, cancel)
-        if out is not None:
-            return out
-        if only_search:
-            return None
-        prefer = remembered(core)
-        end = d.clock() + (SEARCH_WAIT_COLD if r.cold else SEARCH_WAIT)
-        hits: list[Hit] = []
-        root = None
-        while True:
-            _check(cancel)
-            d.sleep(0.3)
-            root = d.root(r.hwnd)
-            hits = results(root, core, prefer) if root is not None else []
-            if hits or d.clock() >= end:
-                break
-        if not hits:
-            return Failed(f"I couldn't find {title} on Apple TV. Its search is open.",
-                          [f"searched Apple TV for {core!r}; no result's name fit it"])
-        pick = hits[0]
-        log.info("apple tv: %r -> result %r (score %.2f, %d fit)", core, pick.name,
-                 pick.score, len(hits))
-        d.say("Opening on Apple TV", pick.name)
-        before = _buttons_now(root)
-        if not _activate(d, r.hwnd, pick.target):
-            return Failed(f"I found {pick.name} on Apple TV but couldn't open it.",
-                          [f"result {pick.name!r} took neither Invoke nor a click"],
-                          "not_started")
-        if not start:
-            return None
-        end = d.clock() + DETAILS_WAIT
-        money_at = None
-        got = page_buttons(None)
-        while True:
-            _check(cancel)
-            d.sleep(0.3)
-            got = page_buttons(d.root(r.hwnd), before)
-            if got["play"] is not None:
-                break
-            if got["money"] or got["signin"]:
-                money_at = d.clock() if money_at is None else money_at
-                if d.clock() - money_at >= MONEY_SETTLE:
-                    break
-            if d.clock() >= end:
-                break
-        if got["play"] is None:
-            if got["money"]:
-                log.info("apple tv: %r offers only %r; refused (a design rule)", pick.name,
-                         got["money"])
-                return money_message(pick.name, got["money"])
-            if got["signin"]:
-                return Restricted(SIGN_IN_MSG)
-            return Failed(f"I opened {pick.name} on Apple TV but found no Play button.",
-                          [f"opened result {pick.name!r}; its page showed no Play / "
-                           "Resume / Continue"], "not_started")
-        btn, name = got["play"], got["play_name"]
-        d.say("Starting it", f"{pick.name}: {name}")
-        log.info("apple tv: pressing %r on %r", name, pick.name)
-        if not (_invoke(btn) or d.click(r.hwnd, btn)):
-            return Failed(f"I couldn't press Play on {pick.name}.",
-                          [f"{name!r} on {pick.name!r} took neither Invoke nor a click"],
-                          "not_started")
-        if not _wait_state(d, "Playing", wait=PLAY_WAIT, cancel=cancel):
-            return Failed(f"I pressed {name} on {pick.name}, but it didn't start.",
-                          [f"pressed {name!r} on {pick.name!r}; no Apple TV playback "
-                           "showed in Windows' media list or its sound"], "not_started")
-        learn(core, pick.name)
-        return None
-    except _Stop:
-        return STOPPED
 
 
 def _full_within(d, hwnd: int, want: bool, wait: float = FULL_WAIT) -> bool:
@@ -1531,7 +1042,7 @@ EXIT_KEYS = ("esc",)
 
 
 def full_screen(d=None, *, quiet: bool = False) -> str | None:
-    """The player's own full-screen button (Invoke), checked; then F11; then the eyes.
+    """The player's own full-screen button (Invoke), checked; then F11.
     Nothing pressed when it already is (it toggles). quiet: after a start (no
     "already")."""
     d = _desk(d)
@@ -1553,7 +1064,7 @@ def full_screen(d=None, *, quiet: bool = False) -> str | None:
         if d.front() == hwnd and d.press(hwnd, keys) and _full_within(d, hwnd, True):
             log.info("apple tv: full screen (%s)", keys)
             return None
-    if d.is_full(hwnd) or d.eyes_full_screen(hwnd):
+    if d.is_full(hwnd):
         return None
     return "Apple TV didn't go full screen."
 
@@ -1601,7 +1112,7 @@ def seek(op: str, seconds: int | None = None, d=None, cancel=None) -> str | None
         if done == presses:
             return None
         if done:
-            return STOPPED if _stopped(cancel) else None
+            return STOPPED if _stopped(cancel) else f"Apple TV skipped only {done * step} of {want} seconds."
     if d.front() != hwnd and not d.bring_up(hwnd):
         return "I couldn't bring Apple TV to the front."
     key = "right" if op == "forward" else "left"
@@ -1679,15 +1190,10 @@ def make_plan(op: str, title: str = "", seconds: int | None = None, *, tools=Non
                       timed(then_full_screen(lambda: play_pause(d, cancel), cfg, d)))
     if op == "pause":
         return T.Plan("Pause  ·  Apple TV", timed(lambda: pause(d, cancel)))
-    if op == "play_title":
-        return T.Plan(f"▶  Apple TV  ·  {title}", timed(then_full_screen(
-            lambda: play_title(title, d, cancel), cfg, d)))
-    if op == "open_title":
-        return T.Plan(f"Apple TV  ·  {title}",
-                      timed(lambda: play_title(title, d, cancel, start=False)))
-    if op == "search":
-        return T.Plan(f"Apple TV  ·  search {title}",
-                      timed(lambda: play_title(title, d, cancel, only_search=True)))
+    if title and op in ("play_title", "open_title", "search"):
+        def show():
+            return T.Failed(open_app(d, cancel) or f"Apple TV is open. {title} isn't looked up yet.")
+        return T.Plan(f"Apple TV  \u00b7  {title}", show)
     if op == "full_screen":
         return T.Plan("Apple TV  ·  full screen", timed(lambda: full_screen(d)))
     if op == "exit_full_screen":
@@ -1719,10 +1225,6 @@ def enable(cfg: dict | None = None, tools=None) -> None:
     if tools is not None:
         _TOOLS = tools
     _notes_on = True
-
-
-def stop() -> None:
-    _done_asking()
 
 
 COMMANDS = [

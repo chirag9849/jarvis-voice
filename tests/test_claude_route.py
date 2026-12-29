@@ -4,11 +4,9 @@ import sys
 import threading
 import types
 import unittest
-from types import SimpleNamespace
 from unittest import mock
 
 from jarvis import cloud_brain
-from jarvis.brain import Brain
 
 URL = "https://gateway.ai.cloudflare.com/v1/acct/gw/anthropic"
 
@@ -131,29 +129,6 @@ class RouteTest(unittest.TestCase):
         with self.assertRaises(Conn):
             b._create()
         self.assertEqual(f.calls, 0)
-
-    def test_empty_url_builds_no_second_client_and_the_old_client(self):
-        with mock.patch.object(Brain, "decide", lambda *a, **k: None), \
-                mock.patch.object(cloud_brain.spend, "paused", lambda *_: True):
-            b = cloud_brain.ClaudeBrain({"port": 0, "claude_timeout": 8.0})
-            b._start_claude()
-        self.assertEqual(len(self.made), 1)
-        self.assertIsNone(b.fallback_client)
-        self.assertEqual(self.made[0].kw, {"api_key": "sk-test", "timeout": 8.0,
-                                           "max_retries": 0})
-
-    def test_url_builds_second_client_with_connect_limit(self):
-        with mock.patch.object(Brain, "decide", lambda *a, **k: None), \
-                mock.patch.object(cloud_brain.spend, "paused", lambda *_: True):
-            b = cloud_brain.ClaudeBrain({"port": 0, "claude_timeout": 8.0,
-                                         "claude_fallback_url": URL})
-            b._start_claude()
-        direct, second = self.made
-        self.assertNotIn("base_url", direct.kw)
-        self.assertEqual(second.kw["base_url"], URL)
-        self.assertEqual(second.kw["api_key"], "sk-test")
-        self.assertEqual(second.kw["max_retries"], 0)
-        self.assertEqual((direct.kw["timeout"].total, direct.kw["timeout"].connect), (8.0, 3.0))
 
     def test_warm_up_uses_the_fallback(self):
         d, f = Client(err=Conn("blocked")), Client()

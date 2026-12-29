@@ -2,7 +2,7 @@
 周杰伦 on spotify" searched Spotify for just "by"). Nothing here opens or plays anything."""
 import unittest
 
-from jarvis import brain, browser, netflix_flow, playlists, quicklane, spotify, tools
+from jarvis import playlists, quicklane, spotify, tools
 
 NAMES = ["晴天 by 周杰伦", "तुम ही हो", "夜に駆ける", "봄날", "يا ليلي", "கண்ணான கண்ணே", "Beyoncé Halo", "Rosalía"]
 
@@ -26,13 +26,6 @@ class SaidTest(unittest.TestCase):
 
 
 class MatchTest(unittest.TestCase):
-    def test_names_are_not_emptied_or_cut(self):
-        for name in NAMES:
-            for squash in (spotify._key, playlists.key, browser._squash):
-                self.assertTrue(squash(name), (squash, name))
-        self.assertNotEqual(spotify._key("का"), spotify._key("की"))
-        self.assertNotEqual(netflix_flow._norm("का"), netflix_flow._norm("की"))
-        self.assertEqual(browser._words("晴天 MV"), ["晴天", "mv"])
 
     def test_accents_match_plain_spelling(self):
         self.assertEqual(spotify._words("Beyoncé"), spotify._words("beyonce"))
@@ -41,14 +34,6 @@ class MatchTest(unittest.TestCase):
     def test_top_songs_and_liked(self):
         self.assertEqual(tools.top_songs_of("周杰伦 top 5 songs"), ("周杰伦", 5))
         self.assertNotEqual(tools._plain("晴天 library"), "library")
-
-
-class BrainTest(unittest.TestCase):
-    def test_a_misheard_play_keeps_the_name(self):
-        for said, query in (("Place Beyoncé", "beyoncé"), ("Place तुम ही हो", "तुम ही हो")):
-            got = brain._class_fixes(said, said.lower(), "open_place", {"query": said},
-                                     "", False, False, {})
-            self.assertEqual(got, ("spotify_play", {"query": query}))
 
 
 class _Ctrl:

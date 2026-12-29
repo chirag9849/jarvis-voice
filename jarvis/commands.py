@@ -16,19 +16,25 @@ Match = tuple[str, dict]
 _LEAD = re.compile(r"^(?:(?:(?:hey|hi|ok|okay|a|hay|he|hei)\s+)?jarvis\b\s*|(?:hey|hi|ok|okay)\s+)?"
                    r"(?:please\s+|can you\s+|could you\s+)*")
 _TAIL = re.compile(r"\s+(?:please|now|for me)$")
+# Swearing after the order is no part of it (16 Dec 2026: Claude saved a rule instead of doing it).
+_SWEARING = re.compile(r"(?<=[.!?])(?:\s*\bf[u*][c*]k\w*[.!?,]*)+\s*$")
 _SAYS_JARVIS = r"(?:\s+jarvis)?"
 
 
 # One command asks this ~130 times for its two hearings (25 Dec 2026: 1.5 ms of the decision).
 @functools.lru_cache(1024)
 def normalize(text: str) -> str:
-    t = text.replace("﻿", "").lower().strip()
+    t = _SWEARING.sub("", text.replace("﻿", "").lower().strip())
     t = re.sub(r"[“”\"!?,.;:]+", " ", t)
     t = re.sub(r"\s+", " ", t).strip()
     t = _LEAD.sub("", t)
     for _ in range(2):
         t = _TAIL.sub("", t)
     return t.strip()
+
+
+def normalize_or_empty(text: str | None) -> str:
+    return normalize(text or "")
 
 
 _ITEM = r"(?:\s+(?:the\s+)?(?:song|track|video|one|music))?"
@@ -157,27 +163,6 @@ _TRACK = (rf"(?:(?:tell me|show me|let me know|check|track|tell me again) )?(?:"
           rf"|ab tak|tak|kiya|kiye))*"
           rf"){_SPEND_TAIL}")
 
-
-# "How much is local now" (design note, the confirm-and-train-local loop):
-# how much Jarvis decides on this PC without Claude (jarvis.learnlocal.progress_text).
-# Every phrase names local / locally / offline / the local model, or "without Claude":
-# "how much is a local train ticket" or "the local time" doesn't match.
-_LOCAL = r"(?:local|locally|offline|on (?:the|this|my) pc)"
-_LOCAL_TAIL = r"(?: model| brain| side| models)?"
-_LOCAL_PROGRESS = (
-    rf"(?:(?:tell me|show me|check|let me know) )?how much(?: of (?:it|this|that|jarvis|you|"
-    rf"the commands?|my commands?|the work|the decisions?))?(?: is| are| has| does| do| runs?|"
-    rf"gets?| got| can)?(?: been| be)?(?: running| run| decided| done| handled| moved| "
-    rf"shifted| going| answered| working| happening)?(?: to| on| by| in)?(?: the)? "
-    rf"{_LOCAL}{_LOCAL_TAIL}(?: (?:so far|already|yet))?"
-    rf"|how much (?:is|are|runs?|gets? done|is done|is decided|is handled|works?|can (?:you|"
-    rf"jarvis) do) without (?:claude|cloud|the cloud|claude api|the internet)"
-    rf"|(?:show |tell |give |check )?(?:me )?(?:the |my )?(?:local|offline)(?: model| brain| "
-    rf"learning)? (?:progress|status|report|stats|statistics)"
-    rf"|how (?:local|offline) (?:are we|is it|is jarvis|are you)"
-    rf"|how(?:'s|’s| is| s) the local (?:model|brain|learning) (?:doing|going|coming along)"
-    rf"|(?:kitna|kitni|kitne) (?:kaam )?(?:local|offline)(?: model)?(?: pe| par| mein| me)?"
-    rf"(?: (?:hai|he|hua|ho gaya|chal raha hai|chalta hai|hota hai))*")
 
 # The Guardian (sub-agent 01, design note: link the sub-agents to Jarvis): "what's
 # next", "what's on my plate today", "what did the Guardian do today" -> its answer in
@@ -410,10 +395,6 @@ RULES: list[tuple[str, Callable[[re.Match], Match]]] = [
     # last whatever number of days or last whatever number of commands on each API").
     (_TRACK, lambda m: ("spend", _spend_args(m.group(0)))),
 
-    # "How much is local now" (design note): the share of commands decided on
-    # this PC without Claude, and what's next to move (jarvis.learnlocal). Always on.
-    (_LOCAL_PROGRESS, lambda m: ("local_progress", {})),
-
     # The Guardian's answer (jarvis.guardian, design note). Always on, read-only.
     (_GUARDIAN, lambda m: _guardian(m.group(0))),
 
@@ -543,9 +524,9 @@ def allowed_while_playing(text: str):
 # The first two RULES (the PC itself: never; Jarvis: shut down) always apply. The rest
 # only in "rules" mode: the owner wants every command decided by the AI model for now
 # and logged, then hard-coded from real use (2026-11-17).
-SAFETY_RULES = 11            # the two above, the three Claude credit phrases, "resume
-#                              Claude / ElevenLabs", the spend tracker, "how much is
-#                              local now" (2026-11-18), the Guardian and the equity
+SAFETY_RULES = 10            # the two above, the three Claude credit phrases, "resume
+#                              Claude / ElevenLabs", the spend tracker,
+#                              the Guardian and the equity
 #                              agent (2026-11-19), Relay's pause / resume / stop
 #                              (2026-11-28)
 
@@ -576,23 +557,6 @@ def stop_in_request(text: str, word: str = STOP_WORD) -> bool:
     stem = word.lower().rstrip("e")
     stopish = [w for w in re.findall(r"[a-z]+", (text or "").lower()) if w.startswith(stem)]
     return any(w not in (stem + "or", stem + "ors") for w in stopish)
-
-
-# The fast lane (design note, "do 2": speed; rule 19 planned hard-coding the
-# common commands from the log): a plain "pause" / "stop" ("it", "the video" ...) skips
-# the model. In his log the model chose exactly this for 11 of 11 such commands, and it
-# took ~1.8 s each. The app also checks that one thing plays (with two, which one is the
-# model's call) and that both hearings say it.
-_FAST_PAUSE = re.compile(r"^(?:pause|stop)(?:\s+(?:it|this|that))?" + _ITEM + r"$")
-
-
-def fast_match(text: str, alt: str | None = None) -> Match | None:
-    """("media", {"action": "pause"}) for a plain pause, said by every hearing; else None."""
-    if not _FAST_PAUSE.match(normalize(text)):
-        return None
-    if alt and alt.strip() and not _FAST_PAUSE.match(normalize(alt)):
-        return None
-    return "media", {"action": "pause"}
 
 
 def match(text: str, mode: str = "rules") -> Match | None:

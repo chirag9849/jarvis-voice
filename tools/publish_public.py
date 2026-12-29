@@ -581,17 +581,6 @@ def scan_tree(root, checks):
     return found
 
 
-def scan_words(root, checks, allow=()):
-    """Old API kept for callers: list of finding texts for a folder. `checks` may be a Checks or a list of
-    (label, regex) pairs as the old tool used."""
-    if not isinstance(checks, Checks):
-        c = Checks()
-        c.regexes = list(checks)
-        c.allow = list(allow)
-        checks = c
-    return [msg for _k, msg in scan_tree(root, checks)]
-
-
 def scan_secrets(run, target, ignore_file=None, history=False):
     """gitleaks on a folder (history=False) or on every commit of a git repo (history=True).
 

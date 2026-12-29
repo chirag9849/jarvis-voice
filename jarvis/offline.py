@@ -1,5 +1,5 @@
-"""Claude can't decide (down, or the backup brain held back by a game): the plain requests
-the lanes on this PC know still work (2026-12-25: "pause" during a game got "Claude isn't
+"""Claude can't decide (down, out of credit, or none yet): the plain requests the lanes on this
+PC know still work (2026-12-25: "pause" during a game got "Claude isn't
 answering"; 11-13 Dec: "Open cinema", "Pause Netflix" lost because the hearings differed,
 which hands the choice to Claude). Scribe's words alone, whole sentences in fixed shapes
 only, nothing guessed."""
@@ -13,7 +13,18 @@ from . import commands, extras, fastlane, quicklane
 log = logging.getLogger("jarvis")
 
 # What may run with no AI: easy to undo and nothing to read or work out.
-_SIMPLE = {"primary_monitor", "audio_output", "phone_scene", "open_app"}
+_SIMPLE = {"primary_monitor", "audio_output", "phone_scene", "open_app", "volume", "brightness", "timer",
+           "tab_switch", "new_tab", "half_windows", "move_windows", "scroll", "spotify_resume"}
+
+
+def _simple(name: str | None, args: dict, text: str) -> bool:
+    action = str(args.get("action") or "")
+    if name in ("media", "fast_media"):         # a lone "Next." may be talk
+        return action in ("pause", "play") or len(text.split()) > 1
+    if name == "app_control":
+        return action not in ("other", "close_tab") or args.get("keys") == "ctrl+t"
+    return name in _SIMPLE or name == "window" and action != "close" or \
+        name == "open_place" and args.get("kind") == "folder"
 
 
 def _lanes(text: str):
@@ -32,10 +43,7 @@ def _one(text: str) -> tuple | None:
     except Exception:
         log.exception("the local lanes failed on %r", text)
         return None
-    if name in _SIMPLE or (name in ("media", "fast_media") and args.get("action") in ("pause", "play")) \
-            or (name == "window" and args.get("action") == "move"):
-        return name, args
-    return None
+    return (name, args) if _simple(name, args, text) else None
 
 
 def _same(hit: tuple) -> tuple:

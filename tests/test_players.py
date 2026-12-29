@@ -12,7 +12,7 @@ from unittest import mock
 
 import uiautomation
 
-from jarvis import appvolume, browser, control, eyes, fastlane, media, progress, tools
+from jarvis import appvolume, browser, control, fastlane, media, progress, tools
 from jarvis.fastlane import Item, State
 from jarvis.media import Session
 
@@ -530,109 +530,8 @@ class LaneTest(unittest.TestCase):
 
 # ---- Prime Video / JioHotstar: play, full screen ----------------------------------------
 
-class Clock:
-    def __init__(self):
-        self.t = 0.0
-
-    def monotonic(self):
-        return self.t
-
-    def sleep(self, s):
-        self.t += s
-
 
 class PlayerFullScreenTest(unittest.TestCase):
-    def run_full(self, site, title, url, full=False, takes=True, eyes_on=True,
-                 eyes_work=False, late=False):
-        w = World()
-        win = w.window(10, title, "brave.exe")
-        w.front = 10
-        w.full[10] = full
-        if not takes:
-            w.toggle[10] = (None, 0x01)                     # "f" does nothing
-        if late:
-            # "f" takes effect only after the check gave up once.
-            w.toggle[10] = (None, 0x01)
-            calls = {"n": 0}
-
-            def is_full(h):
-                calls["n"] += 1
-                if calls["n"] > 3:
-                    w.full[10] = True
-                return w.full.get(h, False)
-        clock = Clock()
-
-        def fallback(job, hwnd, check=None, page_ok=None, what=""):
-            fallback.page_ok = page_ok
-            if eyes_work:
-                w.full[10] = True
-            return bool(check()), eyes.Result(ok=eyes_work)
-        fallback.page_ok = None
-        with Patched(w.patches()), \
-                mock.patch.object(browser, "front_page",
-                                  return_value={"win": win, "url": url}), \
-                mock.patch.object(eyes, "get", return_value=object() if eyes_on else None), \
-                mock.patch.object(eyes, "fallback", side_effect=fallback) as fb, \
-                mock.patch.object(progress, "say"):
-            if late:
-                control._is_full.side_effect = is_full
-            out = browser.player_full_screen(site, sleep=clock.sleep, clock=clock.monotonic)
-        return out, w, fb, fallback.page_ok
-
-    def test_key_then_checked(self):
-        for site, title, url in (("prime", "Prime Video: The Boys - Brave",
-                                  "primevideo.com/detail/0ABC"),
-                                 ("hotstar", "Panchayat - Watch on JioHotstar - Brave",
-                                  "jiohotstar.com/in/shows/panchayat/1/watch"),
-                                 ("prime", "Watch The Boys | Prime Video - Brave",
-                                  "amazon.in/gp/video/detail/B0ABC")):
-            out, w, fb, _ = self.run_full(site, title, url)
-            self.assertIsNone(out, site)
-            self.assertEqual(w.keys(), ["f"], site)
-            fb.assert_not_called()
-
-    def test_already_full_is_never_toggled(self):
-        out, w, _, _ = self.run_full("prime", "Prime Video: The Boys - Brave",
-                                     "primevideo.com/detail/0ABC", full=True)
-        self.assertIsNone(out)
-        self.assertEqual(w.keys(), [])
-        out, w, _, _ = self.run_full("hotstar", "Panchayat - JioHotstar - Brave", "",
-                                     full=True)                 # address bar hidden
-        self.assertIsNone(out)
-        self.assertEqual(w.keys(), [])
-
-    def test_late_full_screen_is_not_pressed_again(self):
-        out, w, fb, _ = self.run_full("prime", "Prime Video: The Boys - Brave",
-                                      "primevideo.com/detail/0ABC", late=True)
-        self.assertIsNone(out)
-        self.assertEqual(w.keys(), ["f"])
-        fb.assert_not_called()
-
-    def test_eyes_when_the_key_does_nothing(self):
-        out, w, fb, page_ok = self.run_full("hotstar", "Panchayat - JioHotstar - Brave",
-                                            "hotstar.com/in/shows/panchayat/1/watch",
-                                            takes=False, eyes_work=True)
-        self.assertIsNone(out)
-        self.assertEqual(w.keys(), ["f", "f"])                   # two tries, never on full
-        self.assertIs(page_ok, browser.hotstar_page_ok)
-        out, w, fb, _ = self.run_full("prime", "Prime Video: The Boys - Brave",
-                                      "primevideo.com/detail/0ABC", takes=False,
-                                      eyes_on=False)
-        self.assertEqual(out, "Prime Video is playing, but I couldn't make it full screen.")
-        fb.assert_not_called()
-
-    def test_wrong_pages_are_never_keyed(self):
-        for site, title, url in (
-                ("prime", "Invincible | Prime Video - YouTube - Brave",
-                 "youtube.com/watch?v=1"),
-                ("prime", "Prime Video: Account - Brave", "primevideo.com/settings/account"),
-                ("prime", "Amazon.in Shopping - Brave", "amazon.in/s?k=lens"),
-                ("hotstar", "JioHotstar Subscribe - Brave", "jiohotstar.com/subscribe"),
-                ("hotstar", "WhatsApp - Brave", "web.whatsapp.com")):
-            out, w, fb, _ = self.run_full(site, title, url)
-            self.assertIsNotNone(out, (site, url))
-            self.assertEqual(w.keys(), [], (site, url))
-            fb.assert_not_called()
 
     def test_never_raises(self):
         with mock.patch.object(browser, "_site_in_front", side_effect=OSError("boom")), \
@@ -656,53 +555,6 @@ class PlaySessionTest(unittest.TestCase):
             if cmd == "play" and self.start_on_play:
                 self.state = "Playing"
             return True
-
-    def run_play(self, ms, key_starts=False, eyes_work=False):
-        s = Session("Brave", "Paused", "Prime Video: The Boys")
-        self.assertEqual(s.site, "prime video")
-        win = Win(10, "Prime Video: The Boys - Brave", "brave.exe")
-        keys = []
-
-        def press(w, vk):
-            keys.append(vk)
-            if key_starts:
-                ms.state = "Playing"
-            return True
-
-        def fallback(job, hwnd, check=None, page_ok=None, what=""):
-            fallback.job, fallback.page_ok = job, page_ok
-            if eyes_work:
-                ms.state = "Playing"
-            return bool(check()), eyes.Result(ok=eyes_work)
-        clock = Clock()
-        with mock.patch.object(browser, "show_session", return_value=win), \
-                mock.patch.object(browser, "_bring_up", return_value=True), \
-                mock.patch.object(browser, "_press_page_key", side_effect=press), \
-                mock.patch.object(browser.time, "sleep", side_effect=clock.sleep), \
-                mock.patch.object(browser.time, "monotonic", side_effect=clock.monotonic), \
-                mock.patch.object(eyes, "fallback", side_effect=fallback):
-            out = browser.play_session(ms, s)
-        return out, keys, fallback
-
-    def test_windows_play_works(self):
-        ms = self.MS()
-        out, keys, _ = self.run_play(ms)
-        self.assertIsNone(out)
-        self.assertEqual(ms.done, ["play"])
-        self.assertEqual(keys, [])
-
-    def test_its_own_key_is_space_not_youtubes_k(self):
-        ms = self.MS(start_on_play=False)
-        out, keys, _ = self.run_play(ms, key_starts=True)
-        self.assertIsNone(out)
-        self.assertEqual(keys, [0x20])
-
-    def test_eyes_on_its_own_pages(self):
-        ms = self.MS(start_on_play=False)
-        out, keys, fb = self.run_play(ms, eyes_work=True)
-        self.assertIsNone(out)
-        self.assertIs(fb.page_ok, browser.prime_page_ok)
-        self.assertIn("Prime Video", fb.job)
 
     def test_show_session_finds_the_site_tab(self):
         tab = mock.Mock()

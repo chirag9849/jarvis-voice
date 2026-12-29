@@ -109,30 +109,6 @@ class Commands(unittest.TestCase):
             self.assertIsNone(match(said), said)
 
 
-class ModelSanity(unittest.TestCase):
-    def test_contact_not_said_is_dropped(self):
-        from jarvis.brain import sanity_check
-        self.assertEqual(sanity_check("read me my latest messages", "whatsapp_open",
-                                      {"contact": "Mom"}), ("whatsapp_open", {}))
-        self.assertEqual(sanity_check("check what rohan sent", "whatsapp_open",
-                                      {"contact": "Rohan"}), ("whatsapp_open", {"contact": "Rohan"}))
-
-    def test_channel_without_video_asks(self):
-        from jarvis.brain import sanity_check
-        tool, args = sanity_check("play a sidemen video", "youtube_play",
-                                  {"query": "Sidemen", "newest": True})
-        # Vague: checks the open Brave tabs first, then asks which one (tools._video).
-        self.assertEqual((tool, args["vague"]), ("video", True))
-        self.assertIn("sidemen", args["query"].lower())
-        self.assertEqual(sanity_check("play the latest sidemen video", "youtube_play",
-                                      {"query": "Sidemen", "newest": True})[0], "youtube_play")
-
-    def test_skip_means_next(self):
-        from jarvis.brain import sanity_check
-        self.assertEqual(sanity_check("skip this song", "media", {"action": "previous"}),
-                         ("media", {"action": "next"}))
-
-
 class Validation(unittest.TestCase):
     def test_unknown_tool_rejected(self):
         with self.assertRaises(ToolError):

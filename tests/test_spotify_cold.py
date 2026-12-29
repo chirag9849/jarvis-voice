@@ -18,7 +18,6 @@ import threading
 import unittest
 import urllib.parse
 from contextlib import contextmanager
-from types import SimpleNamespace
 from unittest import mock
 
 from jarvis import spotify, tools, winfocus
@@ -420,22 +419,6 @@ class StopTest(Base):
         self.assertLess(w.t, 3.6)
         self.assertEqual(w.search_links(), [])
 
-    def test_the_tool_binds_its_stop_and_stays_quiet_when_stopped(self):
-        t = tools.Tools.__new__(tools.Tools)
-        t.cancel = threading.Event()
-        with mock.patch.object(spotify, "play", side_effect=spotify.Stopped("stopped")), \
-                mock.patch.object(tools, "_spotify_eyes",
-                                  side_effect=AssertionError("eyes after a stop")):
-            self.assertIsNone(t._spotify_play("Sexy Magic").run())
-        self.assertIs(spotify._stop, t.cancel)
-        for name, plan in (("resume", t._spotify_resume()), ("play_liked", t._spotify_liked()),
-                           ("play_nth", t._pick_song(2)), ("play_top", t._spotify_top("X"))):
-            with mock.patch.object(spotify, name, side_effect=spotify.Stopped("stopped")), \
-                    mock.patch.object(tools, "_spotify_eyes",
-                                      side_effect=AssertionError("eyes after a stop")), \
-                    mock.patch("jarvis.progress.say"):
-                self.assertIsNone(plan.run(), name)
-
     def test_an_unset_stop_changes_nothing(self):
         spotify.bind_stop(threading.Event())
         w = World(draw_after=4.0)
@@ -497,7 +480,7 @@ class OpenTest(Base):
                 mock.patch.object(winfocus, "bring_up", return_value=True) as up, \
                 mock.patch.object(tools.subprocess, "Popen",
                                   side_effect=AssertionError("a second start")), \
-                mock.patch.object(spotify, "wait_opened", side_effect=lambda s=None: real(
+                mock.patch.object(spotify, "wait_opened", side_effect=lambda s=None, page=True: real(
                     s, sleep=w.sleep, clock=w.now)):
             out = tools.Tools._launch_app(self.APP, stop)
         return out, up

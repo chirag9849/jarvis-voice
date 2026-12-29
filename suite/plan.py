@@ -195,9 +195,10 @@ def build_plan(parts: list, layout: Layout, platform: str, selected=None, friend
             steps += option_steps(p, opt, layout, platform, "add")
         if p.at_sign_in:
             if platform == "windows":
-                if friend:
+                if friend or p.source:
                     # Friend mode: the task asks Nova to start the part, so a cancelled or lapsed invite keeps it
-                    # off at sign-in too (Nova's start refuses then). Open mode starts the part itself.
+                    # off at sign-in too (Nova's start refuses then). A part that names its repository goes the same
+                    # way, so Nova can say that a newer release is here (notice.py). Any other part starts itself.
                     argv, cwd = suite_argv(python_exe, layout, "start", p.id), str(layout.root)
                 else:
                     argv, cwd = resolve_argv(p, p.start, layout, platform), folder

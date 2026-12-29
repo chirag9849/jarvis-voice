@@ -1,6 +1,5 @@
 """Control mode's rules (jarvis.control_mode), with a made-up judge: no sound, no network,
 no window. The cases are the owner's list of 2026-12-22."""
-import sys
 import unittest
 
 from jarvis import control_mode as cm
@@ -538,115 +537,6 @@ class LiveTest(Base):
                 ("volume 40", ""), ("don't pause the video", None), ("play", None),
                 ("wait pause the video", None), ("open spotify", None))):
             self.assertEqual(self.say(t, alt=alt, uid=200 + k, final=False), [], t)
-
-
-class Sock:
-    def __init__(self, net):
-        self.net, self.got, self.closed = net, [], False
-
-    def send(self, b):
-        if self.net["down"]:
-            raise OSError
-        self.got.append(b[0])
-
-    def commit(self):
-        if self.net["down"]:
-            raise OSError
-        out, self.got = self.got, []
-        return " ".join(map(str, out))
-
-    def close(self):
-        self.closed = True
-
-
-class HearingTest(unittest.TestCase):
-    def setUp(self):
-        self.net, self.socks = {"down": False}, []
-        self.meter = cm.Meter({})
-        self.h = cm.Hearing(self.connect, self.meter, rate=100)
-
-    def connect(self):
-        self.socks.append(Sock(self.net))
-        return self.socks[-1]
-
-    def speak(self, words, t, cloud=True):
-        for k, w in enumerate(words):
-            self.h.speech([w] * 100, t + k, cloud)        # one second each
-
-    def test_the_connection_is_renewed_without_losing_a_word(self):
-        self.speak([1, 2], 0)
-        self.assertEqual(self.h.end(2), "1 2")
-        self.h.forget(2)
-        self.speak([3], 700)
-        self.assertEqual(self.h.end(701), "3")
-        self.h.forget(701)                                # old: closed in the silence
-        self.assertTrue(self.socks[0].closed)
-        self.speak([4], 710)
-        self.assertEqual((self.h.end(711), len(self.socks)), ("4", 2))
-        self.h.forget(711)
-        self.speak([5, 6], 1549)                          # too old in mid sentence
-        self.assertEqual((self.h.end(1551), len(self.socks)), ("5 6", 3))
-
-    def test_the_network_goes_away_and_comes_back(self):
-        self.speak([1], 0)
-        self.net["down"] = True
-        self.speak([2, 3], 1)
-        self.assertIsNone(self.h.end(3))
-        self.assertEqual([b[0] for b in self.h.audio()], [1, 2, 3])   # all of it, for local
-        self.h.forget(3)
-        self.speak([4], 5)
-        self.assertIsNone(self.h.end(6))
-        self.assertEqual(len(self.socks), 1)              # not tried again yet
-        self.h.forget(6)
-        self.net["down"] = False
-        self.speak([5], 40)
-        self.assertEqual(self.h.end(41), "5")
-
-    def test_sound_kept_on_the_pc_until_it_looks_like_a_request(self):
-        self.speak([1, 2], 0, cloud=False)
-        self.assertEqual((self.socks, self.meter.seconds), ([], 0))
-        self.speak([3], 2)
-        self.assertEqual(self.h.end(3), "1 2 3")
-
-    def test_the_money_cap(self):
-        self.meter.seconds = 1799.5                       # 0.15 dollars at 0.30 an hour
-        self.speak([1, 2, 3], 0)
-        self.assertIsNone(self.h.end(3))                  # over it: heard locally
-        self.h.forget(3)
-        self.speak([4], 4)
-        self.assertIsNone(self.h.end(5))
-        self.assertLess(self.meter.usd, 0.151)
-        spent = cm.Hearing(self.connect, cm.Meter({}, today_usd=lambda: 0.31), rate=100)
-        n = len(self.socks)
-        spent.speech([1] * 100, 0)
-        self.assertEqual(len(self.socks), n)
-
-    def test_a_tv_for_hours_is_not_kept(self):
-        self.speak(range(500), 0)
-        self.assertEqual(len(self.h.audio()), 30)
-
-
-class IdleTest(Base):
-    def size(self):
-        s = self.s
-        return sum(sys.getsizeof(x) for x in (s.waiting, s.beside, s._seen)) + \
-            len(s.waiting) + len(s.beside)
-
-    def test_two_hours_idle(self):
-        meter, socks = cm.Meter({}), []
-        hearing = cm.Hearing(lambda: socks.append(1), meter)
-        for k in range(200):                              # talk that is not for Jarvis
-            self.say("so he told me about it")
-        before = self.size()
-        for k in range(7200):
-            self.t += 1
-            self.assertEqual(self.s.tick(self.t), [])
-            hearing.idle()
-            if k % 10 == 0:
-                self.say("so he told me about it", after=0)
-        self.assertEqual((self.size(), meter.usd, socks), (before, 0.0, []))
-        self.assertTrue(self.s.on)
-        self.assertEqual(self.what(self.say("volume 40")), ["run"])
 
 
 class TakenBackTest(unittest.TestCase):

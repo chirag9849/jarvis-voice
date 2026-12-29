@@ -115,16 +115,7 @@ def match(text: str, alt: str | None = None) -> tuple[str, dict] | None:
 # ---- Windows and Office (tests replace WORLD) --------------------------------------------
 
 class World(_Win32):
-    """foreground / pid_of / exe_of are jarvis.scroll's."""
-
-    def title(self, hwnd: int) -> str:
-        import ctypes
-        from ctypes import wintypes
-        u = ctypes.WinDLL("user32")
-        u.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-        buf = ctypes.create_unicode_buffer(1024)
-        u.GetWindowTextW(hwnd, buf, 1024)
-        return buf.value
+    """foreground / pid_of / exe_of / title are jarvis.scroll's."""
 
     def com_start(self) -> None:
         import comtypes

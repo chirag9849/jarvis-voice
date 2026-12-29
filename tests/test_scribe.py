@@ -190,7 +190,7 @@ class WhichHearingWins(ListenerBase):
         lis._finish(tone(), "open things", self.make_app(sc), "Open think school.")
         text, meta = self.handled[0]
         self.assertEqual(text, "Open things school on YouTube.")
-        self.assertEqual(meta["alt"], "Open think cool on YouTube.")       # Parakeet
+        self.assertEqual(meta["alt"], "Open think school.")                # no backup: Whisper has it
         row = self.rows()[0]
         self.assertTrue(row["scribe_late"])
         self.assertEqual(row["hearing"], "whisper")
@@ -224,14 +224,14 @@ class WhichHearingWins(ListenerBase):
         self.assertEqual(no_key.session.posts, [])
         self.assertNotIn("hearing: scribe", self.logs.text())
 
-    def test_without_whisper_scribe_still_wins_over_parakeet(self):
+    def test_without_whisper_scribe_wins_and_no_backup_is_asked(self):
         sc = self.make_scribe(FakeSession())
         lis = self.make_listener()
         app = self.make_app(sc, whisper=SimpleNamespace(ready=False, cfg={}))
         lis._finish(tone(), "open things", app, "Open think school.")
         text, meta = self.handled[0]
         self.assertEqual(text, "Open Think School on YouTube.")
-        self.assertEqual(meta["alt"], "Open think cool on YouTube.")
+        self.assertEqual(meta["alt"], "Open think school.")
 
     def test_hindi_letters_from_scribe_go_where_the_hindi_pass_goes(self):
         said = "सीधे मौत का गाना play करो"
@@ -266,6 +266,17 @@ class WhichHearingWins(ListenerBase):
         lis._finish(tone(), "play the", app, "Play the angry jinx video")
         self.assertEqual(self.handled[0][0], "Play the Angry Ginge video.")
 
+    def test_the_name_that_is_on_this_pc(self):
+        """28 Dec 2026: no hearing had the app's name, together they did. The other hearing stays the second one."""
+        from jarvis import quicklane, vocab
+        for on, want in ((True, "Open Inkscape"), (False, "Open ink skip.")):
+            with self.subTest(on=on), mock.patch.object(vocab, "_enabled", on), \
+                    mock.patch.object(quicklane, "_NAMES", lambda: ["Inkscape", "Notepad"]):
+                sc = self.make_scribe(FakeSession(lambda n: Resp(body={"text": "Open ink skip."})))
+                app = self.make_app(sc, whisper=FakeWhisper("Open in cape."))
+                self.make_listener(parakeet="open inks cave")._finish(tone(), "open", app, "open inks cave")
+                self.assertEqual((self.handled[0][0], self.handled[0][1]["alt"]), (want, "Open in cape."))
+
     def test_made_up_or_empty_scribe_text_is_not_used(self):
         for said in ("", "Thank you.", "(music)"):
             with self.subTest(said=said):
@@ -277,6 +288,22 @@ class WhichHearingWins(ListenerBase):
 
 
 # ------------------------------------------------------------------ what is sent
+class HindiAfterAnOrder(unittest.TestCase):
+    """28 Dec 2026: an English order and then Hindi talk: Whisper's guess at all of it was the main hearing."""
+
+    def pick(self, whisper, parakeet, cloud):
+        return scribe.choose(cloud, (whisper, parakeet), {"whisper": whisper, "parakeet": parakeet}).text
+
+    def test_the_hearing_that_has_the_order(self):
+        order = "Make second monitor my primary monitor."
+        self.assertEqual(self.pick("I am a second monitor, my friend.", order, order + " \u092d\u093e\u0908"), order)
+
+    def test_a_part_of_it_does_not_win(self):
+        whole = "Where is it? Move my notes to monitor two."
+        self.assertEqual(self.pick(whole, "Move my notes to monitor two.",
+                                   "\u0915\u0939\u093e\u0901? Move my notes to monitor two."), whole)
+
+
 class WhatIsSent(ListenerBase):
     def test_request_format_and_keyterms_from_memory_names(self):
         session = FakeSession()
@@ -367,6 +394,19 @@ class Failures(Base):
         self.assertEqual(sc._strikes, 0)
         self.assertIn("Whisper alone for 120 s", self.logs.text())
         self.assertIn("answering in time again", self.logs.text())
+
+    def test_no_connection_rests_only_ten_seconds(self):
+        now = [100.0]
+        refused = OSError(10013, "blocked", None, 10013)
+        for error, rest in ((lambda sc: sc.handshake_error(refused), 10), (lambda sc: scribe.ScribeError("late"), 120),
+                            (lambda sc: sc.handshake_error(mock.Mock(response=mock.Mock(status_code=401, body=b"{}"))), 120)):
+            sc = scribe.Scribe(dict(CFG, cloud_rest=120), key=KEY, session=FakeSession(), clock=lambda: now[0])
+            for _ in range(scribe.STRIKES):
+                sc.outcome(False, error(sc))
+            now[0] += rest - 1
+            self.assertFalse(sc.available())
+            now[0] += 2
+            self.assertTrue(sc.available())
 
     def test_refused_keyterms_are_dropped_from_then_on(self):
         def answer(n):

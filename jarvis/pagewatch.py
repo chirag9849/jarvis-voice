@@ -34,7 +34,7 @@ from urllib.parse import urljoin, urlsplit
 from . import summarize as S
 from . import titlemask
 from .askpage import Answer
-from .config import DATA_DIR
+from .config import DATA_DIR, save_json
 from .phone_brain import links
 
 log = logging.getLogger("jarvis.pagewatch")
@@ -416,13 +416,8 @@ def _save() -> None:
     with _lock:
         if not _on:                  # shut down empties the list in memory, never the file
             return
-        data = json.dumps({"pages": _pages, "notes": _notes}, ensure_ascii=False)
         try:
-            p = Path(FILE)
-            p.parent.mkdir(parents=True, exist_ok=True)
-            tmp = p.with_suffix(".tmp")
-            tmp.write_text(data, encoding="utf-8")
-            tmp.replace(p)
+            save_json(Path(FILE), {"pages": _pages, "notes": _notes}, None)
         except OSError as e:
             log.warning("pagewatch: couldn't save its list (%s)", type(e).__name__)
 

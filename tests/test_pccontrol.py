@@ -312,6 +312,9 @@ class FakeBt:
 
     def send(self, f, prop):
         self.sent.append((f, prop))
+        for d in self.devs:
+            if prop == pc.KSPROPERTY_ONESHOT_DISCONNECT and f in d["filters"]:
+                d["connected"] = False
         return True
 
 

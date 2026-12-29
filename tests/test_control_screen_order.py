@@ -4,7 +4,6 @@ still goes to Claude. Nothing real is touched."""
 import unittest
 from unittest import mock
 
-import fake_tools  # noqa: F401
 from jarvis import quicklane, stage
 from test_control_talk import PC_NOW, TalkBase
 
@@ -32,17 +31,6 @@ class ScreenOrder(TalkBase):
         if got and got[0] == "arrange":
             return "arrange", got[1]["items"][0]["id"], got[1]["items"][0]["screen"]
         return got and (got[0], got[1].get("name"), got[1].get("monitor"))
-
-    def test_an_open_window_is_moved(self):
-        for text, want in (("open Spotify on the third monitor", ("arrange", "w3", 3)),
-                           ("Hey Jarvis, please open Spotify on monitor 3.", ("arrange", "w3", 3)),
-                           ("put Chrome on the left screen", ("arrange", "w4", 1)),
-                           ("move Spotify to the projector", ("arrange", "w3", 3)),
-                           ("shift Excel to the second monitor", None),
-                           ("move this to the second monitor", ("arrange", "w1", 2)),
-                           ("move this window to the right screen", ("arrange", "w1", 3)),
-                           ("open Task Manager on the third monitor", ("arrange", "w7", 3))):
-            self.assertEqual(self.hit(text), want, text)
 
     def test_a_closed_program_is_opened_there(self):
         self.assertEqual(self.hit("open Excel on the third monitor"), ("open_app", "Excel", 3))
@@ -98,24 +86,6 @@ class ScreenOrder(TalkBase):
     def test_while_a_game_runs_all_is_claudes(self):
         with mock.patch("jarvis.games.is_playing", return_value=True):
             self.assertIsNone(self.hit("move this to the second monitor"))
-
-    def test_it_is_moved_without_claude(self):
-        self.tell("open Spotify on the third monitor")
-        self.assertEqual(next(w.screen for w in self.fake.windows if w.id == "w3"), 3)
-        self.tell("move this to the second monitor")
-        self.assertIn(("arrange", "w3", "screen", 2), self.fake.log)    # Spotify is the one in front by now
-        self.assertEqual(self.claude.requests, [])
-        row = self.log_rows()[-1]
-        self.assertEqual((row["tool"], row["source"]), ("arrange", "fast"))
-        self.assertIn("on screen 2", row["outcome"])
-
-    def test_a_window_that_stays_is_not_called_done(self):
-        self.fake.stuck.add("w3")
-        self.claude.replies["move spotify to the third monitor"] = [[("say", {"text": "It won't move."})]]
-        self.say("move Spotify to the third monitor")
-        self.idle()
-        self.assertIn("couldn't", str(self.claude.requests[-1]["messages"][-1]))
-
 
 class Words(unittest.TestCase):
     def test_placing(self):

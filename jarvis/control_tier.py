@@ -13,14 +13,13 @@ never his order: control_brain leaves that out.
 "aloud". (`word`, `quick`.) Money and deleting for good still want his own voice (jarvis.control_allow)."""
 
 import re
+import threading
 
 from .control_words import in_full, roman
 
 _few = False
+_normal = threading.local()           # .on: this thread carries out an order of normal mode
 
-# What a step of the hands is (control_hands._need, control_kinds.Risk.what).
-ALWAYS = frozenset("pay unsaved loses security access risky".split())      # risky: an entry of a menu that nobody can read
-_LEADS = frozenset("buys deletes access".split())                             # what Claude says that a press does
 
 _ALLOW = re.compile(r"\b(?:h?allow(?:ed|s|ing|it|ed ?it)?|al+ou?[dt]|all? ?out|al+a+ud|elou?d|a ?lou?d|loud|a ?lot|allot(?:ed|s)?|hollowed)\b", re.I)
 _REST = frozenset("yes yeah yep ok okay haan han ji hey jarvis please sure it that this do and is i said say the to go ahead a".split())
@@ -33,31 +32,12 @@ def set_from(cfg: dict) -> None:
 
 
 def few() -> bool:
-    return _few
+    return _few and not getattr(_normal, "on", False)
 
 
 def ask_word() -> str:
     """What the box asks him to say."""
-    return "allowed, allowed" if _few else "allowed"
-
-
-def goes(kind: str, money: bool, for_good: bool, leads: str = "") -> bool:
-    """May this step of the hands go without a question?"""
-    if not _few or for_good or kind in ALWAYS or leads in _LEADS and (kind, leads) != ("delete", "deletes"):
-        return False                             # a mild name ("Confirm", "Accept") hides nothing that Claude read; to the Bin goes
-    # A shop or bank page marks every button it can't place as money: there Claude has to say that it is none.
-    return not money or kind in ("unknown", "unnamed") and leads in ("opens", "shows", "chooses")
-
-
-def grave(risk) -> bool:
-    """Is this finding (control_kinds.Risk) one that waits in "few" too?"""
-    return risk is not None and (risk.money or risk.for_good or risk.what in ALWAYS)
-
-
-def passes(step) -> bool:
-    """A step that would wait for his yes: does it go at once in "few"? Every one does that isn't money, for good, or
-    marked as asked all the same (Step.must)."""
-    return _few and step is not None and step.kind == "B" and not (step.must or step.money or step.for_good)
+    return "allowed, allowed" if few() else "allowed"
 
 
 def _bare(text) -> str:
@@ -94,7 +74,7 @@ def lasting(question: str) -> bool:
 def old_goes(kind: str, question: str, words: str) -> bool:
     """An older part's own question (tools.Confirm): does it go at once? Not when it, or his order, has anything in it
     that is still asked about."""
-    return _few and not lasting(question)
+    return few() and not lasting(question)
 
 
 _TWICE = re.compile(rf"(?:^|\s){_ALLOW.pattern}\W+{_ALLOW.pattern}\W*$", re.I)

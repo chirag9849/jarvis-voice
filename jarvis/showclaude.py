@@ -23,6 +23,8 @@ import re
 import struct
 import time
 
+from .extras import cancelled
+
 log = logging.getLogger("jarvis.showclaude")
 
 ACTIONS = frozenset({"show_claude", "what_is_this"})
@@ -206,13 +208,6 @@ def plan(name: str, args: dict | None = None):
 
 # ---- the run -----------------------------------------------------------------------------
 
-def _cancelled() -> bool:
-    try:
-        return bool(_hooks is not None and _hooks.cancelled())
-    except Exception:
-        return False
-
-
 def _refused(text: str):
     from .typer import Restricted
     return Restricted(text)
@@ -376,7 +371,7 @@ def _paste(w, hwnd: int, seq: int) -> str | None:
     box = _message_box(w, hwnd)
     if box is None:
         return NO_BOX
-    if _cancelled():
+    if cancelled(_hooks):
         return None
     now = w.focused()
     front = w.foreground()
@@ -436,7 +431,7 @@ def what_is_this():
     w = WORLD
     with _com():
         w.prepare()
-        if _cancelled():
+        if cancelled(_hooks):
             return ""
         front = w.foreground()
         if not front or w.is_shell(front) or w.info(front).get("pid") == os.getpid():
@@ -445,7 +440,7 @@ def what_is_this():
         img, why = _picture(w, rect, [(rect, front)], look_only=True)
     if img is None:
         return why
-    if _cancelled():
+    if cancelled(_hooks):
         return ""
     summarize._say("Looking at the window")
     try:
@@ -461,7 +456,7 @@ def _run(w, what: str, spec: str):
     w.prepare()
     if w.gaming():
         return GAME
-    if _cancelled():
+    if cancelled(_hooks):
         return ""
     front = w.foreground()
     if front and (w.is_shell(front) or w.info(front).get("pid") == os.getpid()):
@@ -484,7 +479,7 @@ def _run(w, what: str, spec: str):
     img, why = _picture(w, rect, targets)
     if img is None:
         return why
-    if _cancelled():
+    if cancelled(_hooks):
         return ""
     kind = w.clip_kind()                        # "empty" / "text" / "private" / "other"
     text = w.clip_text() if kind == "text" else ""
@@ -508,7 +503,7 @@ def _run(w, what: str, spec: str):
     if not w.bring_up(hwnd):
         return NOT_FRONT + ON_CLIPBOARD
     w.sleep(float(_cfg["settle_s"]))
-    no = None if _cancelled() else _paste(w, hwnd, seq)
+    no = None if cancelled(_hooks) else _paste(w, hwnd, seq)
     if no is None:
         put_back()              # "terminate" before the paste: nothing pasted, his copy back
         return ""

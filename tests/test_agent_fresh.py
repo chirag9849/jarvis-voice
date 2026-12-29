@@ -42,7 +42,7 @@ class FreshTest(Base):
         self.assertFalse(r.get("is_error"))
         self.assertIn("NOT done", r["content"][0]["text"])
         self.assertEqual(r["content"][1]["type"], "image")       # a fresh look with it
-        self.assertTrue(res.as_tuple()[0])
+        self.assertTrue((res.done, res.message)[0])
 
     def test_a_moved_window_is_not_clicked(self):
         d = FakeDesktop()

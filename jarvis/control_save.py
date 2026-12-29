@@ -92,19 +92,5 @@ def without(text) -> str:
     return " ".join(out)
 
 
-# The whole of "don't save it", in the words of either language, and nothing more.
-_ONLY_LOSE = re.compile(
-    r"(?<!\w)(?:(?:do )?not (?:save|sev)|without (?:saving|save)|no saving|discard|lose|(?:bina|bagair|baghair) (?:save|sev)(?: (?:kiye|kiya|kie|kare|karke|kar))?|"
-    r"(?:save|sev) (?:mat|nahi|nahin|na) (?:kar|karo|karna|kardo)|mat (?:save|sev) (?:kar|karo|karna))"
-    r"(?: (?:it|them|this|that|isko|usko|(?:the |my |any |all )*(?:changes|edits)))?(?= |$)")
-
-
-def beside(text) -> str | None:
-    """What he says next to "don't save", as it is: "i will do it" is no order to close. None: he doesn't say that."""
-    said = " ".join(in_full(text))
-    rest = _ONLY_LOSE.sub(" ", said)
-    return None if rest == said else " ".join(rest.split())
-
-
 _FOR_IT = _set("""need needed needs want do does will would i you to it them the any my is am are there for of with about worry care press click tap
 hit choose just karne karna karane kiye kiya kie kare kar karo ki ka ko hai zaroorat zarurat jarurat zaroori anything these this that keep""")

@@ -40,8 +40,8 @@ class SiblingImportTest(unittest.TestCase):
                         bad.append((f, n.module))
         self.assertEqual(bad, [])
 
-    def test_backup_brain_loads_as_a_package_module(self):
-        out = subprocess.run([sys.executable, "-m", "unittest", "tests.test_backup_brain"],
+    def test_a_test_module_loads_as_a_package_module(self):
+        out = subprocess.run([sys.executable, "-m", "unittest", "tests.test_answers"],
                              cwd=ROOT, capture_output=True, text=True, timeout=300)
         self.assertEqual(out.returncode, 0, out.stderr[-2000:])
 

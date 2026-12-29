@@ -31,7 +31,7 @@ never waits more than the budget (BUDGET_S, 0.15 s): late tabs make a partial sn
 The actions (`browser_op`, `window_op`) reuse jarvis.wincontrol's code paths (its WORLD:
 select, bring up, full screen, key presses checked against the window in front, the
 close Confirm and its refusals: never Jarvis, File Explorer / the desktop, Windows' own
-parts, a game). Closing returns tools.Confirm kind "close" (rule 6: "allowed, allowed").
+parts, a game). Closing returns tools.Confirm kind "close" (rule 6: "allowed, allowed"; one tab goes at once).
 Every Windows / Brave call here is in `_World` (`WORLD`); tests pass fakes.
 """
 from __future__ import annotations
@@ -51,14 +51,12 @@ log = logging.getLogger("jarvis.livestate")
 
 BUDGET_S = 0.15            # the longest a command waits for the snapshot
 NAMES_S = 0.3              # the longest a look waits for the browser windows' names (a command: NAMES_SHARE of its budget)
-NAMES_SHARE = 0.4
 MAX_AGE_S = 60.0           # an id older than this never resolves
 TEXT_MAX = 1500            # characters of the block in Claude's request
 TAB_TITLE_MAX = 56
 WIN_TITLE_MAX = 44
 MAX_WINDOWS = 14
 KEEP = 8                   # snapshots kept for resolving (parallel Claude calls)
-ID_TOOLS = ("browser", "window_ctl")   # the tools whose args get the snapshot's id
 
 HEADER = ("Open now. The open Brave tabs and windows are listed with ids; to switch, "
           "close, reload a tab or focus / move / close a window, use browser / window_ctl "
@@ -156,12 +154,6 @@ class Snapshot:
     def text(self, limit: int = TEXT_MAX) -> str:
         return render(self, limit)
 
-    def resolve_tab(self, tab_id: str, world=None):
-        return _resolve_tab(self, tab_id, world or WORLD)
-
-    def resolve_window(self, window_id: str, world=None):
-        return _resolve_window(self, window_id, world or WORLD)
-
 
 def _norm_id(value, prefix: str) -> str:
     v = re.sub(r"[^a-z0-9]", "", str(value or "").lower())
@@ -184,46 +176,12 @@ def keep(snap: Snapshot) -> None:
             _RECENT.popitem(last=False)
 
 
-def find(snap_id: str | None = None) -> Snapshot | None:
-    """The snapshot with that id (any age; callers check fresh()), or with no id the
-    newest one kept."""
-    with _RECENT_LOCK:
-        if snap_id:
-            return _RECENT.get(str(snap_id))
-        return next(reversed(_RECENT.values()), None) if _RECENT else None
-
-
 def forget() -> None:
     with _RECENT_LOCK:
         _RECENT.clear()
 
 
 STALE = "I don't have a fresh list of what's open. Say it again."
-
-
-def _snap_for(snap_id: str | None) -> tuple[Snapshot | None, str]:
-    snap = find(snap_id)
-    if snap is None:
-        return None, STALE
-    if not snap.fresh():
-        return None, STALE
-    return snap, ""
-
-
-def resolve_tab(tab_id: str, snap_id: str | None = None, world=None):
-    """(the tab as a browser.brave_tabs entry read now, "") or (None, why)."""
-    snap, why = _snap_for(snap_id)
-    if snap is None:
-        return None, why
-    return _resolve_tab(snap, tab_id, world or WORLD)
-
-
-def resolve_window(window_id: str, snap_id: str | None = None, world=None):
-    """(the Window, still open, "") or (None, why)."""
-    snap, why = _snap_for(snap_id)
-    if snap is None:
-        return None, why
-    return _resolve_window(snap, window_id, world or WORLD)
 
 
 def short(title: str, limit: int) -> str:
@@ -264,21 +222,6 @@ def _resolve_tab(snap: Snapshot, tab_id: str, world):
     if len(same) == 1:
         return fresh[same[0]], ""
     return None, gone
-
-
-def _resolve_window(snap: Snapshot, window_id: str, world):
-    if not snap.fresh():
-        return None, STALE
-    w = snap.window(window_id)
-    if w is None:
-        return None, f"There's no window {window_id or '(none named)'} in the list I have."
-    try:
-        alive = world.is_window(w.hwnd) and world.pid_of(w.hwnd) == w.pid
-    except Exception:
-        alive = False
-    if not alive:
-        return None, f"{w.app} isn't open any more."
-    return w, ""
 
 
 # ---- reading it ------------------------------------------------------------------------
@@ -567,11 +510,6 @@ class _World:
         from . import winfocus
         return bool(winfocus.bring_up(hwnd))
 
-    def move_to_screen(self, hwnd: int, number: int) -> str | None:
-        from . import control
-        return control.move_asked(hwnd, int(number))
-
-
 WORLD = _World()
 
 
@@ -626,14 +564,6 @@ def _listed(world, hwnd: int, pid: int, title: str, me: int) -> tuple[bool, str]
     if _private(exe, title):
         return False, ""
     return True, exe
-
-
-def brave_windows(world) -> list[tuple[int, str]]:
-    """(window, title) of his browser's windows whose tabs may be read: none that is or may be private."""
-    wins = [(h, pid, t, whichbrowser.exe()) for h, pid, t in world.windows()
-            if _listed(world, h, pid, t, -1) == (True, whichbrowser.exe())]
-    private, unread = _named_private(world, wins)
-    return [(h, t) for h, _, t, _ in wins if h not in private | unread]
 
 
 def warm() -> None:
@@ -738,43 +668,6 @@ def build(world=None, deadline: float | None = None, names_by: float | None = No
     return snap
 
 
-class Pending:
-    """A snapshot being read on its own thread; get() waits at most the budget."""
-
-    def __init__(self, world=None, budget_s: float = BUDGET_S):
-        self._world = world or WORLD
-        self._t0 = time.monotonic()
-        self._deadline = self._t0 + budget_s
-        self._names_by = self._t0 + budget_s * NAMES_SHARE
-        self._done = threading.Event()
-        self.snap: Snapshot | None = None
-        self._early: Snapshot | None = None      # the windows alone, until the whole is there
-        threading.Thread(target=self._work, daemon=True, name="livestate").start()
-
-    def _work(self) -> None:
-        try:
-            self.snap = build(self._world, self._deadline, self._names_by,
-                              lambda s: setattr(self, "_early", s))
-        except Exception:
-            log.exception("livestate: the snapshot failed")
-        finally:
-            self._done.set()
-
-    def get(self) -> Snapshot | None:
-        """The snapshot, or None when even the window list wasn't read in time."""
-        self._done.wait(max(0.0, self._deadline + 0.02 - time.monotonic()))
-        return self.snap or self._early
-
-
-def begin(world=None, budget_s: float = BUDGET_S) -> Pending:
-    return Pending(world, budget_s)
-
-
-def snapshot(world=None, budget_s: float = BUDGET_S) -> Snapshot | None:
-    """What's open right now (never blocks more than budget_s)."""
-    return begin(world, budget_s).get()
-
-
 # ---- the block for Claude ------------------------------------------------------------
 
 def _tab_line(t: Tab) -> str:
@@ -871,8 +764,6 @@ def render(snap: Snapshot, limit: int = TEXT_MAX) -> str:
 
 # ---- acting on it ----------------------------------------------------------------------
 
-_PLAYER_SITES = ("youtube", "netflix", "prime", "hotstar")
-_PAGE_KEYS = {"reload": ([], "f5"), "back": (["alt"], "left"), "forward": (["alt"], "right")}
 _SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*:", re.I)
 _HOST = re.compile(r"^(?:localhost|[\w-]+(?:\.[\w-]+)+)(?::\d{1,5})?(?:[/?#].*)?$", re.I)
 
@@ -901,36 +792,6 @@ def _log_title(hit: dict) -> str:
     return short(titlemask.shown(hit.get("title") or hit.get("name"), whichbrowser.exe(), hit.get("site") or ""), 60)
 
 
-def _showing(wc) -> dict | None:
-    from . import wincontrol
-    try:
-        tabs = wc.tabs()
-    except Exception:
-        log.info("livestate: couldn't read Brave's tabs", exc_info=True)
-        return None
-    return wincontrol.showing_tab(tabs, wc) if tabs else None
-
-
-def _target(tab_id: str, snap: str, query: str, wc, world) -> tuple[dict | None, str]:
-    """The tab an op means: its id, else (query) the tab with that name, else the tab
-    showing in Brave's front window."""
-    from . import wincontrol
-    if tab_id:
-        return resolve_tab(tab_id, snap or None, world)
-    if query:
-        try:
-            tabs = wc.tabs()
-        except Exception:
-            return None, whichbrowser.text("I couldn't read Brave's tabs.")
-        if not tabs:
-            return None, whichbrowser.text("Brave isn't open.")
-        hit = wincontrol.find_named(query, tabs, wc)
-        return (hit, "") if hit else (None, f"I couldn't find a tab called \"{query}\".")
-    hit = _showing(wc)
-    return (hit, "") if hit else \
-        (None, whichbrowser.text("I couldn't tell which Brave tab is showing."))
-
-
 def _show(hit: dict, wc) -> str | None:
     """Select the tab and bring Brave up (wincontrol.switch's steps); None when it's up,
     else why not."""
@@ -951,179 +812,6 @@ def _show(hit: dict, wc) -> str | None:
     except Exception:
         log.debug("couldn't remember the tab", exc_info=True)
     return None
-
-
-def browser_op(op: str, tab_id: str = "", url: str = "", query: str = "", snap: str = "",
-               *, opener=None, search_url=None, navigator=None, url_of=None, world=None,
-               wc=None):
-    """One `browser` action. Returns the line for the box, or a tools.Confirm (close).
-    opener(url): a new Brave tab with url (tools); search_url(query): his search
-    engine's address; navigator: browser.navigate_tab, url_of(win): the address Brave
-    shows (browser.active_url) (tests pass fakes)."""
-    from . import wincontrol
-    from .tools import Confirm
-    wc = wc or wincontrol.WORLD
-    world = world or WORLD
-    op = (op or "").strip().lower()
-    if op in ("navigate", "new_tab"):
-        address = clean_url(url)
-        if address is None and url and not query:
-            query, address = url, ""            # words, not an address: search for them
-        elif address is None:
-            return "I won't open that kind of address."
-        if not address and query and search_url is not None:
-            address = search_url(query)
-        if not address:
-            return "Which page? Say its address or what to search for."
-        hit, why = None, ""
-        if op == "navigate":
-            hit, why = resolve_tab(tab_id, snap or None, world) if tab_id else \
-                (_showing(wc), "")
-            if hit is None and tab_id:
-                return why or "I couldn't tell which tab to use."
-        if hit is None:                   # a new tab asked for, or no Brave tab to use
-            if opener is None:
-                return "I couldn't open a new tab."
-            opener(address)
-            return f"Opened {_host(address)} in a new tab."
-        from . import browser, sites
-        nav = navigator or browser.navigate_tab
-        site = hit.get("site")
-        if site is None:
-            # navigate_tab only sends a tab that is on the site it is told; a tab whose
-            # title names no site: what its address says now.
-            try:
-                read = url_of or (lambda win: browser.active_url(win, wait=0.5))
-                if not _show(hit, wc):
-                    site = sites.of_url(read(hit["win"]) or "")
-            except Exception:
-                log.debug("couldn't read the tab's address", exc_info=True)
-        try:
-            ok = nav(hit["win"], hit["tab"], address, site)
-        except Exception:
-            log.info("livestate: navigating the tab failed", exc_info=True)
-            ok = False
-        if ok:
-            if site in getattr(browser, "REUSE_SITES", ()) and sites.of_url(address) == site:
-                try:
-                    browser.remember_tab(site, hit["win"], hit["tab"], address)
-                except Exception:
-                    pass
-            return f"Opened {_host(address)} in the \"{_tab_title(hit)}\" tab."
-        if opener is not None:
-            opener(address)
-            return f"That tab couldn't be used safely, so {_host(address)} opened in a " \
-                   f"new tab."
-        return "I couldn't use that tab."
-    if op not in ("switch", "close", "reload", "back", "forward", "full_screen"):
-        return f"I can't do \"{op}\" to a tab."
-    if op == "switch" and not tab_id and not query:
-        return "Which tab? Say its name."
-    hit, why = _target(tab_id, snap, query, wc, world)
-    if hit is None:
-        return why
-    title = _tab_title(hit)
-    if op == "close":
-        return Confirm(whichbrowser.text("Close the \"{}\" tab in Brave?").format(title),
-                       lambda: wincontrol._close_tab_now(hit, wc), kind="close",
-                       closes=wincontrol.tab_of(hit, wc))
-    no = _show(hit, wc)
-    if no:
-        return no
-    if op == "switch":
-        log.info("livestate: switched to tab %r (%s)", _log_title(hit), tab_id or query)
-        return f"Switched to the \"{title}\" tab."
-    if op == "full_screen":
-        site = hit.get("site")
-        try:
-            r = wc.full_screen(site if site in _PLAYER_SITES else None)
-        except Exception as e:
-            log.info("livestate: full screen failed: %s", e)
-            r = "I couldn't make it full screen."
-        line = f"The \"{title}\" tab is full screen."
-        return str(r) if r and r != "It's already full screen." else line
-    mods, key = _PAGE_KEYS[op]
-    hwnd = wc.hwnd_of(hit["win"])
-    if wc.foreground() != hwnd:
-        return whichbrowser.text("Brave isn't in front, so I didn't press anything.")
-    try:
-        wc.press(hwnd, mods, key, 1)
-    except RuntimeError as e:
-        return str(e) or "I stopped."
-    did = {"reload": "Reloaded", "back": "Went back on", "forward": "Went forward on"}[op]
-    return f"{did} the \"{title}\" tab."
-
-
-def _host(url: str) -> str:
-    m = re.match(r"^[a-z]+://(?:www\.)?([^/?#]+)", url or "", re.I)
-    return m.group(1) if m else (url or "the page")
-
-
-_SHOW_CMD = {"minimize": 6, "maximize": 3, "restore": 9}
-
-
-def window_op(op: str, window_id: str = "", monitor: int | None = None, snap: str = "",
-              *, world=None, wc=None):
-    """One `window_ctl` action. Returns the line for the box, or a tools.Confirm (close).
-    No id: the window in front."""
-    from . import stage, wincontrol
-    from .tools import Confirm
-    stage.forget()                           # keeps a move's place for "undo"
-    wc = wc or wincontrol.WORLD
-    world = world or WORLD
-    op = (op or "").strip().lower()
-    if op not in ("focus", "close", "minimize", "maximize", "restore", "move"):
-        return f"I can't do \"{op}\" to a window."
-    if window_id:
-        w, why = resolve_window(window_id, snap or None, world)
-        if w is None:
-            return why
-        hwnd, pid, exe, title, name = w.hwnd, w.pid, w.exe, w.title, w.app
-    else:
-        hwnd = int(wc.foreground() or 0)
-        pid = wc.pid_of(hwnd) if hwnd else 0
-        exe = wc.exe_of(pid) if pid else ""
-        title = next((t for h, _, t in wc.windows() if h == hwnd), "")
-        name = _app_name(exe, title)
-    if not hwnd:
-        return "There's no window in front."
-    if op == "close":
-        no = wincontrol._refusal(hwnd, pid, exe, title, wc)
-        if no:
-            return no
-        question = whichbrowser.text("Close the Brave window, with all its tabs?") \
-            if exe == whichbrowser.exe() else f"Close {name}?"
-        return Confirm(question, lambda: wincontrol._close_window_now(hwnd, pid, name, wc),
-                       kind="close", closes=((hwnd, ""),))
-    try:
-        if wc.class_name(hwnd) in SHELL_CLASSES:
-            return "That's the desktop or the taskbar, not a window."
-    except Exception:
-        pass
-    if pid and pid == wc.own_pid():
-        return "That's my own window."
-    if op == "focus":
-        from . import control
-        return f"Brought up {name}." if world.bring_up(hwnd) or control.is_in_front(hwnd) else \
-            f"Windows kept {name} behind."
-    if op == "move":
-        if not monitor:
-            return "Which screen? Say a number, like screen 2."
-        try:
-            r = stage.one("window_ctl", hwnd, int(monitor),
-                          lambda: world.move_to_screen(hwnd, int(monitor)))
-        except Exception as e:
-            log.info("livestate: moving %s failed: %s", name, e)
-            return f"I couldn't move {name}."
-        return r or f"Moved {name} to screen {int(monitor)}."
-    done = world.show(hwnd, _SHOW_CMD[op])
-    if op != "minimize":
-        world.bring_up(hwnd)
-    if done is False:
-        from . import control
-        return control.unmoved(op, name)
-    return {"minimize": "Minimized", "maximize": "Maximized",
-            "restore": "Restored"}[op] + f" {name}."
 
 
 # ---- keys: Claude's spellings into wincontrol's ------------------------------------------

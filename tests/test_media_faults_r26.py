@@ -6,7 +6,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from jarvis import browser, media, netflix_flow, playlists, sites, spotify, streaming_flow
+from jarvis import browser, media, playlists, sites, spotify
 from jarvis.media import Session
 from tests import test_pick_song as pick, test_playlist_song as lists
 from tests.test_spotify_cold import Ctrl, World, play
@@ -203,26 +203,6 @@ class PausedVideoTest(unittest.TestCase):
             act.assert_not_called()
             with mock.patch.object(ms, "sessions", return_value=[one]):
                 self.assertEqual(ms.resume([gone]), 1)      # its title changed
-
-
-class CloseShowsTest(unittest.TestCase):
-    def test_another_show_with_a_close_name(self):
-        memory = SimpleNamespace(data={"shows": {
-            "Money Heist": "https://www.netflix.com/watch/1",
-            "Extraction": "https://www.netflix.com/watch/2",
-            "The Office": "https://www.netflix.com/watch/3"}})
-        find = netflix_flow.saved_id
-        self.assertEqual(find(memory, "money heist"), "1")
-        self.assertIsNone(find(memory, "Money Heist Korea"))
-        self.assertIsNone(find(memory, "Extraction 2"))
-        self.assertEqual(find(memory, "Office"), "3")
-
-    def test_the_same_on_prime_video(self):
-        links = streaming_flow.Links()
-        url = "https://www.primevideo.com/detail/0ABCDEFGH"
-        links.data = {"prime": {"Citadel": url}}
-        self.assertEqual(links.get("prime", "citadel"), url)
-        self.assertIsNone(links.get("prime", "Citadel 2"))
 
 
 if __name__ == "__main__":

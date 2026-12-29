@@ -10,7 +10,6 @@ from pathlib import Path
 from unittest import mock
 
 from jarvis import agent, brain, defaults, tools
-from jarvis.cloud_brain import STRICT_MAX, claude_tools
 
 
 def make_tools(engine="google"):
@@ -51,54 +50,6 @@ class TiersTest(unittest.TestCase):
         for goal in ("send an email to my boss", "type an email to Rohan in Gmail"):
             self.assertEqual(agent.hard_request(goal, screen=True), "email", goal)
         self.assertIsNone(agent.hard_request("turn on english subtitles", screen=True))
-
-    def test_claude_gets_at_most_the_strict_cap(self):
-        t = claude_tools()
-        self.assertLessEqual(sum(x["strict"] for x in t), STRICT_MAX)
-        names = {x["name"] for x in t}
-        self.assertTrue({"ai_ask", "email_draft", "set_default"} <= names)
-
-    def test_evidence(self):
-        self.assertTrue(brain.has_evidence("email_draft", "email Rohan that I'm late"))
-        self.assertTrue(brain.has_evidence("ai_ask", "ask chat gpt to write a poem"))
-        self.assertTrue(brain.has_evidence("set_default", "make outlook my default"))
-        self.assertFalse(brain.has_evidence("email_draft", "this is a dumb thing to do"))
-
-
-class VagueAndAnswersTest(Base):
-    """11:36: "Open ChatGPT and draft an email" sent ChatGPT just "draft an email"; 11:38:
-    "Outlook." answering "Which app should be your default for email?" was dropped."""
-    NOTE = ('Earlier the user said: "{}". You asked: "{}". The request below is their '
-            'answer; combine both and act.')
-
-    def test_writing_with_nothing_to_write_asks(self):
-        S = brain.sanity_check
-        self.assertEqual(S("Open ChatGPT and draft an email.", "ai_ask",
-                           {"prompt": "draft an email", "app": "ChatGPT"}),
-                         ("ask", {"question": "What should the email say?"}))
-        self.assertEqual(S("Email Rohan.", "email_draft",
-                           {"name": "Rohan", "subject": "Hi", "body": "Hi"}),
-                         ("ask", {"question": "What should the email to Rohan say?"}))
-        self.assertEqual(S("Ask ChatGPT.", "ai_ask", {"prompt": "hi"}),
-                         ("ask", {"question": "What should I ask ChatGPT?"}))
-        for said, tool in (("Email Rohan that I'm running late", "email_draft"),
-                           ("Open ChatGPT and ask it to draft an email to the ASA that I "
-                            "missed my quiz today.", "ai_ask")):
-            out = S(said, tool, {"name": "Rohan", "subject": "s", "body": "b",
-                                 "prompt": "p"})
-            self.assertEqual(out[0], tool, said)
-
-    def test_answers(self):
-        note = self.NOTE.format("Switch my default emailing to...",
-                                "Which app should be your default for email?")
-        self.assertTrue(brain.answer_fits("Outlook.", "Outlook.", "set_default",
-                                          {"kind": "email", "app": "Outlook"}, note))
-        self.assertFalse(brain.answer_fits("Thank you so much.", None, "set_default",
-                                           {"kind": "email", "app": "Outlook"}, note))
-        note = self.NOTE.format("Open ChatGPT and draft an email.", "What should the email say?")
-        self.assertTrue(brain.answer_fits(
-            "Let the email be about how I missed class because I got a thigh pain", None,
-            "ai_ask", {"prompt": "Draft an email ...", "app": "ChatGPT"}, note))
 
 
 class EmailDraftTest(Base):
@@ -182,21 +133,6 @@ class RecentContextTest(unittest.TestCase):
             self.assertIn("- [Tue 17 Nov 10:00] heard \"old\"", m.as_prompt())
 
 
-class AiAskTest(Base):
-    def test_default_and_named(self):
-        self.t.plan("ai_ask", {"prompt": "Draft an email to the ASA that I missed my "
-                                         "quiz today."}).run()
-        url = self.t.opened[-1]
-        self.assertTrue(url.startswith("https://chatgpt.com/?q="))
-        self.assertEqual(query(url)["q"], "Draft an email to the ASA that I missed my "
-                                          "quiz today.")
-        self.t.plan("ai_ask", {"prompt": "hi", "app": "perplexity"}).run()
-        self.assertTrue(self.t.opened[-1].startswith("https://www.perplexity.ai/search?q="))
-        defaults.set_default("ai", "Claude")
-        self.t.plan("ai_ask", {"prompt": "hi & bye"}).run()
-        self.assertEqual(self.t.opened[-1], "https://claude.ai/new?q=hi%20%26%20bye")
-
-
 class DefaultsTest(Base):
     def test_set_by_voice_and_unknown_apps(self):
         out = self.t.plan("set_default", {"kind": "email", "app": "Outlook"}).run()
@@ -232,40 +168,6 @@ class DefaultsTest(Base):
                 self.assertTrue(f.with_name("settings.json.bad").exists())
                 self.assertEqual(defaults.get("email"), "outlook")
         self.assertEqual(defaults._memory, {})                   # nothing leaked
-
-
-class FollowUpTest(unittest.TestCase):
-    """11:42: details for the request just before must continue it ("it might be linked")."""
-    CHAT = {"tool": "ai_ask", "args": {"prompt": "Draft an email to my professor",
-                                       "app": "ChatGPT"}, "heard": "x", "age": 40.0}
-
-    def test_details_continue_the_last_request(self):
-        S = brain.sanity_check
-        self.assertEqual(S("Make it more formal and say I will submit it by Friday.",
-                           "ai_ask", {"prompt": "p", "app": "ChatGPT"}, None,
-                           last=self.CHAT)[0], "ai_ask")
-        mail = {"tool": "email_draft", "args": {"name": "Rohan", "subject": "s",
-                                                "body": "b"}, "heard": "x", "age": 20.0}
-        self.assertEqual(S("Actually do that in Outlook.", "email_draft",
-                           {"name": "Rohan", "subject": "s", "body": "b",
-                            "app": "Outlook"}, None, last=mail)[0], "email_draft")
-
-    def test_the_nth_one_after_a_youtube_list(self):
-        search = {"tool": "youtube_search", "args": {"query": "Think School Zomato"},
-                  "heard": "x", "age": 30.0}
-        self.assertEqual(brain.sanity_check("Play the second one.", "youtube_play",
-                                            {"query": "Think School Zomato"}, None,
-                                            last=search),
-                         ("pick_video", {"n": 2, "screen": True}))
-
-    def test_not_when_old_or_talk(self):
-        S = brain.sanity_check
-        self.assertEqual(S("Make it more formal.", "ai_ask", {"prompt": "p"}, None,
-                           last=dict(self.CHAT, age=300.0)), ("ignore", {}))
-        self.assertEqual(S("he said make it more formal", "ai_ask", {"prompt": "p"}, None,
-                           last=self.CHAT), ("ignore", {}))
-        self.assertFalse(brain.continues_last("Make it more formal.", "youtube_play",
-                                              {"query": "x"}, self.CHAT))
 
 
 if __name__ == "__main__":

@@ -370,6 +370,10 @@ class FileIndex:
         drive, query = split_drive(query)
         if any_drive:
             drive = None
+        whole = query.strip().lower()
+        stem, ext = os.path.splitext(whole)
+        if ext in SAFE_EXT:                      # a file's name in full: ".mkv" is no word of the name
+            query = stem
         words = _tokens(query)
         want_video = any(w in VIDEO_WORDS for w in words)
         q = _words_in(query) or [w for w in words if not (len(w) == 1 and w.isalpha())]
@@ -393,6 +397,9 @@ class FileIndex:
                 continue
             low_path = path.lower()
             if root and not low_path.startswith(root):
+                continue
+            if ext in SAFE_EXT and name == whole:
+                hits.append(Hit(path, False, 10.0, True, True))
                 continue
             # Cheap prefilter; for episodes the show name may only be in the folder.
             hay = low_path if episode else name

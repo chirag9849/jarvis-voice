@@ -23,7 +23,6 @@ from test_stress_helpers import quiet_logs
 
 AFTER = 0.1              # the tests' second_try_after_s
 REQ = dict(model="claude-haiku-5-5", max_tokens=50, messages=[{"role": "user", "content": "x"}])
-PLAY = ("media", {"action": "play", "app": "netflix"})
 REQUEST = httpx2.Request("POST", "https://x")
 
 
@@ -37,11 +36,6 @@ def answer(tokens=300, stop="tool_use", name="media", args=None):
 
 def refused():
     return anthropic.APIConnectionError(request=REQUEST)
-
-
-def bad_key():
-    return anthropic.AuthenticationError("invalid x-api-key",
-                                         response=httpx2.Response(401, request=REQUEST), body=None)
 
 
 class Scripted:
@@ -70,8 +64,7 @@ class Base(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         d = self.dir = Path(tmp.name)
         for p in (mock.patch.object(credit, "FILE", d / "credit.json"),
-                  mock.patch.object(cloud_brain, "_user_env_key", lambda: ""),
-                  mock.patch.object(cloud_brain, "gaming", lambda: None)):
+                  mock.patch.object(cloud_brain, "_user_env_key", lambda: "")):
             p.start()
             self.addCleanup(p.stop)
         spend.enable({}, ledger=d / "spend.jsonl", state=d / "state.json", command_log=d / "c.jsonl")
@@ -112,64 +105,8 @@ class Base(unittest.TestCase):
 class SecondRequestTest(Base):
     def test_defaults(self):
         self.assertEqual(DEFAULTS["llm"]["second_try_after_s"], 3.0)
-        self.assertEqual(DEFAULTS["llm"]["backup_warm_after_s"], 4.0)
         b = cloud_brain.ClaudeBrain({"port": 0}, client=Scripted(answer()))
-        self.assertEqual((b.second_try_after, b.warm_after), (3.0, 4.0))
-
-    def test_a_fast_answer_sends_one_request(self):
-        c = Scripted(answer())
-        self.assertEqual(self.brain(c, after=5.0).decide("play netflix", None), PLAY)
-        self.assertEqual(len(c.calls), 1)
-        self.assertEqual(self.rows(), [("brain", 300, 3000, 30)])
-
-    def test_stall_then_the_second_wins(self):
-        stall = self.gate()
-        c = Scripted((stall, answer(tokens=300)), answer(tokens=300))
-        self.assertEqual(self.brain(c).decide("play netflix", None), PLAY)
-        self.assertFalse(stall.is_set())                     # the first is still out
-        self.assertEqual(len(c.calls), 2)
-        self.assertEqual(c.calls[0], c.calls[1])             # the same request
-        stall.set()                                          # it answers after all: billed, not used
-        self.assertTrue(self.over())
-        self.assertEqual(self.rows(), [("brain", 300, 3000, 30), ("brain", 300, 3000, 30)])
-
-    def test_the_first_wins_late(self):
-        first, second = self.gate(), self.gate()
-        c = Scripted((first, answer()), (second, answer(name="media", args={"action": "pause"})))
-        b = self.brain(c)
-        self.later(0.4, first)
-        self.assertEqual(b.decide("play netflix", None), PLAY)
-        self.assertEqual(len(c.calls), 2)
-        second.set()
-        self.assertTrue(self.over())
-        self.assertEqual(len(self.rows()), 2)
-
-    def test_both_at_once_give_one_result(self):
-        gate = self.gate()
-        c = Scripted((gate, answer()), (gate, answer()))
-        b = self.brain(c)
-        self.later(0.4, gate)
-        with mock.patch.object(cloud_brain, "combine_steps", wraps=cloud_brain.combine_steps) as one:
-            self.assertEqual(b.decide("play netflix", None), PLAY)
-            self.assertTrue(self.over())
-        one.assert_called_once()
-        self.assertEqual((len(c.calls), b.usage["calls"], len(self.rows())), (2, 1, 2))
-
-    def test_never_a_third(self):
-        gate = self.gate()
-        c = Scripted((gate, answer()))
-        b = self.brain(c)
-        self.later(0.5, gate)                                # five times the wait
-        b.decide("play netflix", None)
-        self.assertEqual(len(c.calls), 2)
-
-    def test_zero_turns_it_off(self):
-        gate = self.gate()
-        c = Scripted((gate, answer()))
-        b = self.brain(c, after=0)
-        self.later(0.4, gate)
-        self.assertEqual(b.decide("play netflix", None), PLAY)
-        self.assertEqual(len(c.calls), 1)
+        self.assertEqual(b.second_try_after, 3.0)
 
     def test_not_for_the_start_up_check_or_the_quick_retry(self):
         for name in ("_call_timeout", "limit"):
@@ -204,94 +141,6 @@ class SecondRequestTest(Base):
 
 
 class FailureTest(Base):
-    def backed(self, client, **kw):
-        b = self.brain(client, **kw)
-        self.local = []
-
-        def decide(*a, **k):
-            self.local.append(1)
-            return "media", {"action": "pause"}
-        b.backup = SimpleNamespace(decide=decide)
-        return b
-
-    def test_both_fail_then_the_backup_answers(self):
-        first = self.gate()
-        c = Scripted((first, RuntimeError("broke")), RuntimeError("overloaded"))
-        b = self.backed(c)
-        self.later(0.4, first)
-        self.assertEqual(b.decide("pause", None), ("media", {"action": "pause"}))
-        self.assertEqual((len(c.calls), len(self.local), b.last_source), (2, 1, "local"))
-
-    def test_both_fail_without_a_backup_is_no_third_try(self):
-        gate = self.gate()
-        c = Scripted((gate, refused()), refused())
-        b = self.brain(c)
-        self.later(0.4, gate)
-        with self.assertRaises(anthropic.APIConnectionError):
-            b.decide("pause", None)
-        self.assertEqual(len(c.calls), 2)
-
-    def test_offline_goes_straight_to_the_backup(self):
-        c = Scripted(refused())
-        b = self.backed(c, after=5.0)
-        t = time.monotonic()
-        self.assertEqual(b.decide("pause", None)[0], "media")
-        self.assertLess(time.monotonic() - t, 2.0)
-        self.assertEqual((len(c.calls), b.last_source), (1, "local"))
-        self.assertEqual(self.rows(), [])                    # never sent: nothing to pay
-
-    def test_a_bad_key_gets_no_second_request(self):
-        c = Scripted(bad_key())
-        b = self.backed(c, after=5.0)
-        b.decide("pause", None)
-        self.assertEqual(len(c.calls), 1)
-        self.assertEqual(self.rows(), [])
-
-    def test_the_first_timing_out_ends_a_silent_pair(self):
-        """One request's limit is the longest wait: the second never adds its own."""
-        first, second = self.gate(), self.gate()
-        c = Scripted((first, anthropic.APITimeoutError(request=REQUEST)), (second, answer()))
-        b = self.backed(c)
-        self.later(0.4, first)
-        t = time.monotonic()
-        self.assertEqual(b.decide("pause", None)[0], "media")
-        self.assertLess(time.monotonic() - t, 3.0)
-        self.assertFalse(second.is_set())
-        second.set()
-        self.assertTrue(self.over())
-
-    def test_two_stalls_end_at_one_requests_limit(self):
-        stall = self.gate()
-        c = Scripted((stall, anthropic.APITimeoutError(request=REQUEST)))
-        b = self.backed(c, timeout=-0.5)                     # the limit + 1 s: 0.5 s
-        t = time.monotonic()
-        self.assertEqual(b.decide("pause", None)[0], "media")
-        self.assertLess(time.monotonic() - t, 2.0)
-        stall.set()
-        self.assertTrue(self.over())
-        self.assertEqual(len(c.calls), 2)
-        rows = self.rows()
-        self.assertEqual([r[0] for r in rows], ["brain (estimate)"] * 2)     # both billed, marked
-        self.assertTrue(all(r[1] > 1000 and r[3] == 0 for r in rows), rows)
-
-    def test_the_estimate_uses_the_winners_tokens(self):
-        stall = self.gate()
-        c = Scripted((stall, anthropic.APITimeoutError(request=REQUEST)), answer(tokens=321))
-        self.brain(c).decide("play netflix", None)
-        stall.set()                                          # the first: nothing ever came of it
-        self.assertTrue(self.over())
-        self.assertEqual(self.rows(), [("brain", 321, 3000, 30), ("brain (estimate)", 321, 3000, 0)])
-
-    def test_a_blocked_direct_route_still_goes_to_the_fallback_alone(self):
-        gate = self.gate()
-        direct = Scripted((gate, refused()))
-        fallback = Scripted(answer())
-        b = self.brain(direct, claude_fallback_url="https://x/anthropic",
-                       claude_connect_timeout_s=0.5)
-        b.fallback_client = fallback
-        self.later(0.3, gate)                                # past AFTER, inside the connect limit
-        self.assertEqual(b.decide("play netflix", None), PLAY)
-        self.assertEqual((len(direct.calls), len(fallback.calls)), (1, 1))
 
     def test_no_fallback_after_two_requests(self):
         gate = self.gate()

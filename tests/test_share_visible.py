@@ -1,7 +1,6 @@
 """2026-11-18 19:2x (owner: "make it so that it's visible on Google Meets or Zoom
-Meets"): the box kept itself out of every screen capture (live glass reads the screen
-behind it), so his screen share never showed it. During a call it now shows, with plain
-glass. Fakes only: no real window, Tk or capture."""
+Meets"): the box kept itself out of every screen capture (a look that reads the screen
+behind it needs that), so his screen share never showed it. During a call it now shows. Fakes only: no real window, Tk or capture."""
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -19,9 +18,9 @@ class FakeUser32:
         return 1
 
 
-def box(mode="calls", call=False, live_glass=True):
+def box(mode="calls", call=False, hide=True):
     o = overlay.Overlay.__new__(overlay.Overlay)
-    o.cfg = {"in_screen_shares": mode, "live_glass": live_glass}
+    o.cfg = {"in_screen_shares": mode, overlay.CAPTURE_KEY: hide}
     o.in_call = lambda: call
     o._hwnd = lambda: 5
     o._live = False
@@ -35,18 +34,18 @@ class ShareVisibleTest(unittest.TestCase):
             o._capture_mode()
         return u.affinity, o._live
 
-    def test_no_call_keeps_live_glass_out_of_captures(self):
+    def test_no_call_keeps_it_out_of_captures(self):
         self.assertEqual(self.mode(box()), ([0x11], True))
 
-    def test_a_call_shows_it_in_shares_with_plain_glass(self):
+    def test_a_call_shows_it_in_shares(self):
         self.assertEqual(self.mode(box(call=True)), ([0], False))
 
     def test_always_and_never(self):
         self.assertEqual(self.mode(box("always")), ([0], False))
         self.assertEqual(self.mode(box("never", call=True)), ([0x11], True))
 
-    def test_live_glass_off_is_always_capturable(self):
-        self.assertEqual(self.mode(box(live_glass=False)), ([0], False))
+    def test_the_setting_off_is_always_capturable(self):
+        self.assertEqual(self.mode(box(hide=False)), ([0], False))
 
     def test_switches_back_after_the_call_and_not_every_time(self):
         o = box(call=True)

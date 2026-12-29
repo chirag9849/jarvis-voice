@@ -8,7 +8,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from PIL import Image, ImageDraw
+from PIL import ImageDraw
 
 from jarvis import app as app_mod
 from jarvis import island, summarize, wintext
@@ -81,7 +81,7 @@ class DrawnWholeTest(unittest.TestCase):
     @unittest.skipUnless(island._named_font("Nirmala.ttc", 15), "needs Windows' Hindi font")
     def test_hindi_is_drawn_with_a_font_that_has_it(self):
         for scale in (1.0, 1.25, 1.5):
-            for theme in ("glass", "sui"):
+            for theme in island.THEME_NAMES:
                 isl = island.Island(scale, max_w=1800, theme=theme, screen_w=1920, screen_h=1040)
                 st = island.State("message", "Jarvis", f"{HINDI} \u00b7 Song",
                                   action=f"\u25b6 Spotify \u00b7 {HINDI}")
@@ -120,7 +120,7 @@ class OtherScriptsTest(unittest.TestCase):
         states.append(island.State("answer", "Jarvis", extra=dict(text=words, note=words)))
         states.append(island.State("answer", "Jarvis", extra=dict(card="step", text=words,
                                                                   ask=words)))
-        for theme in ("glass", "sui"):
+        for theme in island.THEME_NAMES:
             isl = island.Island(1.25, max_w=1800, theme=theme, screen_w=1920, screen_h=1040)
             for st in states:
                 lay, ops = self.drawn(isl, st)
@@ -147,27 +147,6 @@ class OtherScriptsTest(unittest.TestCase):
         self.assertLess(x[two], x[one])
         self.assertLess(x[one], x["now"])
         self.assertEqual(plain, f"Play {one} {two} now")
-
-    def test_action_icons_are_drawn_as_before(self):    # solid, from the symbol font
-        isl = island.Island(1.25, max_w=1800, screen_w=1920, screen_h=1040)
-        text_c, dim_c, accent_c = island.DARK_TEXT
-        for label in ("\U0001f4f8  Screenshot", "\U0001f4c2  Open...", "\U0001f50a Volume 40%"):
-            st = island.State("done", "Got it", "Done", action=label)
-            lay = isl.layout(st)
-            got = Image.new("RGBA", (lay.w, lay.h))
-            isl._text(got, st, 0, 0, lay.w, lay.h, lay, True)
-            line, = lay.action_lines                        # spaces already single
-            want = Image.new("RGBA", (lay.w, lay.h))        # d8404e4's drawing
-            d = ImageDraw.Draw(want)
-            d.text((lay.text_x, lay.status_y), "Got it", font=lay.f_status, fill=dim_c)
-            d.text((lay.text_x, lay.text_y), "Done", font=lay.f_text, fill=text_c)
-            sym = island.symbol_font(lay.f_action.size)
-            d.text((lay.text_x, lay.action_y), line[0], font=sym, fill=accent_c)
-            d.text((lay.text_x + round(sym.getlength(line[0])), lay.action_y), line[1:],
-                   font=lay.f_action, fill=accent_c)
-            self.assertEqual(got.tobytes(), want.tobytes(), ascii(label))
-            self.assertEqual(island._tlen(lay.f_action, line),
-                             sym.getlength(line[0]) + lay.f_action.getlength(line[1:]))
 
     def test_an_emoji_family_stays_together(self):
         family = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
@@ -296,7 +275,7 @@ class OwnFailureTest(unittest.TestCase):
                      "isn't responding.", "hasn't opened a window yet, so I didn't move anything.",
                      "so it has no volume to set.", "Windows didn't switch the sound to",
                      "didn't go full screen.", "No video player is open.", "Press play there.",
-                     "I couldn't tell which window to move.", "Netflix isn't open any more.",
+                     "I couldn't tell which window to move.",
                      "I couldn't move it: the game that is running is in front.",
                      "I couldn't read the volume, so I left it as it is.",
                      "Couldn't bring the app to the front.", "The tab changed, so I stopped.",

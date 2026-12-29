@@ -3,7 +3,6 @@ buttons (second_brain_control), the heard feed and "shut down" closing it too. F
 stop event and heard.jsonl are never touched (a temp folder stands in), no network, no
 Claude, no GPU, no mic. Run 3 times (a design rule)."""
 import json
-import re
 import shutil
 import tempfile
 import threading
@@ -12,7 +11,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from jarvis import brain, commands, secondbrain as sb
+from tests.fakesmall import FakeSmall  # noqa: E402
+from jarvis import secondbrain as sb
 from jarvis.tools import SPECS, Confirm, Plan, Tools
 
 FLAGS = sb.DETACHED_PROCESS | sb.CREATE_NEW_PROCESS_GROUP
@@ -258,97 +258,6 @@ class TellTest(Base):
                          [("heard", "play Kesariya on Spotify")])
 
 
-class WordsTest(unittest.TestCase):
-    """His phrases, through jarvis.secondbrain's rules and brain.sanity_check."""
-
-    START = ["activate my second brain", "start second brain", "open second brain",
-             "turn on the second brain", "Hey Jarvis, activate second brain.",
-             "Turn second brain on."]
-    STOP = ["close second brain", "stop the second brain", "turn off second brain",
-            "deactivate second brain", "Shut down second brain.", "Turn second brain off.",
-            "Switch off the second brain"]
-    ASK = {"ask second brain what's wrong with this model": "what's wrong with this model",
-           "second brain, how should I phrase this email": "how should I phrase this email",
-           "tell second brain the WACC is 10.5 percent": "the WACC is 10.5 percent",
-           "second brain what do you think": "what do you think",
-           "Ask Second Brain to check the WACC.": "check the WACC.",
-           "What do you think, second brain?": "What do you think?"}
-    DO = {"second brain implement that": 0, "implement that suggestion": 0,
-          "second brain do it": 0, "implement the second one": 2,
-          "Implement suggestion 3.": 3, "second brain, implement the first one": 1}
-
-    def check(self, said, tool, args, multi=False):
-        return brain.sanity_check(said, tool, args, multi=multi)
-
-    def test_start(self):
-        for said in self.START:
-            self.assertEqual(sb.intent(said), ("start_second_brain", {}), said)
-            # Whatever the model picked: open_app would bring up Jarvis's own window.
-            self.assertEqual(self.check(said, "open_app", {"name": "Second Brain"}),
-                             ("start_second_brain", {}), said)
-            self.assertEqual(self.check(said, "start_second_brain", {}),
-                             ("start_second_brain", {}), said)
-
-    def test_stop_never_shuts_jarvis_down(self):
-        for said in self.STOP:
-            self.assertEqual(sb.intent(said), ("stop_second_brain", {}), said)
-            self.assertIsNone(commands.match(said, "model"), said)    # no fixed shutdown
-            for tool, args in (("jarvis_shutdown", {}), ("stop_second_brain", {}),
-                               ("screen_task", {"goal": said, "app": ""}),
-                               ("open_app", {"name": "Second Brain"})):
-                self.assertEqual(self.check(said, tool, args), ("stop_second_brain", {}),
-                                 f"{said} / {tool}")
-
-    def test_shut_down_still_means_jarvis(self):
-        for said in ("shut down", "Shut down Jarvis.", "turn yourself off",
-                     "shut down jarvis and second brain"):
-            self.assertEqual(self.check(said, "jarvis_shutdown", {}), ("jarvis_shutdown", {}),
-                             said)
-
-    def test_ask_keeps_his_words(self):
-        for said, words in self.ASK.items():
-            self.assertEqual(sb.intent(said), ("second_brain_ask", {"text": words}), said)
-            self.assertEqual(sb.strip_address(said), words, said)
-            for tool in ("second_brain_ask", "web_search", "answer", "ask"):
-                out = self.check(said, tool, {"text": said, "query": said, "question": said})
-                self.assertEqual(out, ("second_brain_ask", {"text": words}), f"{said} / {tool}")
-
-    def test_do(self):
-        for said, which in self.DO.items():
-            self.assertEqual(sb.intent(said), ("second_brain_do", {"which": which}), said)
-            self.assertEqual(self.check(said, "second_brain_do", {"which": 0}),
-                             ("second_brain_do", {"which": which}), said)
-
-    def test_bare_do_it_and_play_it_keep_their_meaning(self):
-        for said, tool, args in (("do it", "media", {"action": "play"}),
-                                 ("play it", "media", {"action": "play"})):
-            self.assertIsNone(sb.intent(said))
-            self.assertIsNone(sb.route(said, tool, args))
-            # The model picking Second Brain for them: the words don't ask (a design rule).
-            self.assertEqual(self.check(said, "second_brain_do", {}), ("ignore", {}), said)
-
-    def test_other_talk_is_not_for_it(self):
-        self.assertIsNone(sb.intent("I'm building a second brain"))
-        self.assertIsNone(sb.intent("open the second brain folder"))
-        self.assertEqual(self.check("we need to implement this", "second_brain_do", {}),
-                         ("ignore", {}))
-        self.assertEqual(self.check("start the music", "start_second_brain", {}),
-                         ("ignore", {}))
-
-    def test_one_of_several_actions(self):
-        said = "open second brain and play Kesariya on Spotify"
-        self.assertEqual(self.check(said, "start_second_brain", {}, multi=True),
-                         ("start_second_brain", {}))
-        self.assertIsNone(sb.route(said, "spotify_play", {"query": "Kesariya"}, multi=True))
-
-    def test_an_answer_to_jarvis_question(self):
-        self.assertEqual(sb.intent("second brain"),
-                         ("ask", {"question": "What should I ask Second Brain?"}))
-        out = brain.sanity_check("what's wrong with this model", "second_brain_ask",
-                                 {"text": "what's wrong with this model"}, answering=True)
-        self.assertEqual(out, ("second_brain_ask", {"text": "what's wrong with this model"}))
-
-
 class ControlTest(Base):
     """second_brain_control (design note, "Build voice commands"): one heard
     line per button, kind = the action, no "allowed, allowed"."""
@@ -385,11 +294,6 @@ class ControlTest(Base):
     def test_text_only_for_search(self):
         self.tools().plan("second_brain_control", {"action": "pause", "text": "stray"}).run()
         self.assertEqual(self.lines()[0]["text"], "")
-
-    def test_search_with_nothing_asks(self):
-        p = self.tools().plan("second_brain_control", {"action": "search"})
-        self.assertEqual(p.ask, sb.ASK_SEARCH)
-        self.assertEqual(self.lines(), [])
 
     def test_not_running(self):
         self.fake.running = False
@@ -459,83 +363,6 @@ class ControlWordsTest(unittest.TestCase):
           "take a break", "pause for a second", "I paused second brain earlier",
           "second brain, search for terminal growth on google"]
 
-    def check(self, said, tool, args, multi=False, answering=False):
-        return brain.sanity_check(said, tool, args, multi=multi, answering=answering)
-
-    def test_clear_requests(self):
-        for said, (action, text) in self.YES.items():
-            want = (self.C, {"action": action, "text": text})
-            self.assertEqual(sb.intent(said), want, said)
-            # Whatever the model picked, the words decide.
-            for tool, args in ((self.C, {"action": action, "text": text}),
-                               ("second_brain_ask", {"text": said}),
-                               ("media", {"action": "pause"}),
-                               ("web_search", {"query": said}),
-                               ("ignore", {})):
-                self.assertEqual(self.check(said, tool, args), want, f"{said} / {tool}")
-
-    def test_not_for_it(self):
-        for said in self.NO:
-            self.assertNotEqual((sb.intent(said) or ("",))[0], self.C, said)
-            # The model choosing a panel button anyway: ignored (a design rule).
-            for action in sb.CONTROL_ACTIONS:
-                out = self.check(said, self.C, {"action": action, "text": "terminal growth"})
-                self.assertNotEqual(out[0], self.C, f"{said} / {action}")
-            # And the model's own choice for them is left alone (said to Second Brain,
-            # "..., search for X on Google" stays an ask, as before).
-            out = sb.route(said, "media", {"action": "pause"})
-            if "second brain" in said.lower():
-                self.assertNotEqual((out or ("",))[0], self.C, said)
-            else:
-                self.assertIsNone(out, said)
-
-    def test_stop_start_ask_do_keep_their_meaning(self):
-        self.assertEqual(sb.intent("stop second brain"), ("stop_second_brain", {}))
-        self.assertEqual(sb.intent("open second brain"), ("start_second_brain", {}))
-        self.assertEqual(sb.intent("second brain, what do you think"),
-                         ("second_brain_ask", {"text": "what do you think"}))
-        self.assertEqual(sb.intent("second brain implement that"),
-                         ("second_brain_do", {"which": 0}))
-
-    def test_search_with_nothing_asks(self):
-        for said in ("second brain, search", "search my notes"):
-            self.assertEqual(sb.intent(said), ("ask", {"question": sb.ASK_SEARCH}), said)
-
-    def test_one_of_several_actions(self):
-        said = "pause second brain and play Kesariya on Spotify"
-        self.assertEqual(self.check(said, self.C, {"action": "pause", "text": ""}, multi=True),
-                         (self.C, {"action": "pause", "text": ""}))
-        self.assertIsNone(sb.route(said, "spotify_play", {"query": "Kesariya"}, multi=True))
-        said = "search my notes for terminal growth and open Excel"
-        self.assertEqual(self.check(said, self.C, {"action": "search",
-                                                   "text": "terminal growth"}, multi=True),
-                         (self.C, {"action": "search", "text": "terminal growth"}))
-
-    def test_an_answer_to_jarvis_question(self):
-        out = self.check("terminal growth", self.C, {"action": "search",
-                                                     "text": "terminal growth"},
-                         answering=True)
-        self.assertEqual(out, (self.C, {"action": "search", "text": "terminal growth"}))
-
-
-class RegisteredTest(unittest.TestCase):
-    def test_everywhere(self):
-        from jarvis import cloud_brain, confirm, learnlocal, pace, vocab
-        names = {s["name"] for s in SPECS if not s.get("internal")}
-        claude = {t["name"] for t in cloud_brain.claude_tools()}
-        for n in sb.TOOLS:
-            self.assertIn(n, names)
-            self.assertIn(n, claude)
-            self.assertIn(n, brain.EVIDENCE)
-            self.assertIn(n, learnlocal.NEVER_LOCAL)
-        self.assertIn("Second Brain", vocab.APP_NAMES)
-        self.assertIn("start_second_brain", pace.STARTS)
-        self.assertTrue(confirm.same_action("stop_second_brain", {}, "stop_second_brain", {}))
-        self.assertIn("second_brain_ask", brain.system_prompt({}))
-        self.assertIn("second_brain_control", sb.TOOLS)
-        self.assertIn("second_brain_control", pace.STARTS)
-        self.assertIn("second_brain_control", brain.system_prompt({}))
-
 
 class AppTest(unittest.TestCase):
     """The feed in app._decide_and_act, the second hearing's "Turn off." and shutdown."""
@@ -551,10 +378,10 @@ class AppTest(unittest.TestCase):
         a.brain = mock.Mock()
         a.lane = None
         a._cancel = threading.Event()
-        a._duck, a._pending, a.follow_up, a._ctx = None, None, None, None
+        a._duck, a._pending, a.follow_up = None, None, None
         a.dry_run = False
-        a._context_now = lambda: None
         a._names_from_context = lambda now: None
+        a.small = FakeSmall(a)
         a._ask_brain = mock.Mock(return_value=decided)
         a._pace = lambda *x: (0.0, 0.0)
         a._run_plan = mock.Mock(return_value=None)
@@ -667,67 +494,15 @@ class NoteTest(Base):
           "I need to note that down later", "noted", "notes", "add a task to note the comps",
           "note call Mom on my to-do list"]
 
-    def check(self, said, tool, args, multi=False, answering=False):
-        return brain.sanity_check(said, tool, args, multi=multi, answering=answering)
-
-    def test_his_words_exactly(self):
-        for said, words in self.YES.items():
-            want = (C, {"action": "note", "text": words})
-            self.assertEqual(sb.intent(said), want, said)
-            for tool, args in ((C, {"action": "note", "text": words}),
-                               ("remember", {"text": said, "kind": "fact"}),
-                               ("second_brain_ask", {"text": said}),
-                               ("ignore", {}), ("answer", {"text": "ok"})):
-                self.assertEqual(self.check(said, tool, args), want, f"{said} / {tool}")
-
     def test_only_while_running_unless_named(self):
         self.fake.running = False
         sb._forget()
         for said in self.YES:
-            got = sb.intent(said)
+            got = sb.control(said)
             if said in self.NAMED:
                 self.assertEqual((got or ("",))[0], C, said)
             else:
                 self.assertNotEqual((got or ("",))[0], C, said)
-
-    def test_off_the_model_choice_falls_back_to_jarvis_own_note(self):
-        self.fake.running = False
-        sb._forget()
-        self.assertEqual(self.check("note that the meeting moved to 5", C,
-                                    {"action": "note", "text": "the meeting moved to 5"}),
-                         ("remember", {"text": "the meeting moved to 5", "kind": "fact"}))
-        # Nothing to keep: the box says Second Brain isn't on.
-        self.assertEqual(self.check("note this", C, {"action": "note", "text": ""}),
-                         (C, {"action": "note", "text": ""}))
-        # And the model's own choice for "note that ..." is left alone.
-        self.assertIsNone(sb.route("note that the meeting moved to 5", "remember",
-                                   {"text": "the meeting moved to 5", "kind": "fact"}))
-
-    def test_never_steals_remember_tasks_or_reminders(self):
-        for said in self.NO:
-            self.assertNotEqual((sb.intent(said) or ("",))[0], C, said)
-            out = self.check(said, C, {"action": "note", "text": said})
-            self.assertNotEqual(out, (C, {"action": "note", "text": said}), said)
-        self.assertEqual(self.check("remember that I parked on level 2", "remember",
-                                    {"text": "I parked on level 2", "kind": "fact"}),
-                         ("remember", {"text": "I parked on level 2", "kind": "fact"}))
-        from jarvis import guardian
-        self.assertIsNotNone(guardian.adds("note down a task to call Mom"))
-
-    def test_a_password_is_never_noted(self):
-        from jarvis.agent import HARD_MSG
-        for said in ("note this: my wifi password is hunter2",
-                     "second brain, note that the OTP is 4411"):
-            self.assertEqual(self.check(said, C, {"action": "note", "text": said}),
-                             ("answer", {"text": HARD_MSG}), said)
-
-    def test_one_of_several_actions_keeps_the_models_words(self):
-        said = "note this and pause the music"
-        self.assertEqual(self.check(said, C, {"action": "note", "text": ""}, multi=True),
-                         (C, {"action": "note", "text": ""}))
-        self.assertEqual(self.check("note that beta is high and open Excel", C,
-                                    {"action": "note", "text": "beta is high"}, multi=True),
-                         (C, {"action": "note", "text": "beta is high"}))
 
     def test_the_line_and_the_box(self):
         p = self.tools().plan(C, {"action": "note", "text": "  the WACC  is 10.5 percent "})
@@ -740,81 +515,6 @@ class NoteTest(Base):
         self.assertEqual([(r["kind"], r["text"]) for r in self.lines()], [("note", "")])
         self.fake.running = False
         self.assertEqual(self.tools().plan(C, {"action": "note", "text": "x"}).run(), sb.NOT_ON)
-
-
-class ReviewTourPresenterWordsTest(unittest.TestCase):
-    """Day / week in review, the model tour and presenter mode: their own words only; a
-    plain "review" or "presenter" never fires."""
-    YES = {"my day in review": ("review", "day"),
-           "show me my week in review": ("review", "week"),
-           "review my day": ("review", "day"),
-           "recap my week": ("review", "week"),
-           "Hey Jarvis, review my week.": ("review", "week"),
-           "weekly review": ("review", "week"),
-           "second brain, day in review": ("review", "day"),
-           "second brain, review": ("review", "day"),
-           "week in review in second brain": ("review", "week"),
-           "start the model tour": ("tour", ""),
-           "Hey Jarvis, start the model tour.": ("tour", ""),
-           "model tour": ("tour", ""),
-           "walk them through the model": ("tour", ""),
-           "walk us through the DCF model": ("tour", ""),
-           "give them a tour of the model": ("tour", ""),
-           "second brain, start the tour": ("tour", ""),
-           "presenter mode on": ("presenter", "on"),
-           "turn on presenter mode": ("presenter", "on"),
-           "start presenter mode": ("presenter", "on"),
-           "presenter mode off": ("presenter", "off"),
-           "exit presenter mode": ("presenter", "off"),
-           "turn presenter mode off": ("presenter", "off"),
-           "presenter mode": ("presenter", ""),
-           "second brain, presentation mode on": ("presenter", "on")}
-    NO = ["review this email", "read the reviews", "write a review of this movie",
-          "who is the presenter", "open the presenter view", "make me the presenter",
-          "presentation mode", "turn on presentation mode", "how was my day",
-          "what did I do today", "take a tour of the city", "walk me through this",
-          "show me the model", "the model is wrong", "start the presentation",
-          "tour dates for Coldplay", "review", "presenter"]
-
-    def check(self, said, tool, args, multi=False):
-        return brain.sanity_check(said, tool, args, multi=multi)
-
-    def test_their_words(self):
-        for said, (action, text) in self.YES.items():
-            want = (C, {"action": action, "text": text})
-            self.assertEqual(sb.intent(said), want, said)
-            for tool, args in ((C, {"action": action, "text": text}),
-                               (C, {"action": action, "text": ""}),
-                               ("screen_task", {"goal": said, "app": ""}),
-                               ("app_control", {"app": "brave", "action": "full_screen"}),
-                               ("ignore", {})):
-                self.assertEqual(self.check(said, tool, args), want, f"{said} / {tool}")
-
-    def test_not_for_it(self):
-        for said in self.NO:
-            self.assertNotEqual((sb.intent(said) or ("",))[0], C, said)
-            for action in ("review", "tour", "presenter", "note"):
-                out = self.check(said, C, {"action": action, "text": ""})
-                self.assertNotEqual(out[0], C, f"{said} / {action}")
-
-    def test_one_of_several_actions(self):
-        self.assertEqual(self.check("presenter mode on and open Excel", C,
-                                    {"action": "presenter", "text": "on"}, multi=True),
-                         (C, {"action": "presenter", "text": "on"}))
-        self.assertEqual(self.check("review my week and pause the music", C,
-                                    {"action": "review", "text": "day"}, multi=True),
-                         (C, {"action": "review", "text": "week"}))
-        self.assertIsNone(sb.route("presenter mode on and open Excel", "open_app",
-                                   {"name": "Excel"}, multi=True))
-
-    def test_registered(self):
-        prompt = brain.system_prompt({})
-        for words in ('"note this"', "in review", "model tour", "presenter mode"):
-            self.assertIn(words, prompt)
-        spec = next(s for s in SPECS if s["name"] == C)
-        for action in ("note", "review", "tour", "presenter"):
-            self.assertIn(action, spec["parameters"]["action"]["enum"])
-            self.assertIn(action, brain.EVIDENCE[C].split())
 
 
 class ReviewTourPresenterPlanTest(Base):

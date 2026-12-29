@@ -23,7 +23,8 @@ import re
 import threading
 from pathlib import Path
 
-from .config import DATA_DIR
+from .config import DATA_DIR, save_json
+from .extras import cancelled
 
 log = logging.getLogger("jarvis.snippets")
 
@@ -101,13 +102,8 @@ def _read() -> tuple[dict, list]:
 
 
 def _write(saved: dict, aside: list) -> bool:
-    p = Path(FILE)
     try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"snippets": saved, "aside": aside[-KEEP:]}, indent=1, ensure_ascii=False),
-                       encoding="utf-8")
-        tmp.replace(p)
+        save_json(Path(FILE), {"snippets": saved, "aside": aside[-KEEP:]})
         return True
     except OSError as e:
         log.warning("snippets: couldn't save (%s)", type(e).__name__)
@@ -334,7 +330,7 @@ def _save(name: str, source: str) -> str:
         return TOO_LONG
     if looks_secret(text):
         return SECRET
-    if _cancelled():
+    if cancelled(_hooks):
         return ""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     old = saved.get(name)
@@ -354,13 +350,6 @@ def _save(name: str, source: str) -> str:
 def _box(box: str, plain: str) -> str:
     from .chats import BoxOnly
     return BoxOnly(box, plain)               # his text for the box alone, never the log
-
-
-def _cancelled() -> bool:
-    try:
-        return bool(_hooks is not None and _hooks.cancelled())
-    except Exception:
-        return False
 
 
 # ---- forget, bring back, undo ------------------------------------------------------------
@@ -485,7 +474,7 @@ def _put(name: str, text: str) -> str:
 
     def moved() -> bool:
         return not typer._same_place(t, ctx) or f is not None and not typer.same_box(t.focused(), f)
-    if _cancelled():
+    if cancelled(_hooks):
         return ""
     if keys:
         if moved():

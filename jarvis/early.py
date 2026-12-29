@@ -397,7 +397,7 @@ class Early:
             hit = fastlane.decide(text, alt, snap)
             if hit is not None:
                 return ("act" if self._can(text, alt, hit) else "local"), hit, snap
-        hit = app._habit_lane(text, alt, snap)
+        hit = app._quick_lane(text, alt)
         if hit is not None:
             return ("act" if self._can(text, alt, hit) else "local"), hit, snap
         if split.enabled(app.cfg) and split.find(text):
@@ -538,7 +538,7 @@ class Early:
             # Names: the very words, or the same habit read from the final hearings.
             return same_words(text, alt, acted["text"], acted["alt"]) or \
                 self._can(text, alt, acted["hit"]) and \
-                self.app._habit_lane(text, alt, None) == acted["hit"]
+                self.app._quick_lane(text, alt) == acted["hit"]
         got = turn.same_command(text, alt if words(alt) else text)
         return got is not None and got == turn.command(acted["text"])
 
@@ -558,13 +558,10 @@ class Early:
         from . import realtime, timing
         app, brain = self.app, getattr(self.app, "brain", None)
         ask = getattr(brain, "prepare", None)
-        if ask is None or len(self._preps) >= int(realtime.setting("asks_per_command")):
+        if ask is None or getattr(app, "small", None) is not None or len(self._preps) >= int(realtime.setting("asks_per_command")):
             return
         if not self.waste.left(realtime.setting("waste_rs_month")):
             log.info("early: this month's cap on unused answers is reached")
-            return
-        from . import askgate
-        if askgate.enabled() and app._nothing_asks(text, {"alt": alt}, None, {}):
             return
         box = app._ctx                       # what's open now, read since the wake
         if box is not None:

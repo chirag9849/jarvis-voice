@@ -27,7 +27,7 @@ Built in (fixed, listed, not editable):
 - "I'm leaving": pauses everything playing, shows the next event (the Guardian, read only),
   then away mode: Jarvis ignores "Hey Jarvis" until his own key press or click (the voice
   check is off, rule 3, so anyone could talk to it). `away_on()` / `away_off()` /
-  `is_away()` / `on_away(fn)`; the app calls `input_seen()` on his first real input.
+  `is_away()`; the app calls `input_seen()` on his first real input.
 - "Study mode" ("study mode for 45 minutes"): a timer (jarvis.timers), videos paused, an
   optional focus playlist at a set Spotify volume, and ONE nudge if YouTube / Netflix /
   Prime Video / JioHotstar comes to the front (a watcher thread, only while study mode is
@@ -51,7 +51,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import routineclock, timers, whichbrowser
-from .config import DATA_DIR
+from .config import DATA_DIR, save_json
 
 log = logging.getLogger("jarvis.routines")
 
@@ -78,28 +78,6 @@ _RESERVED = {"i'm leaving", "im leaving", "leaving", "heading out", "going out",
              "study", "focus mode", "goodnight", "good night", "away mode", "pause", "play",
              "stop", "resume", "terminate", "shut down", "shutdown", "allowed", "yes", "no",
              "save it", "save", "next", "skip", "mute", "unmute", "volume up", "volume down"}
-
-TOOL_SPEC = {
-    "name": "routine",
-    "description": ("The owner's named routines and the built-in ones. op: create (name, "
-                    "steps: list of his step words), run (name), add_step (name, step), "
-                    "remove_step (name, index 1-based), delete (name), list, show (name), "
-                    "leaving, study (minutes), study_stop, goodnight."),
-    "input_schema": {
-        "type": "object",
-        "properties": {
-            "op": {"type": "string", "enum": ["create", "run", "add_step", "remove_step",
-                                              "delete", "list", "show", "leaving", "study",
-                                              "study_stop", "goodnight"]},
-            "name": {"type": "string"},
-            "steps": {"type": "array", "items": {"type": "string"}},
-            "step": {"type": "string"},
-            "index": {"type": "integer"},
-            "minutes": {"type": "integer"},
-        },
-        "required": ["op"],
-    },
-}
 
 COMMANDS = [
     {"bucket": "timers", "action": "routine",
@@ -160,7 +138,6 @@ _draft: dict | None = None          # {"name", "steps", "at", "replaces"}
 _del_pending: dict | None = None    # {"name", "at"}
 
 _away = {"on": False, "since": 0.0}
-_away_listeners: list[Callable[[bool], None]] = []
 
 _study: dict = {"on": False}
 _study_thread: threading.Thread | None = None
@@ -197,7 +174,6 @@ def disable() -> None:
     with _lock:
         _store, _draft, _del_pending = {"routines": {}}, None, None
     _away.update(on=False, since=0.0)
-    _away_listeners.clear()
     _study.clear()
     _study["on"] = False
 
@@ -278,12 +254,8 @@ def _save() -> None:
         return
     with _lock:
         data = json.loads(json.dumps(_store))
-    p = Path(FILE)
     try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(p)
+        save_json(Path(FILE), data)
     except Exception:
         log.warning("routines: couldn't save %s", FILE, exc_info=True)
 
@@ -304,26 +276,10 @@ def is_away() -> bool:
     return bool(_away["on"])
 
 
-def on_away(fn: Callable[[bool], None]) -> None:
-    """fn(True) when away mode starts, fn(False) when it ends (the Telegram bridge, the
-    listener)."""
-    if fn not in _away_listeners:
-        _away_listeners.append(fn)
-
-
-def _tell_away(on: bool) -> None:
-    for fn in list(_away_listeners):
-        try:
-            fn(on)
-        except Exception:
-            log.exception("routines: an away listener failed")
-
-
 def away_on() -> str:
     if not _away["on"]:
         _away.update(on=True, since=_clock())
         log.info("away mode on")
-        _tell_away(True)
     return AWAY_ON_TEXT
 
 
@@ -334,7 +290,6 @@ def away_off() -> str:
     since = _away["since"]
     _away.update(on=False, since=0.0)
     log.info("away mode off")
-    _tell_away(False)
     lines = ["Welcome back."]
     ended = timers.ended_since(since) if timers.enabled() else []
     if ended:
@@ -440,8 +395,7 @@ def _tomorrow_event(now: datetime | None = None) -> str:
 
 # ---- words ---------------------------------------------------------------------------------
 
-def _norm(text: str) -> str:
-    return timers._norm(text)
+_norm = timers._norm
 
 
 _LEAD = re.compile(r"^(?:(?:hey|hi|ok|okay|a|hay|he)\s+)?(?:jarvis\b[\s,.:]*)?"
@@ -884,7 +838,7 @@ def run(name: str, pre_allowed: bool = False, done: int = 0, oks: int = 0, free:
             lines.append(f"{i}. {_title(step)}: failed ({str(e).strip() or 'error'}).")
             break
         while isinstance(r, Confirm):
-            if pre_allowed and oks < most:
+            if pre_allowed and oks < min(most, r.ahead):
                 oks += 1
                 if not free and not r.kind.startswith("close") and r.kind != "task":
                     did, c = [], r

@@ -21,9 +21,8 @@ every command needs its own "Hey Jarvis" ([control_mode] run_s = 0).
 Getting out always works: "exit control mode" is taken from the live text, over PC sound and
 in a call too, and so is Escape held for HOLD_ESC_S.
 
-Several things at once (design note: "it's not processing at the same time"): Claude is
-asked in his first short pause (_Ahead), also for a request that waits behind a task. One
-that turns out to need no window (BESIDE_TOOLS) is done beside the task.
+Several things at once (design note: "it's not processing at the same time"): a request
+that waits behind a task and needs no window (BESIDE_TOOLS) is done beside the task.
 
 What was heard and was not a command is kept nowhere: no voice log, no command log row, and
 while the mode is on jarvis.log has [hidden] in place of every text (_Hide).
@@ -47,7 +46,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from . import commands, control_allow as allow, control_floor, control_meant, control_mode as cm, control_stop, control_tier, control_words, early, passwords, progress, realtime, timing, turn
+from . import commands, control_allow as allow, control_floor, control_meant, control_mode as cm, control_stop, control_tier, control_words, early, passwords, progress, realtime, soundalike, timing, turn
 from .agent import ALLOWISH
 from .control_parts import Done, Step, last_act
 from .hinglish import has_hindi
@@ -62,6 +61,8 @@ ALLOW_MAX_S = 5.0            # an "allowed" is no longer than this
 LOOK_MAX_S = 12.0            # longer talk without a request in it isn't heard a second time
 STOP_LINE_S = 4.0            # words this short may be a "stop" that only ElevenLabs understands
 WAKE_WORDS_S = 1.3           # "Hey Jarvis" at the end of an utterance it cuts in two
+STALE_S = 8.0                # an order this old is no longer done after an outage, or when a newer one replaces it
+OUTAGE = "The connection dropped, so I didn't do that. Say it again."
 NOTE_S = 2.0                 # a note stays up this long
 STOP_AGAIN_S = 2.5           # the trained ear and the words both hear one "terminate"
 EAR_MAX = 8                  # utterances waiting to be heard
@@ -71,7 +72,8 @@ HOLD_ESC_S = 0.7             # Escape held this long ends the mode (never in a g
 BARE_EXIT_S = 0.7                            # wait this long for more after a bare "exit"
 EARLY_A_MINUTE, EARLY_ASKS = 20, 300          # early asks: their own silent allowance
 NOWAKE_RS_MONTH = 60.0       # Claude calls without "Hey Jarvis" (used or not): no early starts past this
-NOWAKE_CALL_RS = 0.04        # one such call that has no price of its own (Haiku: Rs 0.03 to 0.04)
+
+
 ASKS_A_MINUTE, ASKS = 20, 400                # Claude without "Hey Jarvis" (about US$0.18)
 # Without "Hey Jarvis" and long after his last order, a line that isn't surely room talk goes to Claude too. After
 # so many of them in a row that weren't for it, the room has to be quiet this long (s) before the next one: a TV or a
@@ -218,6 +220,17 @@ def doubts(text: str) -> bool:
     return control_stop._WRITES.match(text) is None and control_stop.read(end) != ""
 
 
+# Orders whose newer one takes their place (two timers or two lines to type are both wanted).
+_REPLACES = re.compile(r"(?:play|open|go|switch|move|shift|put|show|search|change)\b")
+
+
+def _replaced(old: str, new: str) -> bool:
+    """Is `new` the same order as `old` again, longer, or with another number?"""
+    a, b = cm.plain(old).split(), cm.plain(new).split()
+    return _REPLACES.match(cm.plain(old)) is not None and a[:1] == b[:1] and \
+        {w for w in a if not soundalike.numbers(w)} <= set(b)
+
+
 def unfinished(text: str) -> bool:
     return _more_s(text, smart=True) > 0
 
@@ -230,8 +243,12 @@ def _more_s(text: str, smart: bool = False) -> float:
         (turn.LONG_EXTRA_S if _GOES_ON.search(cm.plain(text)) else 0.0)
 
 
+STOPPED = "he said stop, or the mode ended"
 # After these words a line can't be over yet.
-_OPEN_END = re.compile(r"\b(?:the|a|an|my|and|or|with|some|aur|ya)$")
+_OPEN_END = re.compile(r"\b(?:the|a|an|my|and|or|with|some|aur|ya|into|onto|(?:and|please) open|a new)$|"
+                       # "change my speaker to", not "the song I was listening to" or "which screen is it on"
+                       r"(?:^|\b(?:and|please|now|to) )(?:change|switch|set|shift|move|go|connect|open|bring|take)\b"
+                       r"(?!.* (?:i|we|he|she|they|you|is|are|was|what|which)\b).* (?:to|on)$")
 
 
 def _rest_s(text: str, talks: bool) -> float:
@@ -287,13 +304,12 @@ _NAMED = re.compile(r"\b(?:play|put on|watch|listen|search|google|look up|find|t
 
 
 TOO_LONG = "Too long, say it again."
-FINAL_S = 1.0          # so long for the cloud's final text before nothing more is asked ahead
 RECOMMITS = 3          # he went on so often after a breath: then its text is asked for at the end, as before
 
 
 class _Ahead(early.Early):
-    """Claude asked in his first short pause (jarvis.early), for one utterance of control
-    mode. It does nothing itself; its monthly cap on unused answers holds here too."""
+    """The hearing of one utterance of control mode (jarvis.early): it does nothing itself. On today's path (no
+    conversation) a request that waits is also looked at here, to do it beside the one that runs."""
     WAY = realtime.Way({"prepare", "ask_early"})
 
     def __init__(self, app, wake: bool, times=None):
@@ -303,7 +319,6 @@ class _Ahead(early.Early):
         self.pc_sound = False            # the PC played something as he spoke
         self.waited = False              # it stood behind a task: the screen has changed
         self.talk = getattr(getattr(app, "control", None), "talk", None)
-        self.flight = None               # the conversation's answer, asked ahead
 
     def _sure(self, text: str) -> bool:
         return self.wake or judge(text) is not None
@@ -338,46 +353,14 @@ class _Ahead(early.Early):
         if not self.wake and c is not None:
             c.month.add(p.usd)
 
-    def _talks(self, text, alt) -> bool:
-        """Do these words go to the conversation, as far as can be told now?"""
-        from .agent import allowed_ahead
-        t, c = self.talk, self.app.control
-        stop = self.app.cfg.get("general", {}).get("stop_word", "terminate")
-        return not (c is None or t.permit.waits or t.private(text, alt) or
-                    commands.stop_in_request(text, stop) or allowed_ahead(text) or
-                    cm.meaning(text)[0] in ("end", "shut_down", "stop", "clear", "pause") or
-                    c.session.runs() and cm.full_stop(text) != "" or
-                    cm.meaning(text)[0] == "resume" and c.session._held() or
-                    not (self.wake or c.gate(text)) or t.fixed(text, alt) or
-                    t.local(text, alt) is not None)
-
-    def ask(self, text, alt=None):
-        """The conversation's answer to these words: the one on its way, else a new one.
-        None: not asked ahead."""
-        t = self.talk
-        with self._lock:
-            f = self.flight
-            if t.conv.fits(f, text):
-                return f
-            if self._dropped or not self._allowed(text):
-                return None
-            self.flight = t.conv.ahead(t.said(text, {"alt": alt, "no_wake": not self.wake,
-                                                     "pc_sound": self.pc_sound}),
-                                       t.now())
-        if f is not None:
-            f.drop()
-        return self.flight
-
     def _prepare(self, job, text, alt) -> None:
         if self.talk is None:
             return super()._prepare(job, text, alt)
-        if not (self._stale(job) or self._settled):
-            self.ask(text, alt)
 
     def _lane(self, text, alt):
         from . import extras
         if self.talk is not None:
-            return "brain" if self._talks(text, alt) else "local", None, None
+            return "local", None, None
         if self.app._extras_on() and extras.match(text, alt) is not None:
             return "local", None, None       # a fixed phrase: Claude won't be asked
         return super()._lane(text, alt)
@@ -388,53 +371,16 @@ class _Ahead(early.Early):
             return None                  # decided on what was in front then
         return got
 
-    def final(self, live, partial: str) -> None:
-        """The cloud's final text comes while he is still given time to go on: is it other than what Claude was asked
-        in the short pause, Claude is asked again now and not after that time. The same when nothing had been heard in
-        that pause (no live text yet, no Whisper: 2 of 6 orders lost 0.6 s, his PC, 25 Dec 2026)."""
-        job = {"round": self._round}
-
-        def go():
-            if not live.wait(FINAL_S) or live.error is not None or self._stale(job) or self._closed:
-                return
-            text = after_wake(live.text or "")[0]
-            if text and not self.talk.conv.fits(self.flight, cm.after_name(text)):
-                alt = after_wake(partial)[0] or None
-                self._decide(job, cm.after_name(text), cm.after_name(alt) if alt else None, None)
-        if self.talk is not None:
-            threading.Thread(target=go, daemon=True, name="control-final").start()
-
     def drop(self, why: str = "") -> None:
         if not self.hearing:
             super().drop(why)
-            if self.flight is not None:
-                self.flight.drop()               # what was asked and not used
 
     def beside(self, text: str, alt: str | None) -> tuple | None:
-        """For a request that waits: its action, when that needs no window. May ask
-        Claude, on this thread."""
+        """For a request that waits: its action, when that needs no window."""
         from . import extras
-        if self.app._extras_on():
-            hit = extras.match(text, alt)
-            if hit is not None:
-                return hit if hit[0] in BESIDE_TOOLS else None
-        kind, hit, _ = self._lane(text, alt)
-        if kind != "brain":
-            return hit if hit is not None and hit[0] in BESIDE_TOOLS else None
-        p = self._asked(text, alt)
-        if p is None:
-            self._prepare({"round": self._round}, text, alt)
-            p = self._asked(text, alt)
-        if p is None or not p.done.wait(early.GIVE_UP_S) or p.out is None or \
-                p.out[0] not in BESIDE_TOOLS:
-            return None
-        p.taken = True
-        self._count(p)
-        return p.out
-
-    def _asked(self, text, alt):
-        return next((p for p in reversed(self._preps)
-                     if early.same_words(text, alt, p.text, p.alt)), None)
+        hit = extras.match(text, alt) if self.app._extras_on() else None
+        hit = hit if hit is not None else self._lane(text, alt)[1]
+        return hit if hit is not None and hit[0] in BESIDE_TOOLS else None
 
 
 class _Said:
@@ -497,13 +443,14 @@ class _Later:
     """The voice log for one utterance: saved only once it proved to be a command."""
 
     def __init__(self, real):
-        self.real, self.kept = real, None
+        self.real, self.kept, self.why = real, None, None
 
     def new_id(self):
         return self.real.new_id()
 
     def save(self, cid, audio, info, **k) -> None:
-        if info.get("dropped") is None:
+        self.why = info.get("dropped")
+        if self.why is None:
             self.kept = ((cid, audio, info), k)
 
     def keep(self) -> None:
@@ -675,8 +622,6 @@ class ControlLive:
         if self.talk is not None:
             self.session.gate, self.session.room = self.gate, sure_room
             self.talk.conv.door = self.door
-            self.talk.conv.first = self.first_step
-            self.talk.conv.queued = self.more_waits
             self._working, self.talk.working = self.talk.working, self._working_on
 
     def gate(self, text: str) -> bool:
@@ -880,6 +825,8 @@ class ControlLive:
         taken = lis.pc_sound.mic_taken() if hasattr(lis.pc_sound, "mic_taken") else None
         if taken or lis._watching:
             # He dictates to another app, or Jarvis's own dictation runs: not for Jarvis.
+            if before is not None and before.speech_at is not None:
+                self._not_taken(before, before.partial, "another app took the microphone")
             self._drop(self._u)
             return
         if self._something():
@@ -893,6 +840,9 @@ class ControlLive:
             return                               # this block ends "Hey Jarvis"
         if not speaking:
             self._skip = self._long = False
+            if self._unheard:
+                log.info(f"control mode: not taken: a game is in front ({self._unheard * BLOCK / RATE:.1f} s)")
+                self._unheard = 0
         playing = bool(lis.pc_sound.playing())
         if self._next_is_his and u is None:
             self._next_is_his = False
@@ -900,6 +850,7 @@ class ControlLive:
             u.meta = {"strong": False, "unsure": False}
         if u is None and speaking and not self._skip:
             u = self._open_free(playing)
+            self._unheard += u is None
             if u is not None:
                 for b in list(self._tail)[:-1]:
                     self._take(u, *b)
@@ -974,6 +925,7 @@ class ControlLive:
         return True
 
     _idle_seen, _left_by_order, _first = 0, False, ""
+    _unheard = 0                                 # blocks of speech nobody listened to (a game)
 
     def _open_free(self, playing: bool) -> _Said | None:
         """Speech without "Hey Jarvis". Over PC sound or in a call only "exit control mode"
@@ -988,7 +940,7 @@ class ControlLive:
             return u
         u = self._open(wake=False)
         if self.talk is not None:
-            self._later(self.talk.ready if self.talk.recent() else self.talk.read_names)
+            self._later(self.talk.read_names)
         if time.monotonic() - self._asked_at < RECENT_S:
             self._connect(u)                     # nothing is sent before it reads as a request
         return u
@@ -1060,7 +1012,7 @@ class ControlLive:
 
     def _read_context(self) -> None:
         if self.talk is not None:
-            return self._later(self.talk.ready)
+            return self._later(self.talk.read_names)
         read = getattr(self.app, "prefetch_context", None)
         if read is not None:
             self._ctx_at = time.monotonic()
@@ -1076,6 +1028,8 @@ class ControlLive:
         if u.stop_only or u.speech_at is None or not words or len(u.audio) <= n + 3 or \
                 not (u.wake or self.session.wants(said)):
             u.meant = "?" if words else ""
+            if words:
+                self._not_taken(u, words, "\"Hey Jarvis\" came after it")
             self._settled(u)
             self._close(u)                       # the sound stays down for his next words
             return
@@ -1154,7 +1108,7 @@ class ControlLive:
         self._feed(u)
         self._pause(u, x)
         self._commits(u)
-        if u.box:
+        if u.box or not u.pc_sound:              # the logo moves a little while he speaks
             lis.overlay.level(float(np.sqrt(np.mean(x * x))) * 12)
         if u.speech_at is None:
             if now - u.born > float(lis.stt.get("no_speech_timeout", 5.0)):
@@ -1163,12 +1117,12 @@ class ControlLive:
         limit = min(float(lis.stt.get("max_command", 15.0)), self.cfg["utterance_s"])
         long = now - u.born > limit
         if u.quiet_since is not None and \
-                now - u.quiet_since >= max(_rest_s(u.partial, self.talk is not None), self._pause_s(u)) or long:
+                now - u.quiet_since >= max(_rest_s(turn.fuller(u.partial, getattr(u.live, "partial", "")), self.talk is not None), self._pause_s(u)) or long:
             self._long = self._long or long      # "exit control mode" may still come
             if u.stop_only or long and not u.wanted:
                 self._not_taken(u, u.partial, "it was too long" if not u.stop_only else
                                 "no \"Hey Jarvis\" in " + ("a " + u.elsewhere if u.elsewhere else
-                                                          "away mode or over sound"))
+                                                          "away mode, over sound, or the rest of too long talk"))
                 self._hint(u, playing)
                 if long and not u.stop_only and self._meant(u):
                     self._note(TOO_LONG)         # said, not dropped silently
@@ -1202,10 +1156,9 @@ class ControlLive:
     def _not_taken(u: _Said, words: str, why: str) -> None:
         """Every piece of speech that is dropped leaves its reason and its kind in the log,
         never its words. (Made up here whole: _Hide blanks a log line's arguments.)"""
-        n = len(str(words or "").split())
-        if n:
-            log.info(f"control mode: not taken: {why} ({n} words, {max(0.0, u.end - u.at):.1f} s, "
-                     f"PC sound {'on' if u.pc_sound or u.sound else 'off'})")
+        s = (u.end if u.end > u.at else time.monotonic()) - u.at      # no end yet: he still speaks
+        log.info(f"control mode: not taken: {why} ({len(str(words or '').split())} words, {s:.1f} s, "
+                 f"PC sound {'on' if u.pc_sound or u.sound else 'off'})")
 
     def _hint(self, u: _Said, playing: bool) -> None:
         """What reads as a request was not taken because the PC plays sound: say so, once."""
@@ -1258,6 +1211,7 @@ class ControlLive:
         u.check = None
         self._his.discard(u.uid)
         if playing or u.pc_sound or u.elsewhere:
+            self._not_taken(u, u.partial, "its sound has no \"Hey Jarvis\"")
             self._drop(u)
             return False
         u.wake, u.meta, u.clip = False, {}, None     # a quiet room: words like any other
@@ -1278,7 +1232,7 @@ class ControlLive:
             if u.ahead is None:
                 return
             if self.talk is not None and not u.wake:
-                self._later(self.talk.ready)     # what is open, as Claude will be told
+                self._later(self.talk.read_names)     # what is open, as Claude will be told
         if quiet is None:
             u.ahead.talking()
         else:
@@ -1343,8 +1297,6 @@ class ControlLive:
             return
         u.committed = True
         u.live.finish()
-        if u.ahead is not None:
-            u.ahead.final(u.live, u.partial)
 
     # ---- the end of an utterance ----
 
@@ -1428,10 +1380,13 @@ class ControlLive:
             u, alt = got
             self._hearing = u
             try:
-                if not u.dead:
+                if u.dead:
+                    self._not_taken(u, u.partial, STOPPED)
+                else:
                     self._hear(u, alt)
             except Exception:
                 log.exception("control mode: couldn't hear an utterance")
+                self._not_taken(u, u.partial, "an error")
             finally:
                 self._hearing = None
                 self._settled(u)
@@ -1514,7 +1469,7 @@ class ControlLive:
             if u.ahead is not None:
                 u.ahead.hearing = False
         if self.ended or u.dead:
-            return
+            return self._not_taken(u, u.partial, STOPPED)
         if view._relisten_gen is not None:
             if not u.pc_sound or u.wake:
                 self._next_is_his = True         # "... Hey Jarvis": his next words count
@@ -1522,7 +1477,7 @@ class ControlLive:
             return
         if ears.got is None:
             u.meant = "?" if u.partial or u.wake else ""
-            self._not_taken(u, u.partial or "?", "the hearing had no words for Jarvis")
+            self._not_taken(u, u.partial, view.voicelog and view.voicelog.why or "the hearing had no words for Jarvis")
             if u.box or self._may_allow():
                 self._note(self._again() or "I didn't catch that.")
             return
@@ -1571,8 +1526,6 @@ class ControlLive:
             self._ahead.pop(u.uid, None)
         if behind and self._ahead.get(u.uid) is not None:
             self._ahead[u.uid].waited = True
-        if mine is not None:
-            mine.sorted = not asks
         self._do(do)
         if asks:
             threading.Thread(target=self._sort_out, args=(mine, self._ahead.get(u.uid)),
@@ -1587,12 +1540,11 @@ class ControlLive:
             self._sorted_out(t, ahead)
         finally:
             self.floor.answer(t.uid, "?")        # nobody could tell (no answer changes that he was asked)
-            t.sorted = True                      # a long job may give way to it now
 
     def _open_things(self) -> tuple[list, tuple]:
         """What is open, and the ids of what is in front. Not known: nothing, so he is asked."""
         try:
-            s = self.talk.conv.world.snapshot()
+            s = self.talk.world.snapshot()
             return control_floor.open_things(s), (s.front, s.looking_at())
         except Exception:
             log.exception("control mode: what is open isn't known")
@@ -1615,7 +1567,7 @@ class ControlLive:
         if ahead is None:
             return
         if self.talk is not None:
-            return self._sort_out_talk(t, ahead)
+            return self._sort_out_talk(t)
         try:
             hit = ahead.beside(t.words, t.alt or None)
         except Exception:
@@ -1624,51 +1576,22 @@ class ControlLive:
         if hit is not None and self.session.beside_now(t):
             self._beside(t, hit)
 
-    def _sort_out_talk(self, t: cm.Task, ahead: "_Ahead") -> None:
-        """The same with the conversation: Claude also knows what is running now, and may say
-        that he doesn't want that any more."""
+    def _sort_out_talk(self, t: cm.Task) -> None:
+        """The same with the conversation: the small things are done beside it, and the floor is told what the order
+        is about (a step that waits for "allowed" may be hit by it)."""
         if t.quick:
             return
         side = self.talk.side_hit(t.words, t.alt or None, " . ".join([self.talk._words, *self.ahead_of(t.words)]))
-        if side is not None and not t.no_lane:   # nothing to ask Claude about
+        if side is not None and not t.no_lane:
             self.floor.answer(t.uid, control_floor.kind(t.words, t.alt or "", self._runs_now(t.uid), judge, True))
             if self.session.beside_now(t):
                 self._beside(t, side)
             return
-        from .control_brain import QUIET
-        flight = ahead.ask(t.words, t.alt or None)
-        what = self.talk.beside(t.words, flight)
-        if what != "stop":
-            hit = self.talk.local(t.words, t.alt or None) if flight is None else None
-            did = [hit] if hit is not None else [(c.name, c.args) for c in flight.got] if \
-                flight is not None and flight.finished.is_set() and flight.error is None else []
-            live = self._open_things()[0]
-            self.floor.answer(t.uid, control_floor.kind(
-                t.words, t.alt or "", self._runs_now(t.uid), judge, hit is not None, did, live),
-                control_floor.about(t.words, did, live))
-        if what == "stop":
-            with self.session._lock:
-                if t in self.session.waiting:
-                    t.stopped = True             # "stop_running" in it is done already
-                    self._do(self.session.drop_current())
-                    self._do(self.session.let_on(t))
-        elif what == "join":
-            if not self.talk.only_maybe(t.words, t.alt) and self.join(t, self.talk.said(t.words, self._meta(t))):
-                self._note(f"Added: {passwords.mask_live(t.words)}")
-        elif what == "beside" and self.session.beside_now(t):
-            self._beside_talk(t, flight)
-        elif not what and flight is not None and flight.finished.is_set() and flight.error is None and \
-                not {c.name for c in flight.got} <= QUIET:
-            # Claude would do something for them, and they are the rest of the order that runs: it gets them at its next step.
-            with self.session._lock:
-                run = self.session.current
-                if run is not None and self.session.added(run.gen) is t and self.join(t, self.talk.said(t.words, self._meta(t))):
-                    self._note(f"Added: {passwords.mask_live(t.words)}")
-
-    @staticmethod
-    def _meta(t: cm.Task) -> dict:
-        meta = dict(t.info.meta if t.info is not None else {}, alt=t.alt or None)
-        return meta if t.wake else dict(meta, no_wake=True)
+        hit = self.talk.local(t.words, t.alt or None)
+        did = [hit] if hit is not None else []
+        live = self._open_things()[0]
+        self.floor.answer(t.uid, control_floor.kind(t.words, t.alt or "", self._runs_now(t.uid), judge, hit is not None,
+                                                    did, live), control_floor.about(t.words, did, live))
 
     def ahead_of(self, words: str) -> list[str]:
         """The orders that wait and were given before these words."""
@@ -1676,42 +1599,9 @@ class ControlLive:
             before = [t.words for t in self.session.waiting]
         return before[:before.index(words)] if words in before else before
 
-    def _beside_talk(self, t: cm.Task, flight) -> None:
-        app, run = self.app, _Run(t)
-        with self._lock:
-            self._runs[t.gen] = run
-        entry = {"t": time.strftime("%Y-%m-%d %H:%M:%S"), "heard": t.words, "mode": "control"}
-        meta = dict(self._meta(t), gen=run)
-        times = t.info.times if t.info is not None else None
-        try:
-            if not t.wake:
-                self.used_early()
-            with timing.beside(times):           # never in the record of the order that runs
-                timing.mark("started")
-                self.talk.run_beside(t, run, entry, meta, flight)
-            question, app.follow_up = app.follow_up, None
-            if question:
-                self.session.asked(question, time.monotonic(), self._asks_for())
-                self._asked = True               # after it: else a tick in between takes it for unanswered
-                self._show_state()
-        finally:
-            self._log_stop(run)
-            self.side_done(run)
-            with self._lock:
-                self._runs.pop(run.gen, None)
-            self._do(self.session.finish(t.gen, time.monotonic()))
-            if not str(entry.get("outcome", "ignored")).startswith("ignored"):
-                app._log_command(entry)
-                timing.finish(times, entry)
-
     def _asks_for(self) -> float:
         """A step that waits for "allowed" waits a minute; any other question as ever."""
         return self.talk.permit.left() if self.talk is not None else 0.0
-
-    def waits_for_rest(self, run: _Run) -> None:
-        """Claude: his words stop half way."""
-        if not run.dropped:
-            self._do(self.session.incomplete(run.gen))
 
     def _sweep(self) -> None:
         """What was asked ahead for requests that are gone is counted and forgotten."""
@@ -1812,8 +1702,6 @@ class ControlLive:
             if run is self.running:
                 self.app._cancel.set()
                 self.app._cut_event().set()
-            elif (job := getattr(getattr(run, "task", None), "job", None)) is not None and job.halted:
-                self._later(lambda: self._let_go(run))
         timing.mark("stop")
 
     def stop_word(self) -> None:
@@ -1870,15 +1758,11 @@ class ControlLive:
         if self._reading:
             self.app._cut_event().set()
             return
-        if self.talk is not None and self.talk.by_him:
-            return
         self._do(self.session.touched())
 
     def can_pause(self) -> bool:
         t = self.session.current
         pcs = self.lis.pc_sound
-        if self.talk is not None and self.talk.by_him:
-            return False                         # he types what only he can
         return self._run_here() is not None and t is not None and t.state == "running" and \
             not (hasattr(pcs, "mic_taken") and pcs.mic_taken())
 
@@ -1916,7 +1800,7 @@ class ControlLive:
         self._note(text)
 
     def more_waits(self) -> bool:
-        return bool(self.session.waiting or self.session.jobs)
+        return bool(self.session.waiting)
 
     def may_ask(self) -> bool:
         """Without "Hey Jarvis", Claude is asked at most ASKS_A_MINUTE times a minute and
@@ -1946,20 +1830,6 @@ class ControlLive:
         self._early_all += 1
         return True
 
-    def used_early(self) -> None:
-        """Claude's early answer was used without "Hey Jarvis" (also "ignore"): it counts
-        against the ASKS_A_MINUTE and ASKS like a call made then; never refused, it is paid."""
-        now = time.monotonic()
-        while self._asks and now - self._asks[0] > 60:
-            self._asks.popleft()
-        self._asks.append(now)
-        self._asks_all += 1
-
-    def called_without_wake(self) -> None:
-        """Claude is asked now without "Hey Jarvis": its price joins the month's."""
-        from . import spend
-        self.month.add(NOWAKE_CALL_RS / spend.USD_TO_INR)
-
     def noting(self) -> bool:
         """A note (the request limit, ...) is still on its way through its display time."""
         return time.monotonic() < self._note_until
@@ -1986,8 +1856,6 @@ class ControlLive:
             return
         if s.asking() and self.talk is not None and self.talk.permit.waits:
             self.talk.show_permit()
-        elif self.talk is not None and self.talk.by_him:
-            return
         elif s.asking() and self.talk is not None:
             self.talk.question(self._question(s.asking()))
         elif s.asking():
@@ -1995,7 +1863,7 @@ class ControlLive:
         elif t is not None and t.state == "paused":
             box.message("Paused. Say \"continue\".", status="Jarvis")
         elif t is not None and self.running is not None and self.talk is not None:
-            self.talk.working(self.talk.far or "Working on it", t.words)
+            self.talk.working("Working on it", t.words)
         elif t is not None and self.running is not None:
             box.working("Working on it", "\n".join(x for x in (t.words, self._next_up()) if x))
         elif s.held() and not self._starting():
@@ -2101,94 +1969,24 @@ class ControlLive:
         return {"request": t.about, "question": "What did you mean instead?", "rounds": 1,
                 "at": time.monotonic()}
 
-    # ---- long jobs: they stand still between two steps while other orders are done (control_job) ----
-
-    def gives_way(self, run: _Run) -> bool:
-        """Does another order want the windows before the next step of this one?"""
-        return run is self.running and self._run_here() is run and (
-            self._side is not None or self.session.gives_way(run.gen, time.monotonic()))
-
-    def side_waits(self, run: _Run) -> bool:
-        """One beside the orders wants to go into a window now: it has the windows once nothing runs in them, and
-        nothing starts there until it is over (side_done)."""
-        with self._lock:
-            self._side = self._side or run
-            return self._side is not run or self.running is not None
-
-    def side_done(self, run: _Run) -> None:
-        with self._lock:
-            if self._side is run:
-                self._side = None
-
-    _side: _Run | None = None
-
-    def join(self, t: cm.Task, said, order=None) -> bool:
-        return self.session.join(t, said, order)
-
-    def stop_job(self, t: cm.Task, order=None) -> str:
-        """Claude heard that he wants one long job stopped. "": none stands still, or it was stopped before."""
-        s = self.session
-        if order is None and (t.stopped or t.fixes and not t.holds or not s.jobs):
-            return ""
-        if order is None and len(s.jobs) > 1:
-            return "Nothing is stopped: several long jobs are under way, so give the number of the one he means."
-        job = s.job(order, t.gen)
-        if job is None:
-            return "" if t.stopped or not s.jobs else "Nothing is stopped: no long job has that number."
-        self._do(s.end_job(job.gen))
-        self._do(s.let_on(t))
-        return f"It is stopped: {job.words}"
-
-    def _let_go(self, run: _Run) -> None:
-        """A job that stood still was stopped: what it had done is shown and written down."""
-        t = run.task
-        with self._lock:
-            self._runs.pop(run.gen, None)
-        out = self.talk.conv.let_go(t.job)
-        if out is None:
-            return
-        entry = {"t": time.strftime("%Y-%m-%d %H:%M:%S"), "heard": t.words, "mode": "control"}
-        self.talk._show(out, out.his, entry, run)
-        self.app._log_command(entry)
-
-    def _waits(self, run: _Run) -> None:
-        """What a job waits for (Done.wait), in a thread of its own."""
-        from .control_brain import _waited
-        line = _waited(run.task.job.wait, run.stop)
-        if not (run.dropped or self.ended):
-            self._do(self.session.wake(run.gen, line))
-
-    def _halts(self, run: _Run) -> bool:
-        """The job that ran stands still: is it kept, to go on later?"""
-        job = run.task.job
-        if job is None or not job.halted:
-            return False
-        if not self.session.halt(run.gen):
-            self._let_go(run)                    # stopped while it came to stand
-            return False
-        if job.wait is not None:
-            self._note("I wait for that and go on by myself.")
-            threading.Thread(target=self._waits, args=(run,), daemon=True, name="control-waits").start()
-        self._go.set()
-        return True
-
     def _work(self, t: cm.Task) -> None:
-        app, info, goes_on = self.app, t.info, t.job is not None and t.job.halted
-        run = goes_on and self._runs.get(t.gen) or _Run(t)
+        app, info = self.app, t.info
+        run = _Run(t)
         if self.talk is None and t.done and not t.about and any(d != "screen_task" for d in t.done):
             # Some of it was done before he went on to something else: never twice.
             self._do(self.session.finish(t.gen, time.monotonic()))
             self._note(f"I had already started \"{t.words}\". Tell me what's left of it.")
             return
-        while True:
-            with self._lock:
-                if self._side is None or self.ended:
-                    self._runs[t.gen] = self.running = run
-                    run.dropped = run.dropped or not self.session.alive(t.gen)
-                    break
-            self._over.wait(0.02)
-        if goes_on:
-            return self._goes_on(run)
+        with self._lock:
+            self._runs[t.gen] = self.running = run
+            run.dropped = run.dropped or not self.session.alive(t.gen)
+        late = self._too_late(t)
+        if late is not None:
+            log.info(f"control mode: an order of {time.monotonic() - t.born:.0f} s ago isn't done: "
+                     f"{'the connection dropped' if late else 'a newer one takes its place'}")
+            if late:
+                self._note(late)
+            return self._ran(run)
         times, vlog, meta = None, None, {}
         if info is not None:
             meta = dict(info.meta)
@@ -2228,9 +2026,6 @@ class ControlLive:
             with eyes.guarded(self.talk.picture_no) if self.talk is not None else contextlib.nullcontext():
                 app.handle(t.words, meta)
             entry = entries[-1] if entries else {}
-            if t.job is not None and t.job.halted:
-                self._room = 0                   # it was for Jarvis; the rest is said at its end
-                return
             if self.talk is not None:
                 self._placed(t.words, entry, before)
             self._keep(t.words, entry)
@@ -2244,21 +2039,16 @@ class ControlLive:
                                  not str(entry.get("outcome", "ignored")).startswith("ignored")):
             vlog.keep()
 
-    def _goes_on(self, run: _Run) -> None:
-        """A long job, from where it stood still."""
-        t, entries = run.task, []
-        meta = {**self._meta(t), "gen": run, "control": entries, "job": t.job, "times": None}
-        try:
-            if run.dropped:                      # stopped just as its turn came
-                return
-            self.app._pending = None
-            self.app.handle(t.words, meta)
-            if t.job.halted:
-                return
-            self._keep(t.words, entries[-1] if entries else {})
-            self._asks_him(run)
-        finally:
-            self._ran(run)
+    def _too_late(self, t: cm.Task) -> str | None:
+        """Why a new order that waited isn't done any more, in words for him ("" = a newer one says it), or None.
+        On 26 Dec 2026 one from before an outage ran 34 s later and started the wrong film."""
+        if time.monotonic() - t.born <= STALE_S or t.answer or t.about or t.fixes or \
+                control_stop.read(t.words) == "stop":
+            return None
+        if (getattr(self.app, "down_at", None) or 0.0) >= t.born:
+            return OUTAGE
+        return "" if any(n.born > t.born and not n.answer and _replaced(t.words, n.words) for n in
+                         (*self.session.waiting, *list(self.session.beside.values()))) else None
 
     def _asks_him(self, run: _Run) -> None:
         question, self.app.follow_up = self.app.follow_up, None
@@ -2268,7 +2058,7 @@ class ControlLive:
             self._show_state()
 
     def _ran(self, run: _Run) -> None:
-        """The order that ran is over, or stands still."""
+        """The order that ran is over."""
         app = self.app
         self._log_stop(run)
         with self._lock:
@@ -2276,21 +2066,19 @@ class ControlLive:
         app.road = None
         app._ctx = None                          # what was in front before this task is old now
         self._ctx_at = -1e9
-        if not self._halts(run):
-            with self._lock:
-                self._runs.pop(run.gen, None)
-            self._do(self.session.finish(run.gen, time.monotonic()))
+        with self._lock:
+            self._runs.pop(run.gen, None)
+        self._do(self.session.finish(run.gen, time.monotonic()))
         if app._duck is not None and not self.hearing_him():
             app.end_duck()
 
     def _tell(self, words: str, entry: dict) -> None:
-        """Something today's path did: the conversation knows about it too."""
+        """Something today's path did: he is talking to Jarvis."""
         out = str(entry.get("outcome") or "")
         if entry.get("tool") in (None, "ignore", "password") or out.startswith("ignored") or \
                 self.talk.private(words):
             return
         self.talk.last_at = time.monotonic()
-        self.talk.conv.record(words, f"{entry['tool']}: {out[:300]}")
 
     def _keep(self, words: str, entry: dict) -> None:
         """What was done, for his next requests ("that one", "again", "the other folder").
@@ -2316,10 +2104,9 @@ class ControlLive:
                "or \"again\"; all of it is over, never do it again unasked):\n" + \
                "\n".join(self._recent) if self._recent else ""
 
-    def _hold(self, parts: bool = False) -> bool | str:
+    def _hold(self) -> bool:
         """jarvis.progress.hold, on whatever thread carries the task out: waits while it is
-        paused. True: look at the screen again before acting. parts: "later" when another order is there meanwhile and
-        this is a long job, which can stand still."""
+        paused. True: look at the screen again before acting."""
         run, look, t0 = self._run_here(), False, time.monotonic()
         while run is not None and not (self.ended or run.dropped) and \
                 time.monotonic() - t0 < control_floor.TALK_S and \
@@ -2336,25 +2123,8 @@ class ControlLive:
             look = True
             if verdict == "wait":
                 run.paused = True
-                if parts and run.task.job is not None and run.task.job.long() and self.gives_way(run):
-                    return "later"
                 self._over.wait(0.05)
         return look
-
-    def first_step(self, cancel) -> None:
-        """Before the first thing an order does: he took a breath and goes on, so what he adds is read first. If it
-        belongs to the order, the order is put anew with it (cm.Session._went_on) and this one is over."""
-        more = float(self.cfg["more_s"])
-        if more <= 0:
-            return
-        with self._lock:
-            run = next((r for r in self._runs.values() if r.stop is cancel), None) or self.running
-        if run is None or run.task.done or run.task.heard is None:
-            return
-        t0, end = time.monotonic(), run.task.heard.end
-        while not (cancel.is_set() or run.dropped or self.ended) and time.monotonic() - t0 < control_floor.TALK_S and \
-                any(u.speech_at is not None and u.at - end <= more for u in self.floor.open(run.task.uid)):
-            time.sleep(control_floor.POLL_S)
 
     def _pause_s(self, u: _Said) -> float:
         """More silence than usual before his words are an order: a breath in the middle isn't the end of it. Not for
@@ -2419,36 +2189,15 @@ class ControlLive:
                 return                           # ("Hey Jarvis" and then nothing keeps it only for a moment)
             self._over.wait(0.02)
 
-    def _adding(self, run: _Run) -> bool:
-        """Between two steps (25 Dec 2026): he adds to the order or puts it right, so the step waits. All the steps of
-        an order together wait at most more_s for that: talk in the room goes on for longer. Did it wait?"""
-        s, t0, last = self.session, time.monotonic(), float(self.cfg["more_s"]) - run.added_s
-        while time.monotonic() - t0 < last and not (run.stop.is_set() or run.dropped or self.ended or run.task.job is None or run.task.job.adds):
-            now, t = time.monotonic(), s.added(run.gen)
-            if not (t is not None and not t.sorted and now - t.born < cm.SORT_S or any(
-                    u.speech_at is not None and not u.stop_only and (said := after_wake(u.partial))[0] and s.adds_to(
-                        run.gen, cm.Heard(said[0], u.at, now, wake=bool(said[1]))) for u in self.floor.open(run.task.uid))):
-                break
-            self._over.wait(0.02)
-        took = time.monotonic() - t0
-        run.added_s += took if took > 0.02 else 0.0
-        return took > 0.02
-
-    def hold_step(self, run: _Run, name: str) -> bool | str:
-        """The conversation is about to do `name`: waits while he uses the PC. True: stopped,
-        so don't; "later": another order first; "added": he said more to this one, which Claude reads first.
+    def hold_step(self, run: _Run, name: str) -> bool:
+        """The conversation is about to do `name`: waits while he uses the PC. True: stopped, so don't.
         (What it acts on is checked again by the part that does it.)"""
         here = run is self.running
-        for _ in range(2):
-            if here and self._hold(True) == "later" and not run.dropped:
-                return "later"
-            if not (here and run.task.done and self._adding(run)):
-                break
+        if here:
+            self._hold()
         if run.dropped or here and self.app._cancel.is_set() or self.ended:
             return True
         run.paused = False
-        if run.task.done and run.task.job is not None and run.task.job.adds:
-            return "added"
         self.session.did(run.gen, name)
         return False
 
@@ -2508,11 +2257,7 @@ class ControlLive:
             if run.dropped or not self.session.alive(t.gen):
                 return
             if given and hit[0] == "note":       # it has no plan of its own
-                done = self.talk.world.run("note", hit[1], self.talk.said(t.words, {}), run.stop)
-                if not done.ok:
-                    self._to_claude(t)
-                    return
-                self._note(done.text)
+                self._note(self.talk.world.pc.note(hit[1]["text"]))
                 entry.update(tool="note", outcome="done")
                 self._tell(t.words, entry)
                 return
@@ -2524,8 +2269,6 @@ class ControlLive:
                 if self.talk is not None and (plan.ask or plan.shutdown):
                     self._to_claude(t)           # only what needs no question runs beside
                     return
-                back = self.talk._volume_back(t.words) if self.talk is not None and hit[0] == "volume" and \
-                    not hit[1].get("app") else None
                 self._note(plan.label or t.words)
                 result = None if app.dry_run else plan.run()
                 failed = type(result).__name__ == "Failed"
@@ -2533,8 +2276,6 @@ class ControlLive:
                 timing.mark("done", last=True)
             if isinstance(result, str) and result:
                 self._note(str(result))
-            if back is not None and not failed:  # "undo that" is about this one now
-                self.talk.conv.noted(self.talk.done_with(plan.label or "volume", back))
             entry.update(tool=hit[0], args=hit[1], outcome="failed" if failed else
                          f"answered: {result}" if hit[0] == "answer" else "done")
             self._keep(t.words, entry)

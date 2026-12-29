@@ -4,7 +4,7 @@ import unittest
 from dataclasses import replace
 from unittest import mock
 
-from jarvis import brain, browser, media, netflix_flow, tools
+from jarvis import browser, media, netflix_flow, tools
 from jarvis.media import MediaSessions, Session
 
 # A Netflix that starts goes full screen with the real Brave's "f" key: never in tests.
@@ -152,19 +152,6 @@ class MediaActionTest(unittest.TestCase):
         _, _, fake = self.plan([NETFLIX], {"action": "play_pause"})
         self.assertEqual(fake.done, [("play", "Netflix in Brave")])
 
-    def test_netflix_not_open_gets_opened_and_asks_which_show(self):
-        from jarvis import browser
-        t = tools.Tools.__new__(tools.Tools)
-        with mock.patch.object(media, "shared", return_value=FakeSessions([SPOTIFY])), \
-                mock.patch.object(browser, "netflix_tab", return_value=None), \
-                mock.patch.object(tools.Tools, "_browse") as browse:
-            plan = t.plan("media", {"action": "play", "app": "netflix"})
-            self.assertEqual(plan.ask, "Which show?")
-            browse.assert_not_called()                 # only once the box asks
-            plan.before_ask()
-        browse.assert_called_once()
-        self.assertIn("netflix.com", browse.call_args.args[0])
-
     def test_netflix_tab_on_a_show_gets_played(self):
         # Design note: "If there's a Netflix tab open, it starts playing that".
         from jarvis import browser
@@ -174,57 +161,21 @@ class MediaActionTest(unittest.TestCase):
                 mock.patch.object(browser, "netflix_tab", return_value=(win, None)), \
                 mock.patch.object(browser, "active_url",
                                   return_value="netflix.com/watch/81234567?trackId=1"), \
-                mock.patch.object(browser, "netflix_resume", return_value=None) as resume:
+                mock.patch.object(netflix_flow, "resume", return_value=None) as resume:
             plan = t.plan("media", {"action": "play", "app": "netflix"})
             self.assertIsNone(plan.ask)
             plan.run()
-        resume.assert_called_once_with(win, cancel=None)      # the stop word's event
-
-    def test_netflix_tab_on_home_asks_which_show(self):
-        # "If there's a Netflix tab open with no video open, it can ask me which show."
-        # (A title's details page plays that title since 2026-11-21: test_netflix_flow.)
-        # 2026-11-24: /browse is also "Who's watching?", so the profile look runs first
-        # (profiles.at_picker), then "Which show?".
-        from jarvis import browser, profiles, winfocus
-        t = tools.Tools.__new__(tools.Tools)
-        for url in ("netflix.com/browse", "netflix.com/search?q=x", ""):
-            win = mock.Mock()
-            with mock.patch.object(media, "shared", return_value=FakeSessions([])), \
-                mock.patch.object(browser, "netflix_tab", return_value=(win, None)), \
-                mock.patch.object(browser, "active_url", return_value=url), \
-                mock.patch.object(profiles, "at_picker", return_value=None) as look, \
-                mock.patch.object(winfocus, "bring_to_front") as front:
-                plan = t.plan("media", {"action": "play", "app": "netflix"})
-                out = plan.run()
-                self.assertIsInstance(out, tools.Question, url)
-                self.assertEqual(out.text, "Which show?", url)
-                front.assert_called_once()
-                look.assert_called_once()
-
-    def test_netflix_home_on_the_picker_asks_the_profile_first(self):
-        from jarvis import browser, profiles, winfocus
-        t = tools.Tools.__new__(tools.Tools)
-        win = mock.Mock()
-        ask = profiles.PickerAsk("netflix", win, ["A", "B", "C"])
-        with mock.patch.object(media, "shared", return_value=FakeSessions([])), \
-                mock.patch.object(browser, "netflix_tab", return_value=(win, None)), \
-                mock.patch.object(browser, "active_url", return_value="netflix.com/browse"), \
-                mock.patch.object(profiles, "at_picker", return_value=ask), \
-                mock.patch.object(winfocus, "bring_to_front"):
-            out = t.plan("media", {"action": "play", "app": "netflix"}).run()
-        self.assertIsInstance(out, tools.Question)
-        self.assertIn("Which Netflix profile?", out.text)
-        self.assertIsNotNone(out.on_answer)
+        resume.assert_called_once_with(win, wait_s=0.0, cancel=None)      # the stop word's event
 
     def test_netflix_in_a_background_tab_is_only_switched_to_when_it_runs(self):
         from jarvis import browser, winfocus
         t = tools.Tools.__new__(tools.Tools)
         win, tab = mock.Mock(), mock.Mock()
-        for url, want in (("netflix.com/watch/8123", None), ("netflix.com/browse", "Which show?")):
+        for url, want in (("netflix.com/watch/8123", None), ("netflix.com/browse", "nothing plays yet")):
             with mock.patch.object(media, "shared", return_value=FakeSessions([])), \
                 mock.patch.object(browser, "netflix_tab", return_value=(win, tab)), \
                 mock.patch.object(browser, "netflix_page", return_value=(win, url)) as page, \
-                mock.patch.object(browser, "netflix_resume", return_value=None) as resume, \
+                mock.patch.object(netflix_flow, "resume", return_value=None) as resume, \
                 mock.patch.object(winfocus, "bring_to_front"):
                 plan = t.plan("media", {"action": "play", "app": "netflix"})
                 page.assert_not_called()               # nothing switched while planning
@@ -238,8 +189,8 @@ class MediaActionTest(unittest.TestCase):
                                  {"wait_s": netflix_flow.SWITCH_WAIT_S, "cancel": None})
                 self.assertIsNone(out)
             else:
-                self.assertIsInstance(out, tools.Question)
-                self.assertEqual(out.text, want)
+                self.assertIsInstance(out, tools.Failed)      # the small agent goes on
+                self.assertIn(want, out)
 
     def test_paused_netflix_player_is_played_directly_and_shown(self):
         _, _, fake = self.plan([NETFLIX, SPOTIFY], {"action": "play", "app": "netflix"})
@@ -290,16 +241,6 @@ class MediaActionTest(unittest.TestCase):
         self.assertIsNone(out)
         self.assertEqual(events, [("key", 0x20)])                # space, no Windows play
 
-    def test_netflix_key_not_working_then_the_eyes(self):
-        # Design note: Netflix's "weird pause" needs a click; Windows' play
-        # never worked on Netflix, so it isn't tried while Netflix is in front.
-        from jarvis import browser
-        with mock.patch.object(browser, "netflix_eyes_play", return_value="eyes said") as e:
-            out, events = self._play_session(NETFLIX, FakeSessions([NETFLIX]))  # stays paused
-        self.assertEqual(events, [("key", 0x20)])
-        e.assert_called_once()
-        self.assertEqual(out, "eyes said")
-
     def test_netflix_not_in_front_tries_again_then_windows_play(self):
         fake = FakeSessions([NETFLIX])
         real = fake.act
@@ -315,96 +256,6 @@ class MediaActionTest(unittest.TestCase):
         out, events = self._play_session(NETFLIX, FakeSessions([NETFLIX_ON]))
         self.assertIsNone(out)
         self.assertEqual(events, [])
-
-    def _resume(self, key_starts=False, eyes_said=None, plays_after_eyes=False):
-        """browser.netflix_resume with no Netflix player ever listed (2026-11-17 20:59:
-        a sleeping tab reloaded on the switch, space did nothing). Fake clock, Brave,
-        keys and eyes. Returns (out, events)."""
-        from jarvis import browser, eyes
-
-        class Clock:
-            t = 1000.0
-
-            def monotonic(self):
-                return self.t
-
-            def sleep(self, s):
-                self.t += s
-        events, state = [], {"playing": False}
-
-        def key(win, vk):
-            events.append(("key", vk))
-            state["playing"] = state["playing"] or key_starts
-            return True
-        fake_eyes = None
-        if eyes_said is not None:
-            fake_eyes = mock.Mock()
-            fake_eyes.cost_usd.return_value = 0.001
-
-            def run(job, hwnd, page_ok=None):
-                events.append(("eyes", hwnd, page_ok))
-                state["playing"] = state["playing"] or plays_after_eyes
-                return eyes.Result(ok=eyes_said == "DONE", said=eyes_said)
-            fake_eyes.run.side_effect = run
-        with mock.patch.object(browser, "time", Clock()), \
-                mock.patch.object(browser, "_bring_up", return_value=True), \
-                mock.patch("jarvis.control._focus_page"), \
-                mock.patch.object(browser, "_netflix_sessions", return_value=[]), \
-                mock.patch.object(browser, "_press_page_key", side_effect=key), \
-                mock.patch.object(browser, "netflix_playing",
-                                  side_effect=lambda wait_s=4.0: state["playing"]), \
-                mock.patch.object(eyes, "get", return_value=fake_eyes):
-            out = browser.netflix_resume(mock.Mock(NativeWindowHandle=77))
-        return out, events
-
-    def test_netflix_without_a_player_the_eyes_click_play_no_space(self):
-        # 20:59 live: space did nothing; owner: "You have to manually click it."
-        from jarvis import browser
-        out, events = self._resume(eyes_said="DONE", plays_after_eyes=True)
-        self.assertIsNone(out)
-        self.assertEqual(events, [("eyes", 77, browser.netflix_page_ok)])   # no key
-
-    def test_netflix_eyes_find_the_profile_screen(self):
-        out, _ = self._resume(eyes_said="PROFILE")
-        self.assertIn("who's watching", out)
-
-    def test_netflix_paused_on_a_search_page_asks_which_show_no_eyes(self):
-        # 2026-11-26 23:58: a paused Netflix listed, its tab on /search (the picker over
-        # it): the eyes were paid to press play on a page with no show. Now the free
-        # profile look runs, then "Which show?" (jarvis.profiles is off here).
-        from jarvis import browser, eyes
-        fake = mock.Mock()
-        fake.cost_usd.return_value = 0.0
-        for url in ("netflix.com/search?q=Brooklyn", "www.netflix.com/browse"):
-            with mock.patch.object(eyes, "get", return_value=fake), \
-                    mock.patch.object(eyes, "_eyes", fake), \
-                    mock.patch.object(browser, "active_url", return_value=url):
-                out, events = self._play_session(NETFLIX, FakeSessions([NETFLIX]))
-            self.assertIsInstance(out, tools.Question, url)
-            self.assertEqual(out.text, "Which show?")
-            self.assertEqual(events, [("key", 0x20)])
-        fake.run.assert_not_called()
-
-    def test_netflix_eyes_clicked_but_still_not_playing(self):
-        out, _ = self._resume(eyes_said="DONE")
-        self.assertIn("even after I clicked", out)
-
-    def test_netflix_without_eyes_says_so(self):
-        out, events = self._resume()
-        self.assertEqual(out, "Netflix didn't start. Press play there.")
-        self.assertEqual(events, [])
-
-    def test_youtube_windows_play_then_k_then_the_eyes(self):
-        from jarvis import browser, eyes
-        res = eyes.Result(ok=True, said="DONE")
-        with mock.patch.object(eyes, "fallback", return_value=(True, res)) as fb:
-            out, events = self._play_session(YOUTUBE, FakeSessions([YOUTUBE]))
-        self.assertEqual(events, [("windows", "play"), ("key", 0x4B)])
-        self.assertIsNone(out)                                    # the eyes did it
-        self.assertEqual(fb.call_args.kwargs["page_ok"], browser.youtube_page_ok)
-        with mock.patch.object(eyes, "get", return_value=None):
-            out, _ = self._play_session(YOUTUBE, FakeSessions([YOUTUBE]))
-        self.assertEqual(out, "It didn't start. Press play there.")
 
     def test_youtube_pages_the_eyes_may_click_in(self):
         from jarvis import browser
@@ -422,75 +273,6 @@ class MediaActionTest(unittest.TestCase):
 class EyesFallbackTest(unittest.TestCase):
     """The eyes as the last try anywhere the normal way didn't work (design note
     21:05). Never the real mouse or screen: the eyes are fakes here."""
-    def fake_eyes(self, said="DONE"):
-        from jarvis import eyes
-        e = mock.Mock()
-        e.cost_usd.return_value = 0.001
-        e.run.return_value = eyes.Result(ok=said == "DONE", said=said)
-        return e
-
-    def test_fallback_runs_the_check_and_shows_progress(self):
-        from jarvis import eyes, progress
-        shown = []
-        progress.set_sink(lambda status, text=None: shown.append(status))
-        self.addCleanup(progress.set_sink, None)
-        with mock.patch.object(eyes, "get", return_value=self.fake_eyes()):
-            worked, res = eyes.fallback("job", 5, check=lambda: True, what="X")
-        self.assertTrue(worked)
-        self.assertEqual(shown, ["Looking at the screen", "Checking"])
-        with mock.patch.object(eyes, "get", return_value=None):
-            self.assertEqual(eyes.fallback("job", 5), (False, None))
-
-    def test_eyes_never_open_menus_or_delete(self):
-        from jarvis import eyes
-        self.assertIn("three-dot", eyes.SYSTEM)
-        self.assertIn("delete", eyes.SYSTEM)
-
-    def test_vlc_key_not_working_then_the_eyes(self):
-        from jarvis import control, eyes
-        sound = iter([False, False])                       # paused, still paused after space
-        with mock.patch.object(control, "app_windows", return_value=[mock.Mock()]), \
-                mock.patch.object(control, "player_playing",
-                                  side_effect=lambda *a: next(sound, True)), \
-                mock.patch.object(control, "target_window", return_value=9), \
-                mock.patch.object(control, "_press") as press, \
-                mock.patch.object(control.time, "sleep"), \
-                mock.patch.object(eyes, "get", return_value=self.fake_eyes()) as g:
-            self.assertIsNone(control.player_play_pause("play"))
-        press.assert_called_once()
-        self.assertEqual(g.return_value.run.call_args.args[1], 9)    # the player's window
-
-    def test_spotify_buttons_failing_then_the_eyes(self):
-        from jarvis import eyes, spotify
-        fake = FakeSessions([SPOTIFY])
-        e = self.fake_eyes()
-        e.run.side_effect = lambda *a, **k: fake._s.__setitem__(0, SPOTIFY_ON) or \
-            eyes.Result(ok=True, said="DONE")
-        t = tools.Tools.__new__(tools.Tools)
-        with mock.patch.object(spotify, "resume", side_effect=TimeoutError("no button")), \
-                mock.patch.object(spotify, "_spotify_window",
-                                  return_value=mock.Mock(NativeWindowHandle=44)), \
-                mock.patch("jarvis.winfocus.bring_to_front"), \
-                mock.patch.object(tools.time, "sleep"), \
-                mock.patch.object(media, "shared", return_value=fake), \
-                mock.patch.object(eyes, "get", return_value=e):
-            out = t._spotify_resume().run()
-        self.assertIsNone(out)
-        self.assertEqual(e.run.call_args.args[1], 44)
-
-    def test_spotify_not_found(self):
-        from jarvis import eyes, spotify
-        t = tools.Tools.__new__(tools.Tools)
-        with mock.patch.object(spotify, "play", side_effect=TimeoutError("nothing")), \
-                mock.patch.object(spotify, "_spotify_window",
-                                  return_value=mock.Mock(NativeWindowHandle=44)), \
-                mock.patch("jarvis.winfocus.bring_to_front"), \
-                mock.patch.object(tools.time, "sleep"), \
-                mock.patch.object(media, "shared", return_value=FakeSessions([SPOTIFY])), \
-                mock.patch.object(eyes, "get", return_value=self.fake_eyes("NOT_FOUND")):
-            out = t._spotify_play("Sidhe Maut").run()
-        # playlists.spell writes the artist's own spelling (2026-11-28)
-        self.assertEqual(out, "Spotify didn't find Seedhe Maut.")
 
     def test_a_voice_pause_is_what_play_resumes_next(self):
         m = MediaSessions()
@@ -541,69 +323,6 @@ class WakePauseTest(unittest.TestCase):
                 mock.patch.object(tools, "_tap") as tap:
             self.assertEqual(self.app()._pause_what_plays(), [])
         tap.assert_not_called()
-
-
-class CopiedTitleTest(unittest.TestCase):
-    """Bench 2026-11-17: "put on a song" -> spotify_play "Arijit Singh", copied from the
-    paused track in "Right now". A copied title isn't a search; a correction is."""
-    CTX = ("Right now: Paused: Spotify (Arijit Singh - Kesariya). YouTube videos open in "
-           "Brave (* = the tab on screen): * SIDEMEN MAFIA IS BACK")
-
-    def test_copied_from_right_now_means_carry_on(self):
-        S = brain.sanity_check
-        self.assertEqual(S("put on a song", "spotify_play", {"query": "Arijit Singh"},
-                           self.CTX), ("spotify_resume", {}))
-        self.assertEqual(S("play the video I was watching", "youtube_play",
-                           {"query": "SIDEMEN MAFIA IS BACK"}, self.CTX)[0], "video")
-
-    def test_said_or_corrected_stays(self):
-        S = brain.sanity_check
-        for said, tool, q in (("play kesariya", "spotify_play", "Kesariya"),
-                              ("play arjit songs", "spotify_play", "Arijit Singh"),
-                              ("play the agri change video", "youtube_play", "Angry Ginge"),
-                              ("play the latest k s i video", "youtube_play", "KSI")):
-            self.assertEqual(S(said, tool, {"query": q}, self.CTX), (tool, {"query": q}), said)
-
-
-class AnswerWithQuestionTest(unittest.TestCase):
-    def test_a_question_answer_becomes_ask(self):
-        q = "Which trailer would you like to see?"
-        self.assertEqual(brain.sanity_check("show me the trailer", "answer", {"text": q}),
-                         ("ask", {"question": q}))
-        self.assertEqual(brain.sanity_check("what time is it", "answer",
-                                            {"text": "It's 6 PM."})[0], "answer")
-
-
-class PlainPlayAppTest(unittest.TestCase):
-    """2026-11-17 19:01: "play Netflix." -> "I can't open Netflix because you didn't name
-    a show", even after the retry. "Play <app>" alone means carry on there."""
-    CTX = ("Right now: Paused: Spotify (Don Toliver - You); YouTube in Brave (I Solved "
-           "Every Board Game). In front: Brave, Netflix. YouTube videos open in Brave")
-
-    def test_refusals_of_play_app_become_media_play(self):
-        S = brain.sanity_check
-        for said, app in (("play Netflix.", "netflix"), ("resume spotify", "spotify"),
-                          ("Play Netflix, that's on my browser right now.", "netflix"),
-                          ("netflix chalao", "netflix"), ("Can you play Spotify?", "spotify")):
-            for tool, args in (("answer", {"text": "I can't open Netflix because you didn't "
-                                           "name a show or movie. Which one?"}),
-                               ("ask", {"question": "Which show would you like to watch?"})):
-                self.assertEqual(S(said, tool, args, self.CTX),
-                                 ("media", {"action": "play", "app": app}), said)
-
-    def test_named_things_are_not_plain(self):
-        for said in ("play Stranger Things on Netflix", "play spotify and netflix",
-                     "I like Netflix", "what's on Netflix tonight"):
-            self.assertIsNone(brain.carry_on_app(said), said)
-
-    def test_on_my_screen_means_the_app_in_front(self):
-        self.assertEqual(brain.sanity_check("Play what's on my screen right now.", "media",
-                                            {"action": "play", "app": "youtube"}, self.CTX),
-                         ("media", {"action": "play", "app": "netflix"}))
-        yt = self.CTX.replace("In front: Brave, Netflix.", "In front: Brave (YouTube), I Solved.")
-        self.assertEqual(brain.front_app(yt), "youtube")
-        self.assertIsNone(brain.front_app("Right now: In front: WhatsApp, Chats."))
-
 
 
 class VideoPlayerTest(unittest.TestCase):

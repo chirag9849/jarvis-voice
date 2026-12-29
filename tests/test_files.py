@@ -47,6 +47,11 @@ class Search(unittest.TestCase):
     def test_episode(self):
         self.assertTrue(self.top("modern family season 2 episode 6").endswith("S02E06.1080p.mkv"))
 
+    def test_a_full_file_name_finds_that_file(self):
+        for name in ("Modern.Family.S02E06.1080p.mkv", "Interstellar (2014) 1080p.mkv", "interstellar behind the scenes.pdf"):
+            self.assertEqual(self.top(name).lower().rsplit("\\", 1)[-1], name.lower())
+        self.assertTrue(self.top("modern.family.s02e05.mkv").endswith("S02E05.1080p.mkv"))     # a shorter name: still no word "mkv"
+
     def test_missing_episode_does_not_fall_back_to_other_show(self):
         self.assertIsNone(self.top("succession season 2 episode 5"))
 

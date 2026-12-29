@@ -536,12 +536,13 @@ class ThreadTest(Base):
         h._cfg["interval_s"] = 0.05
         self.assertTrue(h.start())
         self.assertFalse(h.start())                   # already running
+        rec = h._rec
         time.sleep(0.2)
         t0 = time.monotonic()
         h.stop()
         self.assertLess(time.monotonic() - t0, 1.0)
         self.assertIsNone(h._thread)
-        self.assertGreater(h.stats()["calls"], 1)
+        self.assertGreater(rec.calls, 1)
 
     def test_off_does_nothing(self):
         h.disable()

@@ -147,13 +147,6 @@ def warm(wait: bool = False) -> None:
         th.join()
 
 
-def forget() -> None:
-    """Drop the loaded model and voiceprint (control mode closed, or voice setup redone)."""
-    global _voice, _loading
-    with _state:
-        _voice = _loading = None
-
-
 def _clip(audio) -> np.ndarray | None:
     """Our own mono copy at -1..1, or None when it isn't sound."""
     if not isinstance(audio, np.ndarray) or audio.ndim != 1 or not len(audio) \

@@ -302,7 +302,7 @@ class PauseTest(Base):
         api, title, text = self.toasts[0]
         self.assertEqual(api, "anthropic")
         self.assertIn("Claude", title)
-        self.assertEqual(text, "Claude credit ran out. I'm using the local model now. Top it "
+        self.assertEqual(text, "Claude credit ran out. Only simple orders work now. Top it "
                                "up, then say 'resume Claude'.")
         # Jarvis restarts before the box could say it: still paused, said once after.
         spend.disable()
@@ -418,18 +418,6 @@ class PauseTest(Base):
 
 # ---- who stops calling ------------------------------------------------------------------------
 
-class FakeBackup:
-    def __init__(self):
-        self.calls = 0
-
-    def decide(self, text, memory, **kw):
-        self.calls += 1
-        return "media", {"action": "pause"}
-
-    def stop(self):
-        pass
-
-
 class FakeClient:
     def __init__(self, error=None):
         self.error, self.calls = error, []
@@ -458,38 +446,7 @@ class BrainPauseTest(Base):
         from jarvis import cloud_brain
         b = cloud_brain.ClaudeBrain({"port": 0, "claude_model": "claude-haiku-5-5"},
                                     client=client)
-        b.backup = FakeBackup()
         return b
-
-    def test_out_of_credit_pauses_falls_back_and_stops_calling(self):
-        client = FakeClient(APIError(DetectTest.LOW, 400))
-        b = self.brain(client)
-        with self.assertLogs("jarvis", "WARNING"):
-            self.assertEqual(b.decide("pause the video", None), ("media", {"action": "pause"}))
-        self.assertEqual(b.last_source, "local")
-        self.assertTrue(spend.paused("anthropic"))
-        self.assertEqual(len(self.toasts), 1)
-        n = len(client.calls)
-        b.decide("pause the video", None)                    # paused: Claude not called
-        b.decide("pause the video", None)
-        self.assertEqual(len(client.calls), n)
-        self.assertEqual(b.backup.calls, 3)
-        # "Resume Claude": the next command tries Claude again, and it works.
-        spend.resume("anthropic")
-        client.error = None
-        b.decide("pause the video", None)
-        self.assertEqual(b.last_source, "claude")
-        self.assertGreater(len(client.calls), n)
-        line = self.lines()[-1]
-        self.assertEqual((line["api"], line["purpose"], line["model"]),
-                         ("anthropic", "brain", "claude-haiku-5-5"))
-
-    def test_a_transient_error_is_not_a_pause(self):
-        b = self.brain(FakeClient(APIError("Overloaded", 529)))
-        with self.assertLogs("jarvis", "WARNING"):
-            self.assertEqual(b.decide("pause the video", None)[0], "media")
-        self.assertFalse(spend.paused("anthropic"))
-        self.assertEqual(self.toasts, [])
 
     def test_start_skips_the_warm_call_while_paused(self):
         spend.pause("anthropic")
@@ -501,26 +458,6 @@ class BrainPauseTest(Base):
         self.assertEqual(client.calls, [])
         self.assertTrue(b.claude_ok)
         self.assertEqual(ready, [b])                         # the eyes get set up anyway
-
-    def test_eyes_and_screen_tasks_say_they_need_claude(self):
-        from jarvis import agent, eyes
-        spend.pause("anthropic")
-        client = FakeClient()
-        # Not only the paused check between this test and the real mouse and screen
-        # (review 2026-11-18): the cursor, the capture and the click are fakes too.
-        with mock.patch.object(eyes, "user32", mock.Mock()), \
-                mock.patch.object(eyes, "capture", side_effect=AssertionError("capture")), \
-                mock.patch.object(eyes, "_click", side_effect=AssertionError("click")):
-            res = eyes.Eyes(client, "claude-haiku-5-5").run("click play", 1234)
-        self.assertFalse(res.ok)
-        self.assertIn("out of credit", res.stopped)
-        task = agent.ScreenTask("open the settings", client=client, desktop=object(),
-                                progress=lambda *a: None)
-        out = task.run()
-        self.assertFalse(out.done)
-        self.assertIn("resume Claude", out.message)
-        self.assertEqual(client.calls, [])
-
 
 # ---- ElevenLabs -------------------------------------------------------------------------------
 

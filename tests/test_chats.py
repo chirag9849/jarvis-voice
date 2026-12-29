@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from jarvis import apphooks, chats, extras, replypick
+from jarvis import apphooks, chats, extras
 
 sys.path.insert(0, str(Path(__file__).parent))
 from test_screen_tiers import make_app  # noqa: E402
@@ -63,8 +63,7 @@ class Base(unittest.TestCase):
         for p in (mock.patch.object(chats, "ROOT", self.root), mock.patch.object(chats, "clock", lambda: self.now),
                   mock.patch.object(chats, "_start", lambda: None),       # tests call tick()
                   mock.patch.object(chats, "_full_screen", lambda: False),
-                  mock.patch("jarvis.idlereplay.idle_input_seconds", lambda: 0.0),
-                  mock.patch.object(replypick, "ON", True)):
+                  mock.patch("jarvis.idlereplay.idle_input_seconds", lambda: 0.0)):
             p.start()
             self.addCleanup(p.stop)
         self.pcs = mock.Mock(call_app=mock.Mock(return_value=None), mic_taken=mock.Mock(return_value=None))
@@ -497,34 +496,6 @@ class NamesStayInTheBox(Base):
 
 class InControlMode(TalkBase):
     """There his words and what was done go to Claude with the next request."""
-
-    def test_claude_gets_a_count_and_is_not_asked(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
-        from jarvis import fastlane
-        for p in (mock.patch.object(chats, "ROOT", root), mock.patch.object(chats, "clock", lambda: NOW),
-                  mock.patch.object(chats, "_start", lambda: None), mock.patch.object(extras, "match", chats.match),
-                  mock.patch.object(extras, "_on", True), mock.patch.object(extras, "modules", return_value=[chats]),
-                  mock.patch.object(fastlane, "enabled", lambda: False), mock.patch.object(self.app, "_extras_on", lambda: True)):
-            p.start()
-            self.addCleanup(p.stop)
-        chats.enable({})
-        self.addCleanup(chats.stop)
-        self.begin()
-        n = self.claude.n
-        self.tell("which chats are done")
-        self.assertEqual((self.box.up, self.claude.n), (chats.NONE, n))
-        (root / "D--x").mkdir()
-        (root / "D--x" / "a.jsonl").write_text("\n".join(map(json.dumps, (
-            {"type": "custom-title", "customTitle": "Blue Kettle"}, ended(540)))), encoding="utf-8")
-        os.utime(root / "D--x" / "a.jsonl", (NOW, NOW))
-        chats._listed = None
-        self.tell("which chats are finished")
-        self.assertIn("Blue Kettle: finished 9 min ago", self.box.up)
-        self.assertEqual(self.claude.n, n)
-        self.assertIn("1 finished", str(self.talk.conv.turns))
-        self.assertNotIn("Kettle", str(self.talk.conv.turns))
 
     def test_no_answer_reads_as_a_failure(self):
         from jarvis import control_talk

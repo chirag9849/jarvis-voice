@@ -1,15 +1,12 @@
 """Control mode: "open / switch to / go to / full screen / close <app>" acts at once when the whole order is just that and
 the name is one app (25 Dec 2026: 5 to 24 s each through Claude). Everything else still goes to Claude, and closing asks
 whatever it asked before. Nothing real is touched."""
-import json
 import unittest
 from unittest import mock
 
-import fake_tools  # noqa: F401
 from jarvis import quicklane
 from test_control_talk import PC_NOW, TalkBase
 
-SAY = [("say", {"text": "ok"})]
 NAMES = ["Excel", "Notepad", "Word", "Brave", "Photoshop", "Task Manager"]
 
 
@@ -54,29 +51,31 @@ class AppOrder(TalkBase):
         quicklane.enable(False)
         self.assertIsNone(self.hit("close Excel"))
 
-    def test_switching_and_closing_do_not_ask_claude(self):
-        self.begin()
-        self.tell("switch to Excel")
-        self.assertEqual(next(w.id for w in self.fake.windows if w.front), "w3")
-        self.tell("close Excel")
-        self.assertNotIn("w3", self.open_ids()[0])
-        self.assertEqual(self.claude.requests, [])
-        row = self.log_rows()[-1]
-        self.assertEqual((row["tool"], row["source"]), ("close", "fast"))
-
-    def test_a_close_that_needs_a_yes_goes_to_claude_with_nothing_closed(self):
-        self.begin()
-        self.claude.replies["close excel"] = [SAY]
-        with mock.patch.object(type(self.world), "_must_ask", lambda *a: ("Close Excel?", "")):
-            self.say("close Excel")
-            self.idle()
-        self.assertIn("w3", self.open_ids()[0])
-        self.assertIn("wanted to ask", json.dumps(self.claude.requests[-1]["messages"][-1]))
-
     def test_unsaved_work_stays_open_and_he_is_asked(self):
         self.begin()
         self.tell("close Word")
         self.assertIn("w2", self.open_ids()[0])
+
+    def test_they_are_done_and_seen(self):
+        self.begin()
+        self.tell("close Excel")
+        self.assertNotIn("w3", self.open_ids()[0])
+        self.assertIn("Closed Excel", self.log_rows()[-1]["outcome"])
+        self.tell("go to Word")
+        self.assertEqual(self.world.snapshot().front, "w2")
+
+    def test_a_program_that_asks_is_not_called_closed(self):
+        self.begin()
+        self.fake.saved[next(w.hwnd for w in self.fake.windows if w.id == "w3")] = False
+        with mock.patch.object(self.fake, "unsaved", lambda w: False):
+            self.tell("close Excel")
+        self.assertIn("still open", self.log_rows()[-1]["outcome"])
+
+    def test_second_brain_stays_open(self):
+        self.begin()
+        with mock.patch.object(self.fake, "refusal", lambda w: "That's Second Brain, so I didn't close it."):
+            self.tell("close Excel")
+        self.assertIn("w3", self.open_ids()[0])
 
 
 if __name__ == "__main__":

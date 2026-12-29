@@ -41,8 +41,6 @@ log = logging.getLogger("jarvis.hooks")
 # PC: the on-screen agent and numbered clicks (he can't watch or "terminate" them),
 # dictation (the mic), shutting Jarvis down (only his PC or sign-in starts it again).
 PHONE_BLOCKED = {"screen_task", "labels", "like", "dictate", "jarvis_shutdown"}
-PHONE_ACTIONS: set = set()        # kept for old callers; the block list decides now
-PHONE_APP_CONTROL: set = set()
 PHONE_NO = ("That one needs you at the PC (on-screen clicks, dictation or shutting me "
             "down), so I didn't do it.")
 PHONE_TIER = "That needs \"allowed, allowed\" at the PC, so I didn't do it."
@@ -423,8 +421,8 @@ class AppHooks:
 
     def locked(self) -> bool:
         """Is the PC locked, or on its sign-in screen?"""
-        from .control_watch import WinEvents
-        return WinEvents()._locked()
+        from .pccontrol import is_locked
+        return is_locked()
 
     def rekordbox_open(self) -> bool:
         import psutil
@@ -654,6 +652,8 @@ class AppHooks:
             from . import redact
             redact.hold(*heard_code(text), run_only=True)
         _RUN.heard = bool(heard)
+        from lab.gate import allowed
+        _RUN.unsaid = bool(heard) and not allowed(text)     # a voice note with no "allowed" in it
         _RUN.free = not heard and not tapped and self._no_limits()
         try:
             return self._remote_heard(text, heard)
@@ -994,7 +994,8 @@ class AppHooks:
                 return no
             name, args = decided
             from . import redact
-            if name == "type_text" or names_secret(text) or redact.held(text):
+            private = name == "type_text" or names_secret(text) or redact.held(text)
+            if private:
                 # Never "telegram 'X' -> ..." for words that may be a password (the habit
                 # builder reads those lines; jarvis.redact masks them anyway).
                 log.info("telegram command -> %s (words not logged)", name)
@@ -1025,9 +1026,11 @@ class AppHooks:
                 tools.delete_allowed = bool(delete)
                 tools.heard = text if name != "steps" else None
                 tools.typed = typed
+            # The small agent asks for what a voice note didn't allow; typed words stay allowed ahead (messages 367, 373).
+            ahead = not (args.get("small") and getattr(_RUN, "unsaid", False))
             try:
                 result = app._run_decided(name, args, text, source="telegram",
-                                          pre_allowed=True)
+                                          pre_allowed=ahead)
                 if typed and name not in ("screen_task", "steps", "answer") and \
                         self._refused_by_kind(result, said):
                     # A fixed action's own never-list ("click Delete"): on screen instead.
@@ -1046,15 +1049,19 @@ class AppHooks:
                     for k, v in saved.items():
                         setattr(tools, k, v)
             self._hold_box_words(text, decided, result)
+            if getattr(app, "small", None) is not None and not private:    # "undo that" is about this one too (jarvis.again)
+                from .app import written
+                app.memory.note(said, f"{name} {written(getattr(result, 'question', result)) or 'done'}")
             from .tools import Confirm, Failed, Question
             if isinstance(result, Failed):
                 log.info("telegram: the command failed (Failed)")
             else:
                 self.last_remote["ok"] = not isinstance(result, (Confirm, Question))
+            if isinstance(result, Confirm) and not ahead and result.ahead:
+                return f"{result.question} Send it again with allowed, allowed."
             if isinstance(result, Confirm):
-                # Still asking after every OK one command gets (PRE_ALLOWED_MAX).
-                return ("That needed more OKs than one command gets, so I stopped before: "
-                        f"{result.question}")
+                # Still asking after every OK one command gets, or it is the wrong chat.
+                return f"I stopped here and didn't do it: {result.question}"
             if isinstance(result, Question):
                 return result.text
             # `remote` (jarvis.askpage): the answer is for his chat, only the plain text for logs.

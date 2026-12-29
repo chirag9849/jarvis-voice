@@ -202,8 +202,8 @@ class Texts(Base):
 
     def test_too_long_and_bad_args(self):
         from jarvis.tools import ToolError
-        self.assertIn("up to 24 hours", timers.plan("timer", {"op": "set",
-                                                             "seconds": 25 * 3600}).run())
+        self.assertIn("up to 48 hours", timers.plan("timer", {"op": "set",
+                                                             "seconds": 49 * 3600}).run())
         with self.assertRaises(ToolError):
             timers.plan("timer", {"op": "set", "seconds": 0})
         with self.assertRaises(ToolError):

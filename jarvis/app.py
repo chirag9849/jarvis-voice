@@ -21,10 +21,10 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from . import commands, pace, realtime, refused, timing, titlemask, turn, whichbrowser
-from .config import DATA_DIR, ROOT, load_config
+from .config import DATA_DIR, load_config
 from .memory import Memory
 from .overlay import Overlay
-from .tools import Confirm, Failed, Plan, Question, ToolError, Tools, moves_what_opened
+from .tools import Confirm, Failed, Plan, Question, ToolError, Tools, moves_what_opened, unconfirmed
 
 _LAUNCHED = time.monotonic()     # the start's stages in the log count from here (main sets it)
 
@@ -107,6 +107,20 @@ def _is_running(name: str) -> bool:
 def _single_instance() -> bool:
     """False if another Jarvis is already running."""
     return _claim(JARVIS_MUTEX)
+
+
+class Line(str):
+    """A line the box has whole; .written is what the command log, memory and jarvis.log get instead (jarvis.small)."""
+    written = ""
+
+    def __new__(cls, text: str, written: str | None = None):
+        line = super().__new__(cls, text)
+        line.written = text if written is None else written
+        return line
+
+
+def written(line):
+    return getattr(line, "written", line)
 
 
 class _BoxGate:
@@ -203,7 +217,6 @@ class Jarvis:
         self._held_box = False          # a box held until his key press (a timer ended): its owner
         self.follow_up: str | None = None    # question to keep on screen while listening
         self._cancel = threading.Event()     # set by the stop word ("terminate")
-        self._ctx: dict | None = None        # open-tabs context being read in the background
         self._wake_paused_at = 0.0           # when "Hey Jarvis" last paused a video (a design rule)
         self._wake_paused: list | None = None   # exactly what it paused (None: media key)
         # "Which monitor is which": each screen shows its number (the owner's numbers).
@@ -221,14 +234,6 @@ class Jarvis:
         # The last command that ran ({tool, args, heard, at}), so "no, I meant X" / "undo
         # that" right after it can be read as a correction (brain.corrects_last).
         self._last_cmd: dict | None = None
-        # Learning from confirmed commands (design note, "do 2,4"): the store
-        # and memorized commands (jarvis.learnlocal), the idle replay through the backup
-        # brain (jarvis.idlereplay). Set up by _startup only (real starts).
-        self.lane = None
-        self.replayer = None
-        self._learn_last = 0.0               # time.time() of the last command logged
-        self._learn_dirty = False            # a command came since the last refresh
-        self._media_checks = False           # log "check: ok/no" after a play / pause
 
     def _show_screens(self) -> None:
         from .control import monitors
@@ -244,10 +249,10 @@ class Jarvis:
             # No answer to "... Say 'allowed, allowed'": nothing is done, and the box
             # says so (design note).
             log.info("no confirmation came for %r: nothing done",
-                     titlemask.line(pending["confirm"].question))
+                     titlemask.line(written(pending["confirm"].question)))
             try:
                 self._log_command({"t": time.strftime("%Y-%m-%d %H:%M:%S"),
-                                   "heard": "(no answer)", "answering": pending["question"],
+                                   "heard": "(no answer)", "answering": written(pending["question"]),
                                    "confirmed": False, "outcome": "not confirmed (silence)"})
                 self.overlay.message("Not confirmed, so I didn't do it.", status="Jarvis")
                 # Nothing else hides it (review 2026-11-18: a too-quiet answer left it up
@@ -269,14 +274,6 @@ class Jarvis:
             self.overlay.hide()
 
     # ---- a second "Hey Jarvis" starts the command over (design note) ------------
-
-    # Learning (set by _startup; these class defaults keep tests that build the app with
-    # __new__ on the old path: no store, no memorized answers, no media check).
-    lane = None
-    replayer = None
-    _learn_last = 0.0
-    _learn_dirty = False
-    _media_checks = False
 
     control = None       # jarvis.control_live.ControlLive while control mode is on
 
@@ -305,10 +302,10 @@ class Jarvis:
             # says so (review 2026-11-18: it vanished without a trace).
             self._answer_window(None)
             log.info("a second \"Hey Jarvis\": %r not confirmed, nothing done",
-                     titlemask.line(pending["confirm"].question))
+                     titlemask.line(written(pending["confirm"].question)))
             self._log_command({"t": time.strftime("%Y-%m-%d %H:%M:%S"),
                                "heard": "(a second Hey Jarvis)",
-                               "answering": pending["question"], "confirmed": False,
+                               "answering": written(pending["question"]), "confirmed": False,
                                "outcome": "not confirmed (a second Hey Jarvis)"})
         return self._duck is not None
 
@@ -378,7 +375,7 @@ class Jarvis:
     _PLAYING_OPS = {"streaming": {"play", "resume"},
                     "appletv": {"play", "play_pause", "play_title"}}
     # Fixed phrases that change nothing he'd miss: ignored after an unsure wake.
-    QUIET_IF_UNSURE = {"spend", "api_resume", "credit", "local_progress", "guardian",
+    QUIET_IF_UNSURE = {"spend", "api_resume", "credit", "guardian",
                        "agents", "stocks"}
 
     def duck_for_wake(self, strong: bool = False) -> None:
@@ -421,9 +418,10 @@ class Jarvis:
 
     # ---- the pipeline after speech-to-text ------------------------------
 
-    def handle(self, text: str, meta: dict | None = None) -> None:
+    def handle(self, text: str, meta: dict | None = None) -> bool | None:
         """meta (from the listener): the wake word's scores, the PC sound check, and the
-        second speech recogniser's hearing ("alt")."""
+        second speech recogniser's hearing ("alt"). True: listen a little for "undo" or
+        "try again" without "Hey Jarvis" (jarvis.listen_after)."""
         from . import passwords
         text, meta = passwords.guard(text.replace("﻿", "").strip(), meta)
         if not text or self._stopping:
@@ -435,8 +433,9 @@ class Jarvis:
         try:
             self._lane_no += 1
             self._handle_done = False
+            after = False
             try:
-                self._handle(text, meta or {})
+                after = self._handle(text, meta or {})
             except Exception:
                 log.exception("failed on %r", text)
                 self._flash(self.WENT_WRONG, error=True)
@@ -452,7 +451,7 @@ class Jarvis:
                     if self.follow_up and not self._superseded():
                         # It came as a question went up: the stop wins (a design rule).
                         log.info("stop word: dropping the question %r",
-                                 titlemask.line(str(self.follow_up)))
+                                 titlemask.line(str(written(self.follow_up))))
                         self.cancel_follow_up()
                     self.overlay.hide()
                 self._cmd_gen = None             # no command in progress (_superseded)
@@ -460,6 +459,7 @@ class Jarvis:
                 spend.end_command()              # later paid calls: no command
         finally:
             self._busy.release()
+        return after
 
     # ---- a command that hangs (25 Dec 2026) --------------------------------------------
     # One command at a time holds _busy. One stuck in a call that ignores "terminate" (a
@@ -620,76 +620,21 @@ class Jarvis:
         timing.mark("stop")
 
     def prefetch_context(self) -> None:
-        """Called when the listener starts listening: read which YouTube videos are open
-        in Brave (~0.3 s) while the owner is still talking, so the model knows."""
-        box = {"done": threading.Event(), "text": None}
-        self._ctx = box
+        """Called when the listener starts listening: Claude's connection opens while he still talks
+        (free, ~0.35 s; 2026-12-25), and the artist that plays is learnt as a name."""
         if (self.cfg.get("speed") or {}).get("keepalive_s"):
-            # Claude's connection opens while he still talks (free, ~0.35 s; 2026-12-25).
             warm = getattr(self.brain, "warm", None)
             if warm is not None:
                 warm()
 
         def work() -> None:
-            # What's playing and open right now, so the model can tell "play the music"
-            # (carry on) from "play X" (find X). 2026-11-17: without this it searched
-            # Spotify for "music" and for "Sportify".
-            lines = []
-            playing = ""
             try:
                 from .media import shared
-                playing = shared().summary()      # every app playing or paused
-                lines.append(playing)
+                self._names_from_context(shared().summary())
             except Exception:
                 log.debug("couldn't read the media sessions", exc_info=True)
-            if "Spotify" not in playing:
-                try:
-                    from .spotify import state
-                    lines.append(state())
-                except Exception:
-                    log.debug("couldn't read Spotify's state", exc_info=True)
-            try:
-                from .control import in_front
-                lines.append(in_front())
-            except Exception:
-                log.debug("couldn't read the window in front", exc_info=True)
-            try:
-                from .browser import open_videos_summary
-                lines.append(open_videos_summary())
-            except Exception:
-                log.debug("couldn't read the open tabs", exc_info=True)
-            try:
-                from .control import screens_summary
-                lines.append(screens_summary())        # "move Brave to screen 2"
-            except Exception:
-                log.debug("couldn't read the screens", exc_info=True)
-            lines = [line for line in lines if line]
-            box["text"] = ("Right now: " + " ".join(lines)) if lines else None
-            box["done"].set()
 
         threading.Thread(target=work, daemon=True, name="context").start()
-
-    _looked = None           # what is open, read ahead for the next question
-
-    def prefetch_state(self) -> None:
-        """Called at the end of his words: the tabs and windows Claude may need are read
-        while the final hearing is on its way, not after it (2026-12-25). Never raises."""
-        box, look = self._ctx, getattr(getattr(self, "brain", None), "look", None)
-        if box is not None and look is not None:
-            box["state"] = look()
-
-    def _context_now(self) -> str | None:
-        box = self._ctx
-        if box is None:
-            self.prefetch_context()
-            box = self._ctx
-        t0, times = time.monotonic(), timing.current()
-        box["done"].wait(1.5)
-        if times is not None:
-            times.add("context_wait", (time.monotonic() - t0) * 1000)
-        self._ctx = None
-        self._looked = box.get("state")
-        return box["text"]
 
     def _log_command(self, entry: dict) -> None:
         """One JSON line per command in data/command_log.jsonl: what was heard, what was
@@ -704,22 +649,8 @@ class Jarvis:
             clean = titlemask.said(scrub(entry))  # a code, password or card number he said
             with open(path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(clean, ensure_ascii=False) + "\n")
-            from . import patterns               # "what he usually does next" (2026-11-24)
-            if patterns.enabled():
-                patterns.saw(entry)
         except Exception:
             log.exception("couldn't write the command log")
-            clean = None
-        try:
-            # A failure then a retry that worked teaches a fix (jarvis.selflearn,
-            # 2026-11-27); Telegram commands reach it through its log handler.
-            from . import habits, selflearn
-            if selflearn.enabled() and isinstance(clean, dict):
-                selflearn.observe(clean)
-            if isinstance(clean, dict):
-                habits.saw(clean)        # a corrected habit stops now, not at the next build
-        except Exception:
-            log.debug("selflearn: observe failed", exc_info=True)
 
     def _stopped(self, text: str, entry: dict) -> None:
         log.info("stopped by the stop word: %r", text)
@@ -740,20 +671,22 @@ class Jarvis:
 
     # ---- the pipeline after speech-to-text --------------------------------
 
-    def _handle(self, text: str, meta: dict | None = None) -> None:
+    def _handle(self, text: str, meta: dict | None = None) -> bool:
         hold = self.cfg["overlay"]["hold_ms"] / 1000
         pending, self._pending = self._pending, None
         if pending and "at" in pending and \
                 time.monotonic() - pending["at"] > self.ANSWER_WITHIN_S:
             # A question nobody answered must not turn a much later wake into its
             # "answer" (review 2026-11-17: it could stay pending for hours).
-            log.info("dropping the old question %r", titlemask.line(pending.get("question") or ""))
+            log.info("dropping the old question %r", titlemask.line(written(pending.get("question") or "")))
             pending = None
         meta = meta or {}
+        if self.small is not None and self.small.retry(text, asked=(pending or {}).get("question", "")):
+            pending = None                                   # "try again" answers no question
         timing.run(meta.get("times"))
         realtime.run(meta.get("way"))
         entry = {"t": time.strftime("%Y-%m-%d %H:%M:%S"), "heard": text,
-                 "answering": pending["question"] if pending else None}
+                 "answering": written(pending["question"]) if pending else None}
         if meta.get("alt"):
             entry["heard_2"] = meta["alt"]
         if meta.get("hindi"):
@@ -774,25 +707,25 @@ class Jarvis:
             self._cancel.clear()
         # A second "Hey Jarvis" (restart_for_wake) may have replaced it already, or will.
         self._cmd_gen = meta.get("gen", self._gen)
+        did, began = False, time.time()                      # jarvis.again stamps its record with this clock
+        noted = self.memory.recent[-1] if self.memory.recent else None
         try:
             if self._superseded():
                 entry["outcome"] = "stopped"
                 log.info("not running %r: a second \"Hey Jarvis\" replaced it", text)
             elif stop_early:
                 log.info("\"terminate\" came while %r was being heard", text)
-                self._ctx = None
                 self._answer_window(None)
                 if pending and pending.get("confirm"):
                     entry["confirmed"] = False
                 self._stopped(text, entry)
             elif pending and pending.get("confirm"):
-                self._ctx = None
                 self._answer_confirm(text, pending, entry, meta)
             elif pending and pending.get("on_answer") and \
                     not commands.says_stop(text, self.cfg["general"].get("stop_word",
                                                                          "terminate")) and \
                     self._answer_module(text, pending, entry, meta):
-                self._ctx = None                     # a feature module took its answer
+                pass                                 # a feature module took its answer
             else:
                 self._answer_window(None)            # a confirmation window is over
                 if pending and pending.get("on_answer"):
@@ -814,6 +747,15 @@ class Jarvis:
             timing.over(times)
             if meta.get("early") is not None:
                 meta["early"].drop()             # what nobody confirmed is undone, counted
+            done = str(entry.get("outcome", "ignored"))
+            if "tool" in entry and not done.startswith("ignored") and noted is (self.memory.recent[-1] if self.memory.recent else None):
+                # Every command that did something is on record, or "undo that" takes back the one before it.
+                self.memory.note(text, f"{entry['tool']} {entry.get('args')}: {done}")
+            if self.small is not None:
+                # It did something: a new note. "Try again" / "undo that" are noted also when they found nothing: there, the record says.
+                from .again import mine
+                new = bool(self.memory.recent) and self.memory.recent[-1] is not noted
+                did = (self.small.redo.last or {}).get("at", 0) >= began or new and not mine(text)
             # Only the log's word for it: a screen task that didn't get there is "failed".
             logged = self._honest(entry)
             if "control" in meta:
@@ -824,7 +766,6 @@ class Jarvis:
                 # Control mode, no "Hey Jarvis": talk that only sounded like a request, or
                 # that was dropped before anything was decided, is not kept.
                 self._log_command(logged)
-                self._learn_after(entry)
             if "control" in meta:
                 meta["control"].append(entry)
             self._work_out(times)
@@ -833,8 +774,13 @@ class Jarvis:
                 self._learn(entry)
             if not replaced:
                 self._credit_note(entry)
-                self._phrase_note(entry)
-                self._learn_note(entry)
+        # "Undo" without "Hey Jarvis": not while a question is open (it listens already), in control mode
+        # (the same), away, turning off, in a call or in a game.
+        if not did or replaced or self._pending is not None or self.control is not None or "control" in meta \
+                or self._stopping or self.is_away() or self._in_call():
+            return False
+        from . import games
+        return not games.is_gaming()
 
     @staticmethod
     def _honest(entry: dict) -> dict:
@@ -859,40 +805,6 @@ class Jarvis:
             times.work_out(lambda t: timing.lane_choice(t, mode))
         except Exception:
             log.debug("timing: couldn't work out the hearing", exc_info=True)
-
-    def _learn_note(self, entry: dict) -> None:
-        """After a command that did something: the nightly review's line ("Learnt 3 fixes
-        overnight ..."), once (jarvis.selflearn.take_note). Real starts only."""
-        if not getattr(self, "_phrase_notes", False) or getattr(self, "dry_run", False) or \
-                self._pending is not None or not str(entry.get("outcome", "")).startswith(
-                    ("done", "answered", "failed")):
-            return
-        try:
-            from . import selflearn
-            text = selflearn.take_note() if selflearn.enabled() else None
-        except Exception:
-            log.debug("learn note failed", exc_info=True)
-            return
-        if text:
-            log.info("selflearn: %s", text)
-            self._flash(text, reading=True, status="Learnt overnight")
-
-    def _phrase_note(self, entry: dict) -> None:
-        """After a command that did something: phrase training's result line, once
-        ("Batch 1: Whisper 37% -> 33% words wrong ..."), when a batch finished learning in
-        the background while Jarvis ran. Real starts only (`_phrase_notes`)."""
-        if not getattr(self, "_phrase_notes", False) or self._pending is not None or not str(
-                entry.get("outcome", "")).startswith(("done", "answered", "failed")):
-            return
-        try:
-            from .phrase_learn import take_summary
-            text = take_summary()
-        except Exception:
-            log.debug("phrase summary failed", exc_info=True)
-            return
-        if text:
-            log.info("phrase training: %s", text)
-            self._flash(text, reading=True, status="Phrase training")
 
     def _input_should_arm(self) -> bool:
         """jarvis.inputwatch: is a command in progress (listening, deciding, running, or
@@ -981,9 +893,6 @@ class Jarvis:
             log.debug("credit check failed", exc_info=True)
             return
         if note:
-            if getattr(getattr(self, "brain", None), "backup", True) is None:   # no local model here
-                from .spend import INSTEAD
-                note = note.replace(INSTEAD["anthropic"] + ". ", "")
             log.info("credit: %s", note)
             if ran_out:
                 # An API ran out (jarvis.spend). The box is the only place he sees it (no
@@ -1014,59 +923,6 @@ class Jarvis:
         except Exception:
             log.exception("wake learning failed")
 
-    def _followup_on(self) -> bool:
-        """[followup] enabled (on by default since 2026-12-04): answers read with
-        the request they answer."""
-        try:
-            return bool(self.cfg.get("followup", {}).get("enabled", False))
-        except Exception:
-            return False
-
-    def _pick_reply(self, text: str, meta: dict | None, pending: dict | None,
-                    entry: dict) -> str | None:
-        """His reply to a question that listed choices, as the choice he meant
-        (jarvis.replypick: free local match first, then the AI model, which may only pick
-        one of them). None when there is no list, it isn't clear, or [followup] is off.
-        Logged as entry["reply_pick"] {how, n, ms, model_ms, usd}."""
-        if not pending or pending.get("confirm") or not self._followup_on():
-            return None
-        from . import replypick
-        try:
-            choices = replypick.options(pending.get("question"))
-            if len(choices) < 2:
-                return None
-            done = entry.get("reply_pick")
-            if done is not None:
-                # Already read for this command (a module's handler, then the lanes):
-                # never a second model call for the same words.
-                i = done.get("i")
-                return choices[i] if isinstance(i, int) and 0 <= i < len(choices) else None
-            meta = meta or {}
-            # No paid call for words after an unsure wake (they may not be his).
-            got = replypick.pick(pending.get("question"), choices, text, meta.get("alt"),
-                                 ai=not meta.get("unsure"))
-        except Exception:
-            log.exception("the reply pick failed on %r", text)
-            return None
-        info = {k: v for k, v in replypick.LAST.items()
-                if k in ("how", "n", "ms", "model_ms", "usd", "why", "model", "ask_again")}
-        if got is not None:
-            info["i"] = choices.index(got)
-        entry["reply_pick"] = info
-        return got
-
-    def _reply_ask_again(self, text: str, pending: dict, entry: dict) -> bool:
-        """The reply fits two or more of the listed choices, the hearings name different
-        ones, or the model was unclear: ask the same question again (he chooses, never
-        the model; design note). False when that isn't the case."""
-        if not (entry.get("reply_pick") or {}).get("ask_again"):
-            return False
-        log.info("reply %r fits more than one choice of %r: asking again", text,
-                 pending.get("question"))
-        self._ask_back(text, pending.get("question") or "Which one?", pending, entry,
-                       on_answer=pending.get("on_answer"))
-        return True
-
     def _open_control(self, text: str, meta: dict, entry: dict) -> bool:
         """"Hey Jarvis, open control mode", only with [control_mode] enabled = true."""
         from . import control_mode
@@ -1096,12 +952,10 @@ class Jarvis:
                 return False
             said = control_start.first(self)
             if said:
-                self._ctx = None
                 entry.update(tool="control_mode", source="rule", outcome="told what control mode is")
                 self._flash(said, reading=True, full=True, hold=None if said == control_start.KEY else control_start.READ_S)
                 return True
         from .control_live import ControlLive
-        self._ctx = None
         entry.update(tool="control_mode", source="rule", outcome="done")
         if not isinstance(self.overlay, _BoxGate):
             self.overlay = _BoxGate(self.overlay, self)      # a stopped task's box goes nowhere
@@ -1111,7 +965,6 @@ class Jarvis:
         if talk is not None:
             from . import control_voice
             talk.voiceless = control_start.VOICE if control_voice.missing() else ""
-        self.control.note("Control mode is on. Say \"exit control mode\" or hold Esc to end it.")
         if rest:
             c, now = self.control, time.monotonic()
             c._uid += 1
@@ -1149,7 +1002,6 @@ class Jarvis:
             self.control.talk.handle(text, None, entry, meta)
             return
         if commands.stop_in_request(text, self.cfg["general"].get("stop_word", "terminate")):
-            self._ctx = None
             return self._stopped(text, entry)
         # "Open calculator." / "Don't open calculator.": nothing here acts on one hearing
         # alone (2026-12-25, rule 27); Claude reads both.
@@ -1168,9 +1020,10 @@ class Jarvis:
             # nor from talk in control mode without "Hey Jarvis".
             text = rest
             alt_rest = allowed_ahead(meta.get("alt"))
+            both = bool(alt_rest) or not meta.get("alt")         # the second hearing heard his yes too
             meta = dict(meta, alt=alt_rest or meta.get("alt"))
             if "control" in meta:
-                meta["said_allowed"] = True      # control mode weighs it itself
+                meta["said_allowed"] = both      # control mode weighs it itself
             if not meta.get("unsure") and not meta.get("no_wake"):
                 meta["pre_allowed"] = True
                 entry["pre_allowed"] = True
@@ -1191,7 +1044,7 @@ class Jarvis:
                 return self._already_done(text, *kept, entry, meta)
         timing.mark("lanes")
         mode = self.cfg["commands"].get("mode", "model")
-        decided = commands.match(text, mode)
+        decided = self.small is not None and self.small.retry(text, meta) or commands.match(text, mode)
         held = turn.one_sided(text, meta.get("alt"))     # the words may have changed
         if held and decided and decided[0] == "jarvis_shutdown":
             decided = None
@@ -1213,7 +1066,6 @@ class Jarvis:
                           (other[0] == "answer" and "computer" in str(other[1]))):
                 log.info("second hearing %r matched a safety rule", meta["alt"])
                 decided = other
-        answer_hit = False
         if decided is None and self._extras_on():
             # The switch-off's warning is newer than an open question: its no first (2026-12-25).
             from . import answers, routines, whenends
@@ -1232,55 +1084,14 @@ class Jarvis:
             # fills the request it came from, "the one that's already open" plays it.
             from . import answers
             if answers.is_cancel(text, meta.get("alt")):
-                log.info("%r: never mind to %r", text, titlemask.line(pending.get("question") or ""))
+                log.info("%r: never mind to %r", text, titlemask.line(written(pending.get("question") or "")))
                 entry.update(tool="answer_cancel", source="answer",
                              outcome="cancelled by his answer")
                 self.memory.note(pending.get("request") or text, "he said never mind")
-                self._ctx = None
                 from . import routines
                 routines.drop_question()     # its "delete it?" stayed open for a later "yes"
                 self._flash("Okay, I'll leave it.")
                 return
-            if pending.get("fill"):
-                try:
-                    got = answers.fill(pending["fill"], text, meta.get("alt"))
-                except Exception:
-                    log.exception("the answer lane failed on %r", text)
-                    got = None
-                if got:
-                    decided, answer_hit = got, True
-                    entry["lane"] = "answer"
-                    log.info("answer %r to %r -> %s %s (no model)", text,
-                             pending.get("question"), *got)
-        if decided is None and pending and not pending.get("confirm") and \
-                not pending.get("feature") and self._followup_on():
-            # His answer read WITH the request it answers (jarvis.followup, rule 61):
-            # "Set Spotify audio to-" / "What volume?" / "40%" is decided as "Set Spotify
-            # audio to 40%", a fresh request through every lane and check.
-            from . import followup
-            try:
-                merged = followup.merge(pending.get("request"), pending.get("question"),
-                                        text, meta.get("alt"), kinds=followup.EARLY)
-            except Exception:
-                log.exception("followup.merge failed on %r", text)
-                merged = None
-            if not merged:
-                # "Which network: NBX-YL, NBX-Guest?" / "NBX YL": the choice he meant
-                # (free match, else the AI model picks from the list), read with the
-                # request like any answer (design note).
-                choice = self._pick_reply(text, meta, pending, entry)
-                if not choice and self._reply_ask_again(text, pending, entry):
-                    return
-                if choice:
-                    said = followup.fill_choice(pending.get("request"), choice)
-                    if said:
-                        merged = {"kind": "option", "text": said, "alt": said}
-            if merged:
-                log.info("answer %r to %r read as %r (%s)", text, titlemask.line(pending.get("question") or ""),
-                         merged["text"], merged["kind"])
-                entry["followup"] = {"kind": merged["kind"], "said": merged["text"]}
-                meta2 = dict(meta, alt=merged.get("alt"))
-                return self._decide_and_act(merged["text"], hold, None, entry, meta2)
         if decided is None and self._extras_on():
             # The 2026-11-20 feature modules' fixed phrases (timers, routines, "summarize
             # this", "brief me", numbers, PC controls, phone, "tell me all commands"...):
@@ -1292,14 +1103,6 @@ class Jarvis:
                 # Also the answer to a feature module's own question ("HDMI 1 or HDMI
                 # 2?", "Which headphones?"): its match() knows the answer for a while.
                 decided = extras.match(text, meta.get("alt"))
-            if decided is None and pending and pending.get("feature"):
-                # Close to one of the module's listed choices but not exact: the choice
-                # he meant goes to the module's match() as if he had said it.
-                choice = self._pick_reply(text, meta, pending, entry)
-                if not choice and self._reply_ask_again(text, pending, entry):
-                    return
-                if choice:
-                    decided = extras.match(choice, choice)
             if decided is not None:
                 entry["lane"] = "feature"
                 if decided[0] == "routine" and decided[1].get("op") == "run" and \
@@ -1317,10 +1120,8 @@ class Jarvis:
             log.info("unsure wake: no %s for %r", decided[0], text)
             entry["model_said"] = list(decided)
             decided = ("ignore", {})
-        source = "answer" if answer_hit else "rule"
+        source = "rule"
         if decided is None:
-            lane = getattr(self, "lane", None)
-            memo_on = lane is not None and bool(lane.cfg.get("memorized"))
             # An unsure wake (maybe talk, jarvis.listener): no words until it's a request.
             self.overlay.thinking(None if meta.get("unsure") else text)
             # The basic-player fast lane (design note item 5, jarvis.fastlane): play,
@@ -1340,44 +1141,21 @@ class Jarvis:
                     log.exception("the fast lane failed on %r", text)
                     lane_hit = None
             if lane_hit is not None:
-                self._ctx = None
                 entry["brain"] = "fast"
                 entry["model_ms"] = 0
                 log.info("heard %r -> %s %s, the fast lane", text, *lane_hit)
                 decided, source = lane_hit, "fast"
             elif not pending and not meta.get("unsure"):
-                # The habit lane (design note, jarvis.habits): his most common
-                # commands from his own history, no model, microseconds.
-                habit_hit = self._habit_lane(text, meta.get("alt"), snap, entry)
-                if habit_hit is not None:
-                    self._ctx = None
-                    lane_name = "learned" if (entry.get("learned") or {}).get("hit") else \
-                        "quick" if (entry.get("quick") or {}).get("hit") else "habit"
-                    entry["brain"] = lane_name
+                quick_hit = self._quick_lane(text, meta.get("alt"), entry)
+                if quick_hit is not None:
+                    entry["brain"] = "quick"
                     entry["model_ms"] = 0
-                    log.info("heard %r -> %s %s, the %s lane", text, *habit_hit, lane_name)
-                    decided, source = habit_hit, lane_name
-            if decided is None and not pending and not meta.get("unsure"):
-                # PROTOTYPE, off unless [nearcmd] enabled (branch ambition-jarvis): a
-                # misheard command repaired by sound to something he usually says; the
-                # repaired words go through the same local lanes, which decide.
-                near_hit = self._near_lane(text, meta.get("alt"), snap, entry)
-                if near_hit is not None:
-                    self._ctx = None
-                    entry["brain"] = "near"
-                    entry["model_ms"] = 0
-                    log.info("heard %r -> %s %s, repaired by sound", text, *near_hit)
-                    decided, source = near_hit, "near"
-            if decided is None and not pending and not meta.get("unsure"):
-                # Several parts, some local (design note, jarvis.split): local parts
-                # run while Claude decides only the other parts.
-                from . import split
-                got = split.voice(self, text, hold, entry, meta, snap)
-                if got is True:
-                    return
-                if got is not None:
-                    self._ctx = None
-                    decided, source = got, "split"
+                    log.info("heard %r -> %s %s, the quick lane", text, *quick_hit)
+                    decided, source = quick_hit, "quick"
+        if self.small is not None and (kept := self.small.lets(decided, text, meta)) != decided:
+            log.info("%r: %s is the small agent's", text, decided[0])
+            decided = kept
+            entry.pop("lane", None)
         if decided is None:
             if pending and talk is not None and self.road is None:
                 # Not plainly an answer to a lane's question: Claude in control mode reads both.
@@ -1387,167 +1165,27 @@ class Jarvis:
                 text = left or text
         if decided is None:
             timing.mark("lanes_done")            # no local lane took it
-            notes = [self._context_now()]
-            if self.control is not None and "control" in (meta or {}):
-                notes.append(self.control.recent())
-            if pending:
-                notes.append(f'Earlier the user said: "{pending["request"]}". You asked: '
-                             f'"{pending["question"]}". The request below is their answer; '
-                             "combine both and act, keeping everything the earlier request "
-                             "asked for (its screen, its app, full screen). If the answer is "
-                             "just a name or title, use it as heard (from the Hindi hearing if "
-                             "the English one is nonsense), even if you do not know it; do "
-                             "not ask again. If the answer means the thing already open or "
-                             "playing (\"the one that's open\", \"what's on my screen\", "
-                             "\"continue\"), act on that one; never make up a title.")
             t0 = time.monotonic()
-            context = "\n".join(n for n in notes if n) or None
-            entry["context"] = context
-            self._names_from_context(notes[0])
-            # The fast lane (design note, speed): a plain "pause" said by
-            # every hearing while exactly one thing plays: no model (~1.8 s saved).
-            fast = None
-            if not pending and self.cfg["commands"].get("fast_pause", False):
-                fast = commands.fast_match(text, meta.get("alt"))
-                if fast is not None and self._playing_count() != 1:
-                    fast = None
-            # Memorized commands (design note): words confirmed 3 times in this
-            # situation, never contradicted, run from the store with no model at all.
-            hit = None
-            if fast is None and memo_on:
-                hit = self._memorized(text, meta, pending, notes[0])
-            if fast is not None:
-                hit = fast
-            down = None
-            if hit is None and not self._brain_up():
-                if self._cancel.is_set():
-                    return self._stopped(text, entry)
-                down = self._when_down(text, meta, pending, entry)
-            if hit is None and down is None and self.brain is None:
-                log.info("heard %r -> no rule, no model yet", text)
+            if not self._brain_up() and self._cancel.is_set():
+                return self._stopped(text, entry)
+            if self.small is None:
                 entry["outcome"] = "no model"
-                self._flash(f"\"{text}\"\nThe local model isn't set up yet.", error=True)
+                self._flash(f"\"{text}\"\n{self.NO_MODEL}", error=True)
                 return
-            if down is not None:
-                decided, source = down, "offline"
-            elif hit is not None:
-                decided = hit
-                entry["model_ms"] = round((time.monotonic() - t0) * 1000)
-                entry["brain"] = source = "fast" if fast is not None else "memorized"
-                if fast is not None:
-                    log.info("heard %r -> pause, the fast lane (one thing playing)", text)
-            else:
-                text, meta = self._near_answer(text, meta, pending, entry)
-                if self._nothing_asks(text, meta, pending, entry):
-                    # PROTOTYPE, off unless [askgate] enabled (branch ambition-jarvis):
-                    # no command word, question, wish, name or number in any hearing:
-                    # ignored here, no model call. What follows treats it exactly like
-                    # an "ignore" from the model (the feature modules still get a look).
-                    decided = ("ignore", {})
-                    entry["brain"] = "gate"
-                    entry["model_ms"] = round((time.monotonic() - t0) * 1000)
-                    source = "gate"
-                else:
-                    decided = failed = None
-                    try:
-                        decided = self._ask_brain(text, meta, pending, context, entry, t0)
-                    except Exception as e:
-                        failed = e
-                    source = "model"
-                    if failed or entry.get("brain") == "none":    # "none": a game holds the backup
-                        got = self._when_down(text, meta, pending, entry)
-                        if got:
-                            decided, source = got, "offline"
-                        elif failed:
-                            # Claude and the backup brain both failed (11-12 Dec 2026: 13
-                            # commands lost with no outcome in the command log and only
-                            # "Something went wrong" in the box). Say it plainly, keep the
-                            # reason in the log row, never let it pass silently again.
-                            one = self._one_hearing(text, meta, pending, entry, t0, failed)
-                            if one is None:
-                                self._brain_failed(text, entry, t0, failed)
-                                return
-                            text, decided = one
-                held = turn.one_sided(text, meta.get("alt"))
-                if not pending and decided and decided[0] == "remember" and \
-                        self._extras_on() and not held:
-                    # A rule that is really the profile setting ("remember to always pick
-                    # the third profile in Netflix", 2026-11-23, saved as a note nothing
-                    # read) sets it (design note: "it doesn't save").
-                    from . import profiles
-                    got = profiles.asks(text)
-                    if got is not None:
-                        entry["model_said"] = list(decided)
-                        decided = got
-                if not pending and decided and decided[0] in (
-                        "answer", "ask", "web_search", "screen_task", "ignore") \
-                        and self._extras_on() and not held:
-                    # Claude can't see the feature actions (not tools): when it answered
-                    # "I can't", asked back or searched for words a feature module
-                    # recognises as its request, that module does it (jarvis.extras).
-                    from . import extras
-                    got = extras.asks(text)
-                    if got is not None and not (decided[0] == "ignore" and
-                                                meta.get("unsure")):
-                        log.info("Claude said %s; %r is a feature request: %s",
-                                 decided[0], text, got[0])
-                        entry["model_said"] = list(decided)
-                        decided = got
-                if not pending and decided and decided[0] in (
-                        "open_app", "open_place", "app_control") and self._extras_on():
-                    # "Open popcorn" / "Open Cinema" reached Claude, which looked for an
-                    # app or a file called that (2026-11-25 11:49): the projector and
-                    # speaker scenes are a feature action Claude can't see.
-                    from . import phoneir
-                    got = phoneir.asks(text, meta.get("alt"))
-                    if got is not None:
-                        log.info("Claude said %s; %r is a phone scene", decided[0], text)
-                        entry["model_said"] = list(decided)
-                        decided = got
-                if not pending and decided and decided[0] in (
-                        "window", "app_control", "screen_task", "spotify_play", "ask",
-                        "ignore", "open_app") and self._extras_on() and not held:
-                    # A tab by name, closing a tab / app, "press f" that reached Claude
-                    # (2026-11-26: "Go to jiyein kyu tab" became Ctrl+Tab, "Close spotify"
-                    # a minimize, "Press f" a question): jarvis.wincontrol's own words.
-                    try:
-                        from . import wincontrol
-                        got = wincontrol.asks(text) if wincontrol.enabled() else None
-                    except Exception:
-                        got = None
-                    if got is not None:
-                        log.info("Claude said %s; %r is %s", decided[0], text, got[0])
-                        entry["model_said"] = list(decided)
-                        decided = got
-                if source == "model" and decided and (
-                        decided[0] == "ignore" or entry.get("brain") == "none"):
-                    one = self._one_hearing(text, meta, pending, entry, t0)
-                    if one is not None:
-                        entry["model_said"] = list(decided)
-                        text, decided = one
-                if entry.get("one_hearing"):
-                    source = "one hearing"
-        else:
-            self._ctx = None
-        if source == "model":
-            if meta.get("unsure") and not pending and decided[0] in ("ask", "answer"):
-                # An unsure wake (maybe talk) that isn't a request: no question back and
-                # no reply, which would open a 15 s answer window (2026-11-18 probe:
-                # "Ohnepixel is so funny" -> "Want me to play one of his clips?").
-                from .brain import asks_jarvis
-                if not asks_jarvis(text) and not asks_jarvis(meta.get("alt") or ""):
-                    log.info("unsure wake, %r isn't a request: no %s", text, decided[0])
+            source = "model"
+            try:
+                decided = self._ask_brain(text, meta, pending, entry)
+            except Exception as e:
+                self._brain_failed(text, entry, t0, e)
+                return
+            if not pending and decided[0] in self.TAKES_OVER and self._extras_on() and not meta.get("tried") \
+                    and not turn.one_sided(text, meta.get("alt")) and not (decided[0] == "ignore" and meta.get("unsure")):
+                # A feature module that knows the words does it at once.
+                got = self._feature_asks(text, decided)
+                if got is not None:
+                    log.info("%r is a feature request: %s", text, got[0])
                     entry["model_said"] = list(decided)
-                    decided = ("ignore", {})
-            if meta.get("unsure") and not pending:
-                # The screen agent can do almost anything: never after an unsure wake
-                # (maybe talk; rule 27, design note).
-                kept = self._drop_screen_tasks(decided)
-                if kept != decided:
-                    log.info("unsure wake: no screen task for %r", text)
-                    entry["model_said"] = list(decided)
-                    entry["unsure_drop"] = True
-                    decided = kept
+                    decided = got
         timing.mark("decided")
         name, args = decided
         if talk is not None and self.road is None and self._weighed(name, args, entry):
@@ -1579,20 +1217,15 @@ class Jarvis:
         try:
             try:
                 # The spend tracker and "resume Claude / ElevenLabs" (fixed phrases,
-                # jarvis.spend), "how much is local now" (jarvis.learnlocal), the
+                # jarvis.spend), the
                 # Guardian's answer (jarvis.guardian); every other action is tools.py's.
                 plan = self._plan_for(name, args)
-            except ToolError:
-                # "Play / watch X" that isn't on the drives: try the videos (open Brave
-                # tabs, then YouTube), as a person would (2026-11-17 bench: "play the
-                # agriculture documentary" went to the drives and stopped at "not found").
+            except ToolError as e:
+                # "Play / watch X" that isn't on the drives: what he meant is the small agent's to find.
                 if name != "open_place" or args.get("kind") == "folder" or not re.search(
                         r"\b(play|watch|chala\w*|dekh\w*|put on|show me)\b", text.lower()):
                     raise
-                name, args = "video", {"query": args.get("query", "")}
-                entry.update(tool=name, args=args, fallback="not on the drives")
-                log.info("not on the drives; trying videos for %r", args["query"])
-                plan = self.tools.plan(name, args)
+                plan = Plan(text, lambda said=str(e): Failed(said))
         except ToolError as e:
             entry["outcome"] = f"failed: {e}"
             self._flash(str(e), error=True, heard=text)
@@ -1604,27 +1237,6 @@ class Jarvis:
             # and no more listening. 2026-11-17: false wakes from the owner's talking
             # turned into three "didn't catch that" questions in a row.
             entry["outcome"] = "ignored"
-            if pending and not pending.get("confirm") and self._followup_on() and \
-                    not entry.get("followup"):
-                # Claude didn't take his pick from the choices it listed ("WHXM 1004"
-                # for "Which speaker: ..., WH-1000XM4 headphones?"): read it as that
-                # choice with the request, once (jarvis.followup).
-                from . import followup
-                try:
-                    merged = followup.merge(pending.get("request"),
-                                            pending.get("question"), text,
-                                            meta.get("alt"), kinds=followup.LATE)
-                except Exception:
-                    log.exception("followup.merge failed on %r", text)
-                    merged = None
-                if merged:
-                    log.info("ignored answer %r read as %r", text, merged["text"])
-                    entry["followup"] = {"kind": merged["kind"], "said": merged["text"],
-                                         "model_said": "ignore"}
-                    for k in ("tool", "args"):
-                        entry.pop(k, None)
-                    return self._decide_and_act(merged["text"], hold, None, entry,
-                                                dict(meta, alt=merged.get("alt")))
             if pending and not pending.get("kept") and \
                     time.monotonic() - pending.get("at", 0.0) <= self.ANSWER_WITHIN_S:
                 # A line that isn't an answer (a TV line during the answer window) doesn't
@@ -1633,7 +1245,7 @@ class Jarvis:
                 self._pending = dict(pending, kept=True)
                 self.follow_up = pending["question"]
                 entry["outcome"] = "ignored (question kept)"
-                log.info("not an answer; still waiting for one to %r", titlemask.line(pending["question"]))
+                log.info("not an answer; still waiting for one to %r", titlemask.line(written(pending["question"])))
                 self.overlay.message(pending["question"], status="Jarvis asks")
                 return
             if entry.get("unsure_drop"):
@@ -1672,8 +1284,7 @@ class Jarvis:
                         restricted=True if reply and must_refuse(text) else None)
             return
 
-        self.overlay.final(f"Claude is down. Heard: {text}" if source == "offline" else text,
-                           plan.label)
+        self.overlay.final(text, plan.label)
         shown = time.monotonic()
         # The box shows what's about to happen; the stop word still cancels it here.
         # It stays up while the action runs (`_run_plan`), not hidden before it. The
@@ -1681,7 +1292,7 @@ class Jarvis:
         # one word undoes (pause, full screen, volume), a short one for starting
         # something, the full hold for the rest and after an unsure wake.
         before, linger = self._pace(name, args, meta, hold)
-        before = pace.local_now(name, before, entry.get("source"))
+        before = 0.0 if args.get("small") else pace.local_now(name, before, entry.get("source"))      # it looks first anyway
         if self._cancel.wait(before):
             return self._stopped(text, entry)
         if prefetch:
@@ -1709,12 +1320,14 @@ class Jarvis:
         # had the brain's time only).
         entry["act_ms"] = round((time.monotonic() - t_act) * 1000)
         self._take_agent_report(entry)
-        if isinstance(result, Failed):
-            # It didn't reach the goal: one more go another way (2026-11-18 17:30).
-            name, args, plan, result = self._second_try(text, name, args, plan, result,
-                                                         entry, meta)
-            if self._cancel.is_set():
-                return self._stopped(text, entry)
+        if self.small is not None and self.small.gave_up(result):
+            # Not meant for Jarvis, and nothing was done. The rest goes as without it.
+            return self._decide_and_act(text, hold, pending, entry, dict(meta, small=str(result)))
+        if (isinstance(result, Failed) or own_failure(name, args, result)) and \
+                self._hand_over(text, name, args, result, hold, pending, entry, meta):
+            return
+        if self._cancel.is_set():
+            return self._stopped(text, entry)
         if isinstance(result, Confirm):
             # An easier-tier action (a chat message, a setting, a like...): ask first.
             return self._ask_confirm(text, result, entry, meta)
@@ -1724,25 +1337,32 @@ class Jarvis:
                                   on_answer=getattr(result, "on_answer", None))
         if isinstance(result, Failed):
             # Still not done after the second try: say so plainly, learn nothing from it.
-            entry["outcome"] = f"failed: {result}"
-            self.memory.note(text, f"failed: {result}")
+            entry["outcome"] = f"failed: {written(result)}"
+            self.memory.note(text, f"failed: {written(result)}")
             self._flash(str(result), error=True, reading=len(str(result).split()) > 6)
             return
-        entry["outcome"] = "done" + (f": {result}" if isinstance(result, str) and result else "")
+        if unconfirmed(result):
+            # It may have worked, nobody saw it: not "done", and nothing is learnt from it.
+            entry["outcome"] = f"unconfirmed: {written(result)}"
+            self.memory.note(text, entry["outcome"])
+            self._flash(str(result), error=True, reading=True)
+            return
+        entry["outcome"] = "done" + (f": {written(result)}" if isinstance(result, str) and result else "")
         if self._resume_after(name, args, result):
             entry["resumed"] = True
-        self.memory.note(text, f"failed: {result}" if self._screen_failed(entry)
-                         else plan.label or name)
+        closed = f": {written(result)}" if str(result).startswith("Closed ") else ""     # which one: "undo that" checks the title
+        self.memory.note(text, f"failed: {written(result)}" if self._screen_failed(entry)
+                         else (plan.label or name) + closed)
         self._ran(text, name, args, meta, did=plan.label)
         if isinstance(result, str) and result:
             # The spend list, credit and "how much is local" answers are read, not
-            # glanced at (jarvis.spend, jarvis.learnlocal); those two lists never cut off.
+            # glanced at (jarvis.spend); those two lists never cut off.
             # More than a few words is read, not glanced at (design note:
             # "it just showed me some text very fast").
             self._flash(result, **self._red(entry, own_failure(name, args, result)), reading=name in ("spend", "api_resume", "credit",
-                                                 "local_progress", "guardian", "agents", "stocks") or
+                                                 "guardian", "agents", "stocks") or
                         len(result.split()) > 6,
-                        full=name in ("spend", "local_progress", "guardian", "agents", "stocks")
+                        full=name in ("spend", "guardian", "agents", "stocks")
                         or (entry.get("lane") == "feature" and
                             (len(result) > 160 or "\n" in result)))
 
@@ -1766,81 +1386,20 @@ class Jarvis:
             log.debug("second brain feed failed", exc_info=True)
             return False
 
-    def _when_down(self, text: str, meta: dict, pending: dict | None,
-                   entry: dict) -> tuple | None:
-        """Claude can't decide: a plain request the lanes on this PC know (jarvis.offline).
-        Never for an answer, an unsure wake, talk without "Hey Jarvis" or control mode's
-        own rules."""
-        if pending or meta.get("unsure") or meta.get("no_wake") or self.road is not None \
-                or not self._extras_on():
-            return None
-        from . import offline
-        got = offline.decide(text, meta.get("alt"))
-        if got:
-            log.info("Claude is down: %r -> %s %s from the local lanes", text, *got)
-            entry["brain"] = "offline"
-        return got
+    down_at = 0.0       # when Claude last couldn't be reached (time.monotonic), 0 = it answers
+    offline = False     # the line to Claude is down (control mode sets it too), until Claude answers again
 
-    # What one clean hearing alone may do: things one word undoes. Never closing, typing,
-    # a search or a message.
-    ONE_HEARING = {"window", "primary_monitor", "media", "volume", "open_app", "phone_scene"}
+    # After Claude chose this, these feature modules may still know the words better (() = all of them).
+    TAKES_OVER = {**dict.fromkeys(("answer", "ask", "web_search", "screen_task", "ignore"), ()),
+                  **dict.fromkeys(("open_app", "app_control"), ("phoneir", "wincontrol")),
+                  **dict.fromkeys(("window", "spotify_play"), ("wincontrol",)),
+                  "open_place": ("phoneir",), "remember": ("profiles",)}
 
-    def _one_hearing(self, text: str, meta: dict, pending: dict | None, entry: dict,
-                     t0: float, err: Exception | None = None) -> tuple | None:
-        """The last resort (2026-12-25): the brain failed, wasn't allowed to answer or
-        ignored the words. One hearing can be a whole command while the other is garbage
-        ("Pause" / "Boss!"), and every lane needs both. Each hearing goes through the
-        local lanes alone. (its words, the action) when only one is a command, or both
-        are the same one. Never after an unsure wake, for an answer, in control mode or
-        with safety-tier words in either hearing."""
-        alt = str(meta.get("alt") or "")
-        if not alt.strip() or alt == text or pending or meta.get("unsure") or \
-                meta.get("no_wake") or not meta.get("strong", True) or "control" in meta or \
-                self.road is not None or self._cancel.is_set():
-            return None
-        try:
-            from . import confirm, fastlane, selflearn, split
-            from .brain import talks_to_others
-            both = [text, alt]
-            if not all(selflearn.safe_words(h) for h in both) or \
-                    any(talks_to_others(h) for h in both) or turn.one_sided(text, alt):
-                return None
-            snap = fastlane.snapshot() if self._extras_on() and fastlane.enabled() else None
-            hits = []
-            for h in both:
-                got = split._local(self, h, None, snap, typed=False)
-                if got is split._ABORT:
-                    return None
-                if got is not None:
-                    hits.append((h, *got))
-            if not hits:
-                return None
-            words, (name, args), lane = hits[0]
-            if name not in self.ONE_HEARING or args.get("action") == "close" or \
-                    any(o[1] != (name, args) and not (name == "media" and confirm.same_action(
-                        name, args, *o[1])) for o in hits[1:]):
-                return None
-            if err is None and entry.get("brain") != "none" and \
-                    selflearn.word_count(selflearn.phrase(words)) < 2:
-                return None              # Claude heard "Play." and "Later.": maybe a TV line
-            nums = {v for v in args.values() if isinstance(v, int)}
-            for h in both:
-                said = {int(d) for d in selflearn._digits(selflearn.phrase(h))}
-                if selflearn.misfit(h, name, args) or nums and said and not nums & said:
-                    return None          # the hearings differ in the number
-        except Exception:
-            log.exception("trying each hearing alone failed on %r", text)
-            return None
-        if err is not None:
-            entry["model_ms"] = round((time.monotonic() - t0) * 1000)
-            entry["brain_error"] = f"{type(err).__name__}: {str(err)[:200]}"
-        entry["one_hearing"] = {"words": words, "after": "failed" if err is not None else
-                                entry.get("brain")}
-        entry["brain"] = "one hearing"
-        if lane == "feature":
-            entry["lane"] = "feature"
-        log.info("one clean hearing %r of %r -> %s %s", words, both, name, args)
-        return words, (name, args)
+    def _feature_asks(self, text: str, decided: tuple) -> tuple | None:
+        """What a feature module that knows these words does instead of what Claude decided."""
+        from . import extras
+        got = extras.asks(text, self.TAKES_OVER.get(decided[0], ()))
+        return self.small.lets(got, text, {}) if decided[1].get("small") else got
 
 
     def _brain_failed(self, text: str, entry: dict, t0: float, err: Exception) -> None:
@@ -1850,13 +1409,11 @@ class Jarvis:
         entry["brain"] = "failed"
         entry["brain_error"] = f"{type(err).__name__}: {str(err)[:200]}"
         entry["outcome"] = "error: the brain failed"
-        log.exception("the brain failed on %r", text)
+        log.error("the brain failed on %r", text, exc_info=err)
         if self.road is not None:
             return self._flash(self.road(), error=True, heard=text)
-        why = "I couldn't decide this: Claude and the backup brain both failed. Nothing was done."
-        if getattr(getattr(self, "brain", None), "backup", True) is None:     # no backup brain here
-            from .cloud_brain import trouble
-            why = trouble(err) or "Claude didn't answer, so nothing was done. Say it again."
+        from .cloud_brain import trouble
+        why = trouble(err) or "Claude didn't answer, so nothing was done. Say it again."
         self._flash(f'"{text}"\n{why}', error=True)
 
     def _already_done(self, text: str, hit: tuple, label: str, entry: dict,
@@ -1864,7 +1421,6 @@ class Jarvis:
         """The final words of a command that jarvis.early already carried out: the box,
         the log and the memory as for any local command, nothing done twice."""
         name, args = hit
-        self._ctx = None
         entry.update(tool=name, args=args, source="fast", brain="fast", model_ms=0,
                      outcome="done")
         for m in ("decided", "usable", "dispatch", "done"):
@@ -1879,96 +1435,25 @@ class Jarvis:
             "hold_ms"] / 1000)[1])
         self.overlay.hide()
 
-    def _ask_brain(self, text: str, meta: dict, pending: dict | None, context: str | None,
-                   entry: dict, t0: float) -> tuple:
-        """Claude (or the backup brain) decides; a routine he gave a time never runs now."""
-        from . import routineclock
-        decided = self._brain_says(text, meta, pending, context, entry, t0)
-        return routineclock.claude_ran_now(decided, text, meta.get("alt")) or decided
+    NO_MODEL = "The part of me that asks Claude didn't start, so only fixed commands work. Restart Jarvis."
+    PASSWORD_WAY = 'I send nothing about passwords to Claude. Say only "type my password", or type it yourself.'
 
-    def _brain_says(self, text: str, meta: dict, pending: dict | None, context: str | None,
-                    entry: dict, t0: float) -> tuple:
-        """What it answered; the command log gets who and how long."""
-        early = meta.get("early")
-        if early is not None and not pending and not meta.get("unsure"):
-            # Asked while he was finishing (jarvis.early): the answer to these very words.
-            got = early.take(text, meta, self._cancel)
-            if got is not None:
-                if self.control is not None and meta.get("no_wake"):
-                    self.control.used_early()    # a used answer, "ignore" too, counts
-                entry["model_ms"] = round((time.monotonic() - t0) * 1000)
-                entry["brain"] = self.brain.last_source = "claude"
-                return got
-            if self._cancel.is_set():
-                return "ignore", {}              # stopped while waiting: never asked again
-        if self.control is not None and meta.get("no_wake"):
-            if not self.control.may_ask():
-                return "ignore", {}
-            self.control.called_without_wake()   # its price joins the month's
-        self._brain_up()                     # one part of several comes here directly
-        looked, self._looked = self._looked, None
-        if looked is not None:
-            self.brain.looked = looked           # read since his last word (prefetch_state)
-        decided = self.brain.decide(text, self.memory, context=context,
-                                    alt=meta.get("alt"), answering=bool(pending),
-                                    hindi=meta.get("hindi") or None,
-                                    last=self._last_for_brain(),
-                                    # rule 75 part B: a sure wake with a plain request
-                                    # is trusted by has_evidence (2026-11-27)
-                                    # In control mode words that read as a request on
-                                    # their own count as much (2026-12-22).
-                                    sure=not (meta.get("unsure") or
-                                              meta.get("no_wake") and not meta.get("asks")))
-        entry["model_ms"] = round((time.monotonic() - t0) * 1000)
-        entry["brain"] = getattr(self.brain, "last_source", "local")   # claude / local
-        if entry["brain"] == "local":
-            timing.retry("backup")
-        # Did this command load the backup brain, why and how long (backup_loaded,
-        # backup_load_ms, backup_why; design note: it loads only when needed).
-        facts = getattr(self.brain, "last_backup", None)
-        entry.update(facts if isinstance(facts, dict) else {})
-        if getattr(self.brain, "last_route", "direct") == "fallback" \
-                and entry["brain"] == "claude":
-            entry["claude_route"] = "fallback"     # via the Cloudflare gateway route
-        return decided
-
-    # ---- learning from confirmed commands (design note: "do 2,4") ------------
-
-    LEARN_AFTER_S = 35.0     # a command's retry window (confirm.RETRY_S, 30 s) is over
-    LEARN_POLL_S = 5.0       # how often the learning thread looks
-    REPLAY_QUIET_S = 60.0    # no idle replay this soon after a command (its log lines
-    #                          must not sit next to a real command's)
-    MEDIA_CHECK_S = 1.2      # after a play / pause: when Windows' media list is read
-
-    def _memorized(self, text: str, meta: dict, pending: dict | None,
-                   now: str | None) -> tuple | None:
-        """The store's answer for these words in this situation, or None (jarvis.learnlocal
-        .LocalLane.lookup: both hearings the same words, never after an unsure wake or for
-        an answer, never a screen task, chat, either safety tier, several steps or a
-        setting)."""
-        lane = getattr(self, "lane", None)
-        if lane is None or pending or meta.get("unsure"):
-            return None
-        from .brain import taught_first
-        if taught_first(text, meta.get("alt")):
-            return None                  # his rule came later: Claude reads it
-        try:
-            hit = lane.lookup(text, meta.get("alt"), now, unsure=bool(meta.get("unsure")),
-                              answering=bool(pending))
-        except Exception:
-            log.exception("memorized lookup failed; asking the brain")
-            return None
-        if hit is not None:
-            log.info("memorized: %r -> %s %s (no model)", text, hit[0], hit[1])
-        return hit
-
-    def _local_plan(self, name: str, args: dict):
-        """"How much is local now" (commands.py, always on), else None."""
-        if name != "local_progress":
-            return None
-        from . import learnlocal
-        return learnlocal.plan(name, args, getattr(self, "lane", None),
-                               write=not getattr(self, "dry_run", False))
+    def _ask_brain(self, text: str, meta: dict, pending: dict | None, entry: dict) -> tuple:
+        """The small agent (jarvis.small) does it, by looking at the screen."""
+        from . import passwords
+        entry.update(brain="small", model_ms=0)      # its calls are part of act_ms
+        if passwords.private(text, meta.get("alt")):
+            return "answer", {"text": self.PASSWORD_WAY}
+        if self.road is not None:
+            raise ConnectionError("control mode can't reach Claude")      # _brain_failed says it in the road's words
+        if meta.get("unsure"):
+            # Maybe talk or a TV line: nothing that acts on the screen (a design rule). Plain requests get a note why.
+            from .brain import asks_jarvis
+            entry["unsure_drop"] = asks_jarvis(text)
+            return "ignore", {}
+        if meta.get("no_wake") and self.control is not None and not self.control.may_ask():
+            return "ignore", {}                      # talk in the room can't run up a bill
+        return self.small.takes(text, meta, pending)
 
     # ---- the 2026-11-20 feature modules (jarvis.extras, jarvis.apphooks) --------------
 
@@ -1980,6 +1465,8 @@ class Jarvis:
         from . import extras
         return extras.enabled()
 
+    _ctx = None      # shortcut: only control mode still sets and checks it, goes with its next cut
+    small = None     # jarvis.small.Small, once it is ready
     road = None      # control mode, while Claude can't be reached: road(tool, args) -> why it isn't done, or ""
 
     @staticmethod
@@ -1993,7 +1480,7 @@ class Jarvis:
 
     def _plan_for(self, name: str, args: dict):
         """The Plan for any decided action: the spend tracker and "resume Claude /
-        ElevenLabs" (jarvis.spend), "how much is local now" (jarvis.learnlocal), the
+        ElevenLabs" (jarvis.spend), the
         Guardian's answer (jarvis.guardian), the feature modules (jarvis.extras); every
         other action is tools.py's."""
         from .spend import plan as spend_plan
@@ -2003,158 +1490,48 @@ class Jarvis:
             raise ToolError(REFUSED)             # his guided mic test runs: safe list only
         if self.road is not None and self.road(name, args):
             raise ToolError(self.road(name, args))
-        plan = spend_plan(name, args) or self._local_plan(name, args) or \
-            guardian_plan(name, args)
+        if name == "screen_task" and args.get("small"):
+            return self.small.plan(args)
+        plan = spend_plan(name, args) or guardian_plan(name, args)
         if plan is None and self._extras_on():
             from . import extras
             plan = extras.plan(name, args)
         return plan or self.tools.plan(name, args)
 
-    # ---- prototypes, all off by default (branch ambition-jarvis) -------------------------
-
-    def _near_lane(self, text: str, alt: str | None, snap, entry: dict) -> tuple | None:
-        """[nearcmd]: the two hearings repaired by sound to a phrase he usually says, then
-        decided by the same local lanes as any words (fixed phrases, feature modules, fast
-        lane, habits / learnt fixes / quick lane). None when it is off, when nothing he
-        says sounds like this, or when no local lane takes the repaired words (then the
-        model gets his words exactly as heard, as before)."""
+    def _quick_lane(self, text: str, alt: str | None, entry: dict | None = None) -> tuple | None:
+        """A song of his lists, or a common shape with one right answer (jarvis.quicklane), else None. Never while a
+        feature module waits for his answer; the command log gets "quick": {hit, ms, why...}."""
         try:
-            from . import nearcmd
-            if not (nearcmd.enabled() or nearcmd.shadowing()):
-                return None
-            from .agent import hard_request
-            if hard_request(text) or (alt and hard_request(alt)):
-                return None                   # the hard tier is refused as before, never repaired
-            say = nearcmd.repair(text, alt)
-            entry["near"] = dict(nearcmd.LAST)
-            if not say:
-                return None
-            hit = commands.match(say, self.cfg["commands"].get("mode", "model"))
-            if hit is not None and hit[0] in ("jarvis_shutdown", "answer"):
-                return None                   # never a safety phrase from repaired words
-            if hit is None and self._extras_on():
-                from . import extras, fastlane
-                if not extras.waiting():
-                    hit = extras.match(say, say)
-                    if hit is not None:
-                        entry["lane"] = "feature"
-                if hit is None and fastlane.enabled():
-                    hit = fastlane.decide(say, say, snap if snap is not None
-                                          else fastlane.snapshot())
-            if hit is None:
-                hit = self._habit_lane(say, say, snap)
-            if hit is None:
-                entry["near"]["why"] = "no local lane takes the repaired words"
-                return None
-            entry["near"]["decided"] = [hit[0], hit[1]]
-            return hit
-        except Exception:
-            log.exception("the near lane failed on %r", text)
-            return None
-
-    def _near_answer(self, text: str, meta: dict, pending: dict | None,
-                     entry: dict) -> tuple[str, dict]:
-        """[nearcmd] answers: his answer to a question that lists options ("Which speaker:
-        A, B, C?") read as the option it sounds like or the one he counted ("the second
-        one"). The model then gets the option's own words instead of the mishearing.
-        Unchanged when off, when no question waits or when no option is clear."""
-        try:
-            if not pending or pending.get("confirm") or pending.get("on_answer"):
-                return text, meta
-            from . import nearcmd
-            if not nearcmd.enabled():
-                return text, meta
-            opt = nearcmd.answer(text, meta.get("alt"), pending.get("question"))
-            if not opt:
-                return text, meta
-            entry["near"] = {"answer": opt, "heard": text}
-            return opt, dict(meta, alt=opt, hindi=None)
-        except Exception:
-            log.exception("reading the answer %r failed", text)
-            return text, meta
-
-    def _nothing_asks(self, text: str, meta: dict, pending: dict | None,
-                      entry: dict) -> bool:
-        """[askgate]: True when no hearing carries anything a request needs, so the model
-        isn't asked. False when it is off, for an answer to Jarvis's question, or when
-        unsure in any way."""
-        try:
-            from . import askgate
-            if not (askgate.enabled() or askgate.shadowing()):
-                return False
-            drop = askgate.nothing_asks(text, meta.get("alt"), meta.get("hindi"),
-                                        pending=bool(pending))
-            entry["askgate"] = dict(askgate.LAST)
-            return drop
-        except Exception:
-            log.exception("the ask gate failed on %r", text)
-            return False
-
-    def _habit_lane(self, text: str, alt: str | None, snap, entry: dict | None = None,
-                    source: str = "voice") -> tuple | None:
-        """His habit for these words (jarvis.habits), else None. Never while a feature
-        module waits for his answer; the caller already skips answers and unsure wakes.
-        The command log row gets "habit": {hit, ms, why...}."""
-        try:
-            from . import habits, quicklane, selflearn
-            if not habits.enabled() and not quicklane.enabled() and not selflearn.enabled():
+            from . import quicklane
+            if not quicklane.enabled() or turn.one_sided(text, alt):
                 return None
             from .brain import taught_first
-            if turn.one_sided(text, alt):
-                return None
-            if taught_first(text, alt):
-                # Learnt before he taught the rule: Claude decides, with his rules.
+            if taught_first(text, alt):                      # Claude decides, with his rules
                 if entry is not None:
-                    entry["habit"] = {"hit": None, "why": "a rule he taught"}
-                log.info("habit lane: %r is in a rule he taught: Claude decides", text)
+                    entry["quick"] = {"hit": None, "why": "a rule he taught"}
                 return None
-            waiting = False
             if self._extras_on():
                 from . import extras
-                waiting = extras.waiting()
-            if not waiting and quicklane.enabled():
-                # A named song from one of his lists (design note: "Hardcode it").
-                # Before habits: they learnt these words as a search of all Spotify.
-                from . import playlists
-                hit = playlists.decide(text, alt)
-                if hit is not None:
-                    if entry is not None:
-                        entry["quick"] = {"hit": [hit[0], hit[1]], "kind": "playlist",
-                                          "why": ""}
-                    log.info("quick lane: %r -> %s %s", text, hit[0], hit[1])
-                    return hit
-            hit = None
-            if habits.enabled():
-                hit = habits.decide(text, alt, snap, waiting=waiting, source=source)
+                if extras.waiting():
+                    return None
+            # A named song from one of his lists first (design note: "Hardcode it").
+            from . import playlists
+            hit = playlists.decide(text, alt)
+            if hit is not None:
                 if entry is not None:
-                    entry["habit"] = {k: v for k, v in habits.LAST.items()
-                                      if v is not None or k == "hit"}
-            if hit is None and not waiting and selflearn.enabled():
-                # Fixes learnt from his retries (jarvis.selflearn, design note:
-                # "updating it in its rules automatically so that the next time it
-                # doesn't mess that up"): a failed command's words -> what then worked.
-                hit = selflearn.decide(text, alt, source=source)
-                if entry is not None:
-                    entry["learned"] = {k: v for k, v in selflearn.LAST.items()
-                                        if v is not None or k == "hit"}
-            if hit is None and not waiting and quicklane.enabled():
-                # Common shapes with one right answer ("full screen Brave", "shift
-                # Spotify to the third monitor", "open settings", "search X"), no model
-                # (design note: "make it even faster ... without losing any
-                # quality"; jarvis.quicklane).
-                hit = quicklane.decide(text, alt)
-                if entry is not None:
-                    entry["quick"] = dict(quicklane.LAST)
-                if hit is not None:
-                    log.info("quick lane: %r -> %s %s (%.2f ms)", text, hit[0], hit[1],
-                             quicklane.LAST.get("ms", 0.0))
+                    entry["quick"] = {"hit": [hit[0], hit[1]], "kind": "playlist", "why": ""}
+                log.info("quick lane: %r -> %s %s", text, hit[0], hit[1])
+                return hit
+            hit = quicklane.decide(text, alt)
+            if entry is not None:
+                entry["quick"] = dict(quicklane.LAST)
             return hit
         except Exception:
-            log.exception("the habit lane failed on %r", text)
+            log.exception("the quick lane failed on %r", text)
             return None
 
     def _local_lanes(self, text: str) -> tuple | None:
-        """The fast lane, then the habit lane, for typed words (his Telegram chat) and a
+        """The fast lane, then the quick lane, for typed words (his Telegram chat) and a
         routine's steps: one hearing, the live snapshot."""
         snap = None
         if self._extras_on():
@@ -2169,7 +1546,7 @@ class Jarvis:
                         return hit
             except Exception:
                 log.exception("the fast lane failed on %r", text)
-        return self._habit_lane(text, None, snap, source="typed")
+        return self._quick_lane(text, None)
 
     def _decide_words(self, text: str) -> tuple:
         """(name, args) for a command's words, the way a spoken one is decided (fixed
@@ -2177,28 +1554,28 @@ class Jarvis:
         routine's steps and his Telegram chat (jarvis.apphooks)."""
         from .tools import ToolError
         mode = self.cfg["commands"].get("mode", "model")
-        decided = commands.match(text, mode)
+        decided = self.small is not None and self.small.retry(text) or commands.match(text, mode)
         if decided is None and self._extras_on():
             from . import extras
             decided = extras.match(text, None)
         if decided is None:
-            # Typed words (Telegram) and routine steps: the fast lane and the habit lane
+            # Typed words (Telegram) and routine steps: the fast and quick lanes
             # too, before Claude (design note: Telegram's "Next" x5 each took Claude
             # ~2 s).
             decided = self._local_lanes(text)
-        if decided is None:
-            # Several parts, some local (jarvis.split): Claude decides only the others.
-            from . import split
-            decided = split.words(self, text)
+        if self.small is not None:
+            decided = self.small.lets(decided, text, {})
         if decided is None:
             if not self._brain_up():
                 raise ToolError("The brain isn't ready yet.")
-            entry: dict = {}
-            decided = self._ask_brain(text, {}, None, None, entry, time.monotonic())
-            if decided and decided[0] in ("answer", "ask", "web_search", "ignore") and \
+            from .agent import typed_kinds
+            # What he may only do with a typed "allowed, allowed", and typed passwords, stay with the older screen agent,
+            # which knows that OK.
+            decided = ("screen_task", {"goal": text}) if typed_kinds(text)[0] or "SECRET1" in text else \
+                self._ask_brain(text, {}, None, {})
+            if (decided[0] == "ignore" or decided[1].get("small")) and \
                     self._extras_on():
-                from . import extras
-                decided = extras.asks(text) or decided
+                decided = self._feature_asks(text, decided) or decided
         if decided[0] == "jarvis_shutdown":
             raise ToolError("Shutting me down only works when you say it.")
         return decided
@@ -2238,12 +1615,22 @@ class Jarvis:
             return None
         if plan.prefetch:
             plan.prefetch()
-        result = plan.run()
+        result = self._at_once(plan.run())
         n = 0
-        while isinstance(result, Confirm) and pre_allowed and n < self.PRE_ALLOWED_MAX:
-            log.info("%s: %r allowed ahead", source, titlemask.line(result.question))
+        while isinstance(result, Confirm) and pre_allowed and n < result.ahead:
+            log.info("%s: %r allowed ahead", source, titlemask.line(written(result.question)))
             result = result.resume()
             n += 1
+        if self.small is not None and self.small.gave_up(result):
+            return Failed("I didn't get that as a command.")
+        if isinstance(result, Failed) and name != "screen_task" and self.small is not None and self.tools.screen_allowed and \
+                (took := self.small.takes(text, {}, None) or ("",))[0] == "screen_task":
+            log.info("%s: %s couldn't (%s): the small agent goes on", source, name, titlemask.line(str(result)))
+            self.small.note = f"for these words Jarvis tried {name} at once and it didn't work: {result}"
+            try:
+                return self._run_decided(*took, text, source)      # what it may not do unasked comes back as a question
+            finally:
+                self.small.note = ""
         return result
 
     def _run_nested(self, text: str, source: str = "routine", pre_allowed: bool = False):
@@ -2273,20 +1660,6 @@ class Jarvis:
             log.exception("a feature module's answer failed on %r", text)
             result = Failed(self.WENT_WRONG)
         if result is None:
-            # Close to one of the choices the question listed but not exact ("NBX YL"
-            # for "NBX-YL"): the choice he meant, then the module's own answer handler.
-            choice = self._pick_reply(text, meta, pending, entry)
-            if not choice and self._reply_ask_again(text, pending, entry):
-                entry["answering"] = pending.get("question")
-                entry.update(tool="answer_to_module", source="module")
-                return True
-            if choice:
-                try:
-                    result = pending["on_answer"](choice)
-                except Exception:
-                    log.exception("a feature module's answer failed on %r", choice)
-                    result = Failed(self.WENT_WRONG)
-        if result is None:
             return False
         entry["answering"] = pending.get("question")
         entry.update(tool="answer_to_module", source="module")
@@ -2299,9 +1672,10 @@ class Jarvis:
             entry["outcome"] = f"failed: {result}"
             self._flash(str(result), error=True, reading=True)
         else:
-            entry["outcome"] = "done" + (f": {result}" if result else "")
+            doubt = unconfirmed(result)
+            entry["outcome"] = ("unconfirmed" if doubt else "done") + (f": {result}" if result else "")
             if result:
-                self._flash(result, reading=len(str(result).split()) > 6,
+                self._flash(result, **self._red(entry, doubt), reading=len(str(result).split()) > 6,
                             full=len(str(result)) > 160 or "\n" in str(result))
             else:
                 self.overlay.hide()
@@ -2342,216 +1716,16 @@ class Jarvis:
         except Exception:
             log.debug("telegram forward failed", exc_info=True)
 
-    def _learn_after(self, entry: dict) -> None:
-        """A command was logged: the learning thread relabels once its retry window is
-        over; a media play / pause gets its own check (cheap: flags and one thread)."""
-        if not entry.get("heard") or entry.get("source") == "wake":
-            return
-        self._learn_last = time.time()
-        self._learn_dirty = True
-        try:
-            self._check_media(entry)
-        except Exception:
-            log.debug("media check failed", exc_info=True)
-
-    def _check_media(self, entry: dict) -> None:
-        """After a media play / pause that ran: does Windows' media list show it happened?
-        Logged as "check: ok ..." / "check: no ..." for the labels (jarvis.confirm). Its
-        own thread, ~1 s later; real starts only (_media_checks), never in dry runs."""
-        if not getattr(self, "_media_checks", False) or getattr(self, "dry_run", False):
-            return
-        args = dict(entry.get("args") or {})
-        if entry.get("tool") != "media" or args.get("action") not in ("pause", "play") \
-                or entry.get("source") not in ("model", "rule", "memorized", "habit", "learned", "quick") \
-                or not str(entry.get("outcome", "")).startswith("done"):
-            return
-
-        seen = timing.later()                    # its answer goes in the timing record
-
-        def work() -> None:
-            time.sleep(self.MEDIA_CHECK_S)
-            try:
-                from .confirm import media_check
-                from .media import shared
-                sessions = shared().sessions()
-                ok = media_check("media", args, sessions)
-            except Exception:
-                log.debug("media check failed", exc_info=True)
-                seen(None)
-                return
-            seen(ok)
-            if ok is None:
-                return
-            # App kinds only, never titles: a title can hold any word ("failed").
-            from .learnlocal import _kind
-            want = str(args.get("app") or "")
-            kinds = sorted({_kind(s.label()) for s in sessions if s.matches(want)} - {""})
-            log.info("check: %s media %s (%s)", "ok" if ok else "no", args["action"],
-                     ", ".join(kinds) or "?")
-
-        threading.Thread(target=work, daemon=True, name="media-check").start()
-
-    def _learn_busy(self) -> bool:
-        """Jarvis is in use (for the idle replay): listening, deciding, running, asking,
-        sound turned down, or a command in the last REPLAY_QUIET_S."""
-        lis = getattr(self, "listener", None)
-        return bool(self._busy.locked() or self._pending is not None
-                    or self._flight is not None or self._duck is not None
-                    or (lis is not None and getattr(lis, "state", "idle") != "idle")
-                    or time.time() - self._learn_last < self.REPLAY_QUIET_S)
-
-    def _start_learning(self) -> None:
-        """The store, the memorized lane and the idle replay ([learn] in config.toml).
-        Real starts only (tests never call _startup)."""
-        learn = dict(self.cfg.get("learn") or {})
-        if not learn.get("enabled", True):
-            log.info("learning: off ([learn] enabled = false)")
-            return
-        try:
-            from . import learnlocal
-            self.lane = learnlocal.LocalLane(DATA_DIR, learn)
-        except Exception:
-            log.exception("learning didn't start")
-            self.lane = None
-            return
-        self._learn_dirty = True                 # label what the last session left
-        threading.Thread(target=self._learn_loop, daemon=True, name="learning").start()
-        log.info("learning: on (memorized answers %s, local first %s)",
-                 "on" if self.lane.cfg.get("memorized") else "off",
-                 "on" if self.lane.cfg.get("local_first") else "off")
-
-    def _start_habits(self) -> None:
-        """The habit lane (design note, jarvis.habits): on with [habits] enabled;
-        data/habits.json rebuilt from the logs now and as new commands come in, on its
-        own low-priority thread, never during a command (a dry run reads it, never
-        writes it). Real starts only (tests never call _startup)."""
-        cfg = dict(self.cfg.get("habits") or {})
-        try:
-            # The quick lane (jarvis.quicklane, 2026-11-24) shares the habit lane's hook.
-            from . import quicklane
-            quicklane.enable(bool((self.cfg.get("quick") or {}).get("enabled", True)),
-                             names=lambda: [a["Name"] for a in self.tools._apps],
-                             outputs=lambda: [n for n, _ in self.tools.output_devices()])
-            log.info("quick lane: %s", "on" if quicklane.enabled() else "off")
-            # His habits as context (jarvis.patterns, 2026-11-24), saved in data/.
-            from . import patterns
-            patterns.enable(bool((self.cfg.get("patterns") or {}).get("enabled", True)))
-        except Exception:
-            log.exception("the quick lane didn't start")
-        try:
-            # Fixes learnt from his retries (jarvis.selflearn, 2026-11-27), same hook.
-            from . import selflearn
-            selflearn.enable(dict(self.cfg.get("learned") or {}), write=not self.dry_run)
-            log.info("learnt fixes: %s", "on, %d" % len(selflearn.store().fixes)
-                     if selflearn.enabled() and selflearn.store() else "off")
-        except Exception:
-            log.exception("the learnt-fix lane didn't start")
-        try:
-            # Prototypes, off by default (branch ambition-jarvis): [nearcmd], [askgate].
-            from . import askgate, nearcmd
-            nearcmd.enable(dict(self.cfg.get("nearcmd") or {}))
-            askgate.enable(dict(self.cfg.get("askgate") or {}))
-            if nearcmd.enabled() or nearcmd.shadowing() or askgate.enabled() \
-                    or askgate.shadowing():
-                log.info("prototypes: nearcmd %s, askgate %s",
-                         "on" if nearcmd.enabled() else "shadow" if nearcmd.shadowing()
-                         else "off",
-                         "on" if askgate.enabled() else "shadow" if askgate.shadowing()
-                         else "off")
-        except Exception:
-            log.exception("the prototype lanes didn't start")
-        try:
-            from . import habits
-            habits.enable(cfg)
-            if not habits.enabled():
-                log.info("habits: off ([habits] enabled = false)")
-                return
-
-            def busy() -> bool:
-                hooks = getattr(self, "hooks", None)
-                return hooks.busy() if hooks is not None else self._busy.locked()
-            habits.start(busy=busy, write_file=not self.dry_run)
-            tab = habits.table()
-            log.info("habits: on, %d habits from %s", len(tab) if tab else 0,
-                     (tab.built if tab else "") or "no table yet")
-        except Exception:
-            log.exception("the habit lane didn't start")
-
-    def _learn_loop(self) -> None:
-        while not self._stopping and self.lane is not None:
-            time.sleep(self.LEARN_POLL_S)
-            try:
-                self._learn_step()
-            except Exception:
-                log.exception("learning: couldn't refresh the store")
-
-    def _learn_step(self, now: float | None = None) -> bool:
-        """One look: relabel and recount (lane.refresh, ~0.3 s for 200 commands) once a
-        command's retry window is over and Jarvis is idle; never during a command.
-        Returns whether it refreshed."""
-        lane = self.lane
-        now = time.time() if now is None else now
-        if lane is None or not self._learn_dirty or now - self._learn_last < self.LEARN_AFTER_S:
-            return False
-        lis = getattr(self, "listener", None)
-        if self._busy.locked() or (lis is not None and getattr(lis, "state", "idle") != "idle"):
-            return False
-        self._learn_dirty = False
-        t = time.monotonic()
-        lane.refresh(write=not self.dry_run)
-        from collections import Counter
-        counts = (dict(Counter(i.label for i in lane.items)),
-                  sum(len(v) for v in lane.memo.values()),
-                  tuple(lane.route.get("local_first") or ()))
-        if counts != getattr(self, "_learn_counts", None):
-            self._learn_counts = counts
-            log.info("learning: %s; memorized %d; local first %s (%.1f s)",
-                     ", ".join(f"{k} {v}" for k, v in sorted(counts[0].items())) or "nothing",
-                     counts[1], list(counts[2]) or "none", time.monotonic() - t)
-        return True
-
     _early = None            # what main() started loading before this app was built
-    _brain_starting = None   # the thread that gets the AI model ready at a start
+    _brain_starting = ()     # the threads that get Claude's connection and the small agent ready at a start
 
     def _brain_up(self) -> bool:
-        """The AI model is there. The mic opens before it is (2026-12-25), so a first command
+        """The small agent is there. The mic opens before it is (2026-12-25), so a first command
         that needs it waits here for the start to finish, or until "terminate"."""
-        t = self._brain_starting
-        while self.brain is None and t is not None and t.is_alive() and \
-                not self._cancel.is_set():
-            t.join(0.1)
-        return self.brain is not None
-
-    def _start_replay(self) -> None:
-        """Replay confirmed commands through the backup brain while he's away (owner
-        2026-11-18 02:12: "Automatically when idle"; jarvis.idlereplay). Only with the
-        on-demand backup (brain.backup_loader): it loads, answers and unloads it through
-        that loader, so there's never a second local model; real commands win
-        (BackupBusy), and a game (a design rule) stops it."""
-        lane = getattr(self, "lane", None)
-        loader = getattr(self.brain, "backup_loader", None)
-        if lane is None or loader is None or not lane.cfg.get("auto_replay", True):
-            log.info("local replay: off (%s)", "no learning" if lane is None else
-                     "no on-demand backup brain" if loader is None else "auto_replay = false")
-            return
-        from . import brain as brain_mod
-        from . import idlereplay
-        path = Path(str(getattr(loader, "cfg", {}).get("model_path") or ""))
-        if not path.is_absolute():
-            path = ROOT / path
-        cb = idlereplay.CallbackLoader(
-            load=lambda: loader.load("replay"),
-            decide=lambda text, **kw: loader.decide(text, None, why="replay", **kw),
-            unload=loader.release,
-            model_name=lambda: loader.model_name,
-            need_mb=lambda: idlereplay.model_need_mb(path),
-            is_loaded=loader.is_loaded)
-        self.replayer = idlereplay.IdleReplay(
-            lane, cb, busy=self._learn_busy, needed=loader.needed,
-            gaming=lambda: bool(brain_mod.gaming()), write=not self.dry_run)
-        self.replayer.start()
-        log.info("local replay: on (when you're away %d min, through %s)",
-                 int(float(lane.cfg.get("replay_away_s", 600)) // 60), loader.model_name)
+        for t in self._brain_starting:
+            while t.is_alive() and not self._cancel.is_set():
+                t.join(0.1)
+        return self.brain is not None and self.small is not None
 
     # ---- the command just before, and names he said ------------------------------------
 
@@ -2567,17 +1741,6 @@ class Jarvis:
             self._learn_names(text, name, args or {}, (meta or {}).get("alt"))
         except Exception:
             log.debug("couldn't learn names", exc_info=True)
-
-    def _last_for_brain(self) -> dict | None:
-        """The last command, if it ran under CORRECT_WITHIN_S ago ("no, I meant X")."""
-        last = getattr(self, "_last_cmd", None)
-        if not last:
-            return None
-        age = time.monotonic() - last["at"]
-        if age > self.CORRECT_WITHIN_S:
-            return None
-        return {"tool": last["tool"], "args": last["args"], "heard": last["heard"],
-                "age": round(age, 1), "did": last.get("did", "")}
 
     _NAME_KIND = {"youtube_open": "YouTube channel", "youtube_play": "YouTube",
                   "video": "YouTube", "pick_video": "YouTube channel",
@@ -2665,7 +1828,7 @@ class Jarvis:
         before, linger = self._pace("steps", {"steps": steps}, meta, hold)
         if self._cancel.wait(before):
             return self._stopped(text, entry)
-        notes, failed_steps, red_steps = [], 0, 0
+        notes, failed_steps, red_steps, unseen = [], 0, 0, 0
         for i, (name, args, plan) in enumerate(plans):
             self._give_way(name)
             if self._cancel.is_set():
@@ -2686,12 +1849,11 @@ class Jarvis:
             self._note_start(name, args)
             result = self._run_plan(plan, text, hide=False)      # hidden after the last
             self._take_agent_report(entry)
-            if isinstance(result, Failed):
-                rest = [(n, a) for j, (n, a, _p) in enumerate(plans) if j != i]
-                name, args, plan, result = self._second_try(text, name, args, plan, result,
-                                                             entry, meta, hide=False, others=rest)
-                if self._cancel.is_set():
-                    return self._stopped(text, entry)
+            if self._cancel.is_set():
+                return self._stopped(text, entry)
+            if isinstance(result, Failed) and self._hand_over(text, name, args, result, hold, pending, entry, meta,
+                                                              [p.label or n for n, _a, p in plans[:i]]):
+                return
             if isinstance(result, Confirm):
                 result = self._run_given(text, result, entry, meta)
                 if self._cancel.is_set():
@@ -2707,11 +1869,14 @@ class Jarvis:
                 notes.append(result)
                 if isinstance(result, Failed):
                     failed_steps += 1
-                red_steps += isinstance(result, Failed) or own_failure(name, args, result)
-        entry["outcome"] = ("failed" if failed_steps else "done") + (
+                doubt = unconfirmed(result)
+                unseen += doubt
+                red_steps += isinstance(result, Failed) or doubt or own_failure(name, args, result)
+        entry["outcome"] = ("failed" if failed_steps else "unconfirmed" if unseen else "done") + (
             f": {' / '.join(notes)}" if notes else "")
         self.memory.note(text, label or "steps")
-        self._ran(text, "steps", {"steps": steps}, {"alt": entry.get("heard_2")})
+        if not unseen:
+            self._ran(text, "steps", {"steps": steps}, {"alt": entry.get("heard_2")})
         if notes:
             self._flash(" ".join(notes), **self._red(entry, red_steps))
         else:
@@ -2720,80 +1885,20 @@ class Jarvis:
 
     SLOW_S = 0.5            # an action running longer than this shows "Working on it"
 
-    def _second_try(self, text: str, name: str, args: dict, plan, failed: Failed,
-                    entry: dict, meta: dict | None = None, hide: bool = True, others=()):
-        """The action said it did NOT reach the goal (tools.Failed): show "Thinking...",
-        ask Claude for ONE different approach (jarvis.second_try: Sonnet, told what was
-        tried and how it failed), and run that through the same checks as any command
-        (sanity_check inside `decide`, Tools.plan's validation, the screen agent's safety
-        tiers and confirmations). At most one retry; if that fails too, or there is
-        nothing else to try, the first failure's words stay (design note).
-        Returns (name, args, plan, result) of what ran last. A stop word ends it at once."""
-        from . import progress, second_try
-        same = (name, args, plan, failed)
-        if self.road is not None or getattr(self, "dry_run", False) or self._cancel.is_set() or \
-                not (getattr(self.brain, "client", None) is not None):
-            return same
-        label = plan.label or text
-        progress.set_sink(lambda st, msg=None: self.overlay.working(st, msg or label))
-        timing.retry("second_try")
+    def _hand_over(self, text: str, name: str, args: dict, result, hold: float, pending: dict | None, entry: dict,
+                   meta: dict, did=()) -> bool:
+        """A lane's action couldn't: the small agent goes on from what is on the screen (once). did: the steps before it."""
+        if self.small is None or self.road is not None or args.get("small") or meta.get("tried") or self._cancel.is_set() or \
+                (self.small.takes(text, meta, None) or ("",))[0] != "screen_task":
+            return False
+        log.info("%s couldn't (%s): the small agent goes on", name, titlemask.line(str(result)))
+        self.small.note = (f"for these words Jarvis already did: {'; '.join(did)}. Then it" if did else "for these words Jarvis") + \
+            f" tried {name} at once and it didn't work: {result}"
         try:
-            progress.say(second_try.THINKING, label)
-            box: dict = {}
-
-            def think() -> None:
-                try:
-                    box["out"] = second_try.decide(self.brain, text, name, args, failed,
-                                                   alt=(meta or {}).get("alt"), others=others)
-                except Exception:
-                    log.exception("second try: deciding failed")
-            t = threading.Thread(target=think, daemon=True, name="second-try")
-            t.start()
-            while t.is_alive():
-                if self._cancel.wait(0.1):
-                    return same                       # "terminate": the caller stops
-                t.join(0.05)
+            self._decide_and_act(text, hold, pending, entry, dict(meta, tried=name))
         finally:
-            progress.set_sink(None)
-        picked = box.get("out")
-        entry["second_try"] = {"first": {"tool": name, "args": args, "said": str(failed)},
-                               "model": second_try.MODEL,
-                               "second": ({"tool": picked[0], "args": picked[1]}
-                                          if picked else None)}
-        if not picked:
-            log.info("second try: nothing different to try for %r", text)
-            return same
-        name2, args2 = picked
-        if name2 == "screen_task" and (meta or {}).get("unsure"):
-            log.info("unsure wake: no screen task from the second try for %r", text)
-            return same                      # rule 27, as for the first action
-        if self.control is not None and "control" in (meta or {}) and self._weighed(name2, args2, {}):
-            return same
-        try:
-            plan2 = self.tools.plan(name2, args2)
-        except ToolError as e:
-            log.info("second try: %s %s isn't valid (%s)", name2, args2, e)
-            entry["second_try"]["error"] = str(e)
-            return same
-        if plan2.shutdown:
-            return same
-        if plan2.ask:
-            return name2, args2, plan2, Question(plan2.ask)
-        log.info("second try for %r: %s %s (the first said %r)", text, name2, args2,
-                 str(failed))
-        if name2 == "screen_task":
-            self._before_screen_task(args2, entry)
-        self.overlay.working("Trying another way", plan2.label or text)
-        if self._give_way(name2):
-            return same
-        result2 = self._run_plan(plan2, text, hide=hide)
-        self._take_agent_report(entry)
-        entry["tool"], entry["args"] = name2, args2
-        entry["second_try"]["said"] = str(result2) if isinstance(result2, str) else None
-        if isinstance(result2, Failed):
-            result2 = Failed(f"I tried twice and it didn't work. {result2}",
-                             list(failed.tried) + list(result2.tried), result2.reason)
-        return name2, args2, plan2, result2
+            self.small.note = ""
+        return True
 
     def _run_plan(self, plan, text: str, hide: bool = True, linger: float = 0.0,
                   shown_at: float | None = None):
@@ -2831,7 +1936,7 @@ class Jarvis:
         try:
             timing.mark("usable")
             timing.mark("dispatch")
-            result = None if self.dry_run else plan.run()
+            result = None if self.dry_run else self._at_once(plan.run())
             timing.returned(result, isinstance(result, Failed))
         finally:
             timing.mark("done", last=True)
@@ -2844,6 +1949,15 @@ class Jarvis:
                     self._linger(shown_at, linger)
                 self.overlay.hide()
             timing.mark("closed", last=True)
+        return result
+
+    def _at_once(self, result):
+        """A like, follow, save or one tab goes on his order (owner, 29 Dec 2026). Not after an unsure wake, and control
+        mode keeps its own rules for a close (_control_gives: room talk; control_world.close_for: unsent text)."""
+        from . import wincontrol
+        while isinstance(result, Confirm) and result.at_once and self.tools.screen_allowed and \
+                not (result.kind == "close" and (self.control is not None or self._in_call() and wincontrol.ends_call(self.listener.pc_sound.call_app(), result.question))):
+            result = result.resume()
         return result
 
     # ---- the smart wait (jarvis.pace) --------------------------------------------------
@@ -2873,23 +1987,6 @@ class Jarvis:
     # ---- the screen agent and the owner's "allowed, allowed" (2026-11-18) ----------------
 
     CONFIRM_WITHIN_S = 30.0         # "allowed, allowed" must come this soon after the ask
-
-    @staticmethod
-    def _drop_screen_tasks(decided: tuple) -> tuple:
-        """The decision without its screen tasks (after an unsure wake)."""
-        name, args = decided
-        if name == "screen_task":
-            return ("ignore", {})
-        if name != "steps":
-            return decided
-        kept = [s for s in args.get("steps", []) if s.get("tool") != "screen_task"]
-        if len(kept) == len(args.get("steps", [])):
-            return decided
-        if not kept:
-            return ("ignore", {})
-        if len(kept) == 1:
-            return (kept[0]["tool"], kept[0]["args"])
-        return ("steps", {"steps": kept})
 
     def _before_screen_task(self, args: dict, entry: dict) -> None:
         """A screen task runs for a while: what "Hey Jarvis" turned down comes back up
@@ -3069,26 +2166,38 @@ class Jarvis:
         if meta.get("pre_allowed") and not meta.get("unsure"):
             used = meta.get("pre_allowed_used", 0) + 1
             meta["pre_allowed_used"] = used
-            if used <= self.PRE_ALLOWED_MAX:
-                log.info("allowed ahead: %r", titlemask.line(confirm.question))
-                entry["confirmed"], entry["confirm_asked"] = True, confirm.question
+            if used <= confirm.ahead:
+                log.info("allowed ahead: %r", titlemask.line(written(confirm.question)))
+                entry["confirmed"], entry["confirm_asked"] = True, written(confirm.question)
                 return self._run_confirmed(text, text, confirm, entry, meta)
         if (meta or {}).get("unsure"):
-            log.info("unsure wake: not asking to confirm %r", titlemask.line(confirm.question))
+            log.info("unsure wake: not asking to confirm %r", titlemask.line(written(confirm.question)))
             entry["outcome"] = "ignored (unsure wake: needs a clear Hey Jarvis to confirm)"
-            entry["confirm_dropped"] = confirm.question
+            entry["confirm_dropped"] = written(confirm.question)
             self.overlay.hide()
             return
-        question = f"{confirm.question} Say 'allowed, allowed'."
+        say = f"Say '{self._ok_word(confirm)}'."
+        question = Line(f"{confirm.question} {say}", f"{written(confirm.question)} {say}")
         self._pending = {"request": text, "question": question, "confirm": confirm,
                          "rounds": 1, "at": time.monotonic()}
-        entry["outcome"] = f"asked to confirm: {confirm.question}"
-        entry["confirm_asked"] = confirm.question
-        self.memory.note(text, f"asked to confirm: {confirm.question}")
-        log.info("asking to confirm: %r", titlemask.line(confirm.question))
+        entry["outcome"] = f"asked to confirm: {written(confirm.question)}"
+        entry["confirm_asked"] = written(confirm.question)
+        self.memory.note(text, f"asked to confirm: {written(confirm.question)}")
+        log.info("asking to confirm: %r", titlemask.line(written(confirm.question)))
         self._answer_window(float((self.cfg.get("agent") or {}).get("confirm_listen_s", 20)))
         self.overlay.message(question, status="Jarvis asks")
         self.follow_up = question
+
+    @staticmethod
+    def _ok_word(confirm) -> str:
+        return "allowed" if confirm.kind == "small" else "allowed, allowed"
+
+    @staticmethod
+    def _one_allowed(text: str, alt: str | None) -> bool:
+        """One "allowed" is enough for the small agent's own question (owner 29 Dec 2026, message 532): the main hearing is
+        only that, no hearing has a no in it, and it isn't "is it allowed?"."""
+        from . import control_allow, control_tier
+        return bool(control_tier.word(text) and control_tier.quick(text, alt) and not control_allow.asks_about(text, alt))
 
     def _answer_confirm(self, text: str, pending: dict, entry: dict,
                         meta: dict | None = None) -> None:
@@ -3098,7 +2207,7 @@ class Jarvis:
         meta = meta or {}
         self._answer_window(None)
         confirm = pending["confirm"]
-        entry["answering"] = pending["question"]
+        entry["answering"] = written(pending["question"])
         entry["confirm_reply"] = text
         if commands.says_stop(text, self.cfg["general"].get("stop_word", "terminate")):
             entry["confirmed"] = False
@@ -3106,7 +2215,8 @@ class Jarvis:
         late = time.monotonic() - pending.get("at", 0.0) > self.CONFIRM_WITHIN_S
         # The main hearing must say it; the second one only backs up an allow-like main
         # hearing (review 2026-11-18: "Hello? Hello?" / "Allowed. Allowed." confirmed).
-        ok = not late and not meta.get("unsure") and confirmed_by(text, meta.get("alt"))
+        ok = not late and not meta.get("unsure") and (
+            confirmed_by(text, meta.get("alt")) or confirm.kind == "small" and self._one_allowed(text, meta.get("alt")))
         entry["confirmed"] = ok
         if not ok and not late and not meta.get("unsure") and pending.get("rounds", 1) < 2 \
                 and self._sounds_allowed(text, meta.get("alt")):
@@ -3115,7 +2225,8 @@ class Jarvis:
             # instead of cancelling (design note). It still only counts as said.
             log.info("confirmation unclear (%r): asking once more", text)
             entry["outcome"] = "unclear: asked again"
-            question = f"I didn't catch that. {confirm.question} Say 'allowed, allowed'."
+            say = f"Say '{self._ok_word(confirm)}'."
+            question = Line(f"I didn't catch that. {confirm.question} {say}", f"I didn't catch that. {written(confirm.question)} {say}")
             self._pending = dict(pending, rounds=2, at=time.monotonic(), question=question)
             self._answer_window(float((self.cfg.get("agent") or {}).get("confirm_listen_s",
                                                                           20)))
@@ -3123,13 +2234,13 @@ class Jarvis:
             self.follow_up = question
             return
         if not ok:
-            why = "too late" if late else "not 'allowed, allowed'"
+            why = "too late" if late else f"not '{self._ok_word(confirm)}'"
             log.info("confirmation %s (%r): nothing done", why, text)
             entry["outcome"] = f"not confirmed ({why})"
             self.memory.note(pending["request"], "not confirmed: nothing done")
             self._flash("Not confirmed, so I didn't do it.")
             return
-        log.info("confirmed: %r", titlemask.line(confirm.question))
+        log.info("confirmed: %r", titlemask.line(written(confirm.question)))
         return self._run_confirmed(text, pending["request"], confirm, entry, meta)
 
     # A reply that sounds like "allowed, allowed" but wasn't heard as it: one more try.
@@ -3147,7 +2258,7 @@ class Jarvis:
             return False
         return any(self._ALLOWED_LIKE.search(h or "") for h in (text, alt))
 
-    PRE_ALLOWED_MAX = 4      # OKs one "..., allowed allowed" command can use (each step)
+    PRE_ALLOWED_MAX = Confirm.ahead      # OKs one "..., allowed allowed" command can use (each step)
 
     def _run_confirmed(self, said: str, request: str, confirm, entry: dict,
                        meta: dict) -> None:
@@ -3177,12 +2288,12 @@ class Jarvis:
             return self._ask_back(request, result.text, None, entry)
         if isinstance(result, Failed) or self._screen_failed(entry):
             # Remembered as sent, the brain later told him it was (2026-12-22).
-            entry["outcome"] = f"failed (confirmed): {result or 'not done'}"
-            self.memory.note(request, f"failed after 'allowed': {result or 'not done'}")
+            entry["outcome"] = f"failed (confirmed): {written(result) or 'not done'}"
+            self.memory.note(request, f"failed after 'allowed': {written(result) or 'not done'}")
         else:
             entry["outcome"] = "done (confirmed)" + (
-                f": {result}" if isinstance(result, str) and result else "")
-            self.memory.note(request, f"done after 'allowed': {confirm.question}")
+                f": {written(result)}" if isinstance(result, str) and result else "")
+            self.memory.note(request, f"done after 'allowed': {written(confirm.question)}")
         if not isinstance(result, Failed):
             # 2026-12-25: "undo" is about this now, not about windows moved before it.
             self._ran(request, "confirmed", {}, meta, did=confirm.question)
@@ -3203,22 +2314,11 @@ class Jarvis:
                          "question": question, "rounds": rounds, "at": time.monotonic()}
         if on_answer is not None:
             self._pending["on_answer"] = on_answer
-        else:
-            # "Which show?" / "What should I put on Netflix?": his answer fills the request
-            # it came from with no model (jarvis.answers, 2026-11-24).
-            try:
-                from . import answers
-                slot = answers.slot_for(question, self._pending["request"])
-            except Exception:
-                log.exception("couldn't read the question %r", question)
-                slot = None
-            if slot:
-                self._pending["fill"] = slot
         if entry.get("lane") == "feature" or (pending or {}).get("feature"):
             self._pending["feature"] = True   # a feature module asked: its answers too
-        entry["outcome"] = f"asked: {question}"
-        self.memory.note(text, f"asked: {question}")
-        log.info("asking back: %r", question)
+        entry["outcome"] = f"asked: {written(question)}"
+        self.memory.note(text, f"asked: {written(question)}")
+        log.info("asking back: %r", titlemask.line(written(question)))
         if before is not None and not self.dry_run:
             try:
                 before()                     # e.g. bring Netflix up, then ask which show
@@ -3262,17 +2362,6 @@ class Jarvis:
     RESTRICTED_S = 3.5      # a refused request's red box stays this long (design note)
     UNSURE_SCREEN_NOTE = ("I wasn't sure I heard \"Hey Jarvis\", so I didn't do that on "
                           "screen. Say it again.")
-
-    @staticmethod
-    def _playing_count() -> int:
-        """How many of Windows' media sessions play now (the fast pause lane); -1 if
-        unknown. VLC isn't in that list, so with only VLC playing this is 0."""
-        try:
-            from .media import shared
-            return sum(1 for x in shared().sessions() if x.playing)
-        except Exception:
-            log.debug("media sessions unreadable for the fast lane", exc_info=True)
-            return -1
 
     def _flash(self, text: str, error: bool = False, heard: str | None = None,
                reading: bool = False, status: str = "Jarvis",
@@ -3358,11 +2447,6 @@ class Jarvis:
             extras.stop_all()
         except Exception:
             log.debug("feature modules stop failed", exc_info=True)
-        try:
-            from . import habits
-            habits.stop()                         # the habit table's builder thread
-        except Exception:
-            log.debug("habits stop failed", exc_info=True)
         self.overlay.message("Turning off. Start me again from the desktop or the Start menu.",
                              status="Jarvis")
         time.sleep(1.8)
@@ -3371,12 +2455,6 @@ class Jarvis:
             self._duck = None
             self.ducker.restore()
             self.ducker.wait(2.0)
-        replayer = getattr(self, "replayer", None)
-        if replayer is not None:
-            try:
-                replayer.stop(wait=2.0)          # lets go of the backup brain first
-            except Exception:
-                log.exception("error while stopping the local replay")
         for part in (self.listener, self.brain, self.whisper):
             stop = getattr(part, "stop", None)
             if stop:
@@ -3421,22 +2499,6 @@ class Jarvis:
             log.exception("spend tracking didn't start")
         realtime.configure(self.cfg.get("realtime"))
         timing.enable(self.cfg.get("timing"))        # when each part happened (numbers)
-        # A reply to a question that lists choices, matched to the choice he meant
-        # (jarvis.replypick, design note: "NBX YL" for "NBX-YL"): free local match,
-        # then the brain's own Claude client picks from the list. Off with [followup]
-        # enabled = false; the model step alone with [followup] ai_pick = false.
-        try:
-            from . import replypick
-            fu = self.cfg.get("followup", {})
-            replypick.configure(
-                enabled=bool(fu.get("enabled", False)),
-                ai=bool(fu.get("ai_pick", True)) and not self.dry_run,
-                client=lambda: getattr(self.brain, "client", None),
-                model=self.cfg.get("llm", {}).get("claude_model"))
-            log.info("reply pick: %s, model step %s", "on" if replypick.ON else "off",
-                     "on" if replypick.AI else "off")
-        except Exception:
-            log.exception("the reply pick didn't start")
         # The Guardian (sub-agent 01, jarvis.guardian, design note): "what's next"
         # reads its state and the shared ledger. Real starts only (tests never call this).
         try:
@@ -3476,27 +2538,16 @@ class Jarvis:
             except Exception:
                 log.exception("the stop event didn't start")
         # Rule 31 (design note): nothing of Jarvis's on the graphics card while he
-        # plays. The watcher keeps games.gpu_game() current for the backup brain, the
-        # local Whisper and the idle replay. Real starts only (tests never call this).
+        # plays. The watcher keeps games.gpu_game() current for the local
+        # Whisper. Real starts only (tests never call this).
         try:
             from . import games
             games.configure(self.cfg)
             games.start()
         except Exception:
             log.exception("the game watcher didn't start")
-        # Phrase training's result line ("Batch 1: ...") is shown once (jarvis.phrase_learn);
-        # only on real starts, so a test can never mark the real one as shown.
-        self._phrase_notes = True
-        try:
-            from .phrase_learn import take_summary
-            summary = take_summary()
-            if summary:
-                notes.append(summary)
-        except Exception:
-            log.debug("phrase summary failed", exc_info=True)
         brain_thread = None
         if self.cfg["llm"].get("enabled", True):
-            from .brain import Brain
             from .cloud_brain import make_brain
 
             def start_brain() -> None:
@@ -3511,20 +2562,7 @@ class Jarvis:
                             eyes.configure(b.client, b.model, self._cancel)
                             log.info("eyes ready (%s)", b.model)
                         brain.on_ready = give_eyes
-                    if hasattr(brain, "on_loading"):
-                        # A command waits for the backup brain to load: say so (owner
-                        # 2026-11-18 02:10: "some sort of feedback ... loading backup").
-                        brain.on_loading = lambda why: self.overlay.working(
-                            "Loading backup brain")
-                    try:
-                        brain.start()
-                    except Exception:
-                        if type(brain) is Brain:
-                            raise
-                        # Claude unreachable (no internet, no key): the local model.
-                        log.exception("Claude brain didn't start; using the local model")
-                        brain = Brain(self.cfg["llm"])
-                        brain.start()
+                    brain.start()
                     self.brain = brain
                     log.info("startup: brain is %s", getattr(brain, "model", "the local model"))
                 except Exception:
@@ -3532,10 +2570,21 @@ class Jarvis:
                     notes.append("The AI model didn't start, so only fixed commands work.")
 
             brain_thread = threading.Thread(target=start_brain, daemon=True)
-            self._brain_starting = brain_thread
             from . import eyes
             eyes.starting = brain_thread
             brain_thread.start()
+
+            def start_small() -> None:       # 4 s of loading
+                try:
+                    from .small import Small
+                    self.small = Small(self)
+                    log.info("startup: the small agent is ready (%s)", self.small.model)
+                except Exception:
+                    log.exception("the small agent didn't start")
+                    notes.append("The AI part didn't start, so only fixed commands work.")
+            small_thread = threading.Thread(target=start_small, daemon=True)
+            self._brain_starting = brain_thread, small_thread
+            small_thread.start()
 
         if not typed and self.cfg["stt"].get("whisper", {}).get("enabled", True):
             from .whisper import Whisper
@@ -3562,13 +2611,11 @@ class Jarvis:
 
         # Before the wait for the speech models, not after it (2026-12-25): the mic opened
         # 0.2 to 4 s later than it could.
-        # Learning from confirmed commands (design note): the store and the
-        # memorized lane on every real start; the media check and the idle replay only
-        # when Jarvis really acts (not typed, not a dry run).
-        self._start_learning()
-        if not typed and not self.dry_run:
-            self._media_checks = True
-        self._start_habits()
+        # The quick lane (jarvis.quicklane), before the wait for the speech models.
+        from . import quicklane
+        quicklane.enable(bool((self.cfg.get("quick") or {}).get("enabled", True)),
+                         names=lambda: [a["Name"] for a in self.tools._apps],
+                         outputs=lambda: [n for n, _ in self.tools.output_devices()])
         # Spotify's cold-start settings and the optional prewarm (jarvis.spotify, owner
         # 2026-11-21: "Spotify always is very laggy when it opens the first time").
         if not self.dry_run:
@@ -3588,8 +2635,8 @@ class Jarvis:
             try:
                 from .listener import Listener
                 log.info("startup: imports done at %.1f s", time.monotonic() - _LAUNCHED)
-                models, voice = (part.result() for part in self._early or _load_early(self.cfg))
-                self.listener = Listener(self.cfg, self.overlay, voice, models)
+                voice = (self._early or _load_early(self.cfg)).result()
+                self.listener = Listener(self.cfg, self.overlay, voice)
                 self.tools.listener = self.listener      # dictation watches the mic
                 if self.cfg["general"].get("stop_on_input", True) and not self.dry_run:
                     from .inputwatch import InputWatch
@@ -3646,11 +2693,6 @@ class Jarvis:
             self._type_loop()
             return
         self._ready(msg, notes, brain_thread)
-        if not self.dry_run:
-            try:
-                self._start_replay()
-            except Exception:
-                log.exception("the local replay didn't start")
         threading.Thread(target=self._cleanup_loop, daemon=True, name="cleanup").start()
         threading.Thread(target=self._health_loop, daemon=True, name="health").start()
         from .media import warm_up
@@ -3821,22 +2863,17 @@ def main(argv: list[str] | None = None) -> None:
     jarvis.run(typed=args.type)
 
 
-def _load_early(cfg: dict) -> tuple:
-    """The speech models and the voice check load from the first moment of a start, side by
-    side: they take longest (4 s), don't hold Python up, and "ready" waited for them alone
-    (2026-12-25). (speech models, voice check), as futures; Jarvis._startup collects them."""
-    def speech():
-        from .speechmodels import start_models   # not the listener: its imports take longer
-        return start_models(cfg["stt"])
-
+def _load_early(cfg: dict):
+    """The voice check loads from the first moment of a start, beside everything else: "ready"
+    waited for it (2026-12-25). A future; Jarvis._startup collects it."""
     def voice():
         from .voiceid import VoiceID
         return VoiceID(cfg["voice"])
 
-    pool = ThreadPoolExecutor(2, thread_name_prefix="early-load")
-    parts = pool.submit(speech), pool.submit(voice)
+    pool = ThreadPoolExecutor(1, thread_name_prefix="early-load")
+    part = pool.submit(voice)
     pool.shutdown(wait=False)
-    return parts
+    return part
 
 
 def _notice(cfg: dict, text: str, error: bool = True) -> None:

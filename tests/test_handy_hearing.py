@@ -195,6 +195,9 @@ class HearingTest(unittest.TestCase):
         for t in ("use ElevenLabs hearing again", "switch hearing back to cloud",
                   "use cloud hearing", "turn on ElevenLabs again"):
             self.assertEqual(hearing.match(t), ("hearing", {"op": "cloud"}), t)
+        self.assertEqual(hearing.match("Use local earring."), ("hearing", {"op": "local"}))
+        for t in ("use the earring", "use local ones", "use a local bakery", "use local ear buds"):
+            self.assertIsNone(hearing.match(t), t)
         self.assertEqual(hearing.match("which hearing am I on"),
                          ("hearing", {"op": "status"}))
         for t in ("I can't hear you", "turn on the speaker", "open Handy",

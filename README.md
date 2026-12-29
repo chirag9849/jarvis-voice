@@ -1,6 +1,6 @@
 # Jarvis
 
-Version 0.1.8 (see `CHANGELOG.md`). **Windows 11 only**: it does not run on macOS or Linux.
+Version 0.1.9 (see `CHANGELOG.md`). **Windows 11 only**: it does not run on macOS or Linux.
 
 Jarvis is a voice assistant for a Windows 11 PC. You say "Hey Jarvis", a small box at the
 bottom of the screen shows what it heard, and then it does the job: play a song, open a
@@ -34,11 +34,11 @@ Say "Hey Jarvis, tell me all commands" to open a page that lists every command. 
   a voice note. See `docs/PHONE_SETUP.md`.
 - **Summaries:** "summarize this" reads the browser tab in front: a page, a YouTube video,
   a PDF or a Reddit thread. Long summaries open as a local page.
-- **Learning from use:** it keeps a history of what worked, so common commands run with no
-  AI call. An optional nightly review can add small fixes. Wake-word training can learn
-  your voice.
+- **Learning your voice:** wake-word training learns your "Hey Jarvis", and names you use are
+  remembered so they are heard better.
 - Also: volume, files, Wi-Fi, brightness, clipboard, screenshots, email drafts (never
-  sent), and a screen agent that clicks through apps for jobs with no fixed action.
+  sent). For jobs with no fixed action Claude looks at the screen, acts, looks again, and
+  says it is done only when it sees the result.
 
 Commands are in English. Hindi and Hinglish names work ("arijit ke gaane bajao").
 
@@ -53,9 +53,7 @@ Commands are in English. Hindi and Hinglish names work ("arijit ke gaane bajao")
   https://github.com/ggml-org/whisper.cpp/releases and a model such as
   `ggml-large-v3-q5_0.bin` from https://huggingface.co/ggerganov/whisper.cpp, then set
   `[stt.whisper]` in `config.toml`.
-- **Backup brain**: a small local model (Qwen3-4B via llama.cpp) used when Claude is slow,
-  down or out of credit. llama.cpp is a free program that runs such models on your PC.
-- **Lanes**: checks that run before any AI call. Fixed phrases, your own habits and simple
+- **Lanes**: checks that run before any AI call. Fixed phrases and simple
   shapes like "open Spotify" are decided on your PC, with no AI call and no cost.
 - **UI Automation**: the Windows feature that lets a program read and press buttons in
   other apps. Jarvis uses it for Spotify, the browser and the Apple TV app.
@@ -65,8 +63,8 @@ Commands are in English. Hindi and Hinglish names work ("arijit ke gaane bajao")
 ```
 mic -> wake word ("Hey Jarvis")
     -> speech to text: ElevenLabs Scribe (main, optional), local Whisper and Parakeet (backups)
-    -> fixed rules and local lanes (habits, quick lane, timers...): no AI call if one fits
-    -> Claude (Haiku) picks an action          [backup brain: a small local Qwen model]
+    -> fixed rules and local lanes (quick lane, timers...): no AI call if one fits
+    -> Claude (Haiku) looks at the screen, acts and looks again
     -> safety check (the two tiers below, "did he really ask for this?")
     -> action (Spotify, the browser, windows, ...)
     -> the box shows progress and the result
@@ -82,9 +80,10 @@ Two safety tiers decide what a command may do:
 
 - **Always blocked:** deleting, money, sending email or posting in public, passwords and
   security, and system changes. Email is only drafted: you press Send yourself.
-- **Only after you say "allowed, allowed":** chat messages to a person, signing in without
-  typing a password, ordinary settings, likes and follows, closing tabs, typing outside
-  search boxes. Say it as a separate reply or inside the command.
+- **Only after you say "allowed":** what reaches another person (a chat message, a call,
+  an invite, a share), accepting or joining something, closing work that isn't saved, and
+  what can't be undone or is unclear. Say it as a separate reply or inside the command.
+  Likes, follows, saves and closing tabs need none. A Submit button is left for you to press.
 
 One exception to the first tier: the optional Telegram phone link with `[telegram_link]
 full_access = true`. Then a command typed in your own paired Telegram chat may also send
@@ -106,17 +105,19 @@ would go.
 What leaves your PC:
 
 - **Claude (Anthropic):** the words of each command, the titles of open windows and browser
-  tabs and what is playing, and your memory notes. Summaries send the page text. The
+  tabs and what is playing, and your memory notes. For anything that is not an instant
+  command, also the text of the window in front (its headings, links, buttons and boxes),
+  because Claude reads the screen to act. Summaries send the page text. The
   screen agent, and the "eyes" that find a play button or a video in a list, send
   screenshots of one window. "What was I watching last night" may send the titles of up
-  to five past windows. The optional nightly review sends the day's failed commands.
+  to five past windows.
 - **ElevenLabs Scribe (optional):** the audio of each command, and of a "Hey Jarvis" the
   local check is unsure about.
 - **Telegram and Sinric Pro (optional):** only if you set them up.
 - **Stays local:** the wake word, the voice check, local Whisper and Parakeet, history,
-  memory, habits and logs.
+  memory and logs.
 
-Your data lives in `data/` (git-ignored): memory, logs, voiceprint, learned habits, and the
+Your data lives in `data/` (git-ignored): memory, logs, voiceprint, and the
 audio of recent commands (`[stt] keep_audio`, up to 2 GB by default; set it to false to
 stop keeping audio). `data/history.jsonl` keeps the title and program of the window in
 front, the browser's address and what played, for 30 days, so "open the video I was watching"
@@ -143,8 +144,8 @@ order after order, and you can add to an order or correct it while it runs.
 - **What Claude gets:** your words, the names of open windows and tabs, and a page's text or
   picture when an order needs it. Passwords, codes and card numbers are blanked first. Bank and
   other private pages are never sent as pictures.
-- **What it costs:** about $0.10 for 100 orders with your own Claude key (measured; long pages
-  cost more). It tells you at every 50 rupees and stops asking Claude at `limit_rs` (500 rupees)
+- **What it costs:** about 60 rupees a month at 20 commands a day, control mode included, paid with your own
+  keys (long pages cost more). It tells you at every 50 rupees and stops asking Claude at `limit_rs` (500 rupees)
   a month. "Hey Jarvis, set the control mode limit to 300" changes it.
 - **Hearing:** with an ElevenLabs key, at most $0.15 a session and $0.30 a day, then the free
   model on your PC. Without a key the free model does all of it: plain English orders work, names
@@ -157,20 +158,18 @@ These are estimates from the price tables in `jarvis/spend.py` and the author's 
 measurements. They change when the providers change prices. Everything paid is optional
 except the Claude key, unless you run fully local (below).
 
-- **Claude Haiku 5.5:** about $0.0001 to $0.001 per command ($0.10 per million input tokens,
-  $0.50 per million output tokens, cached input is cheaper). Sonnet 5.6 ($2 / $10) is used
-  only for retries and the nightly review.
+- **Claude:** about 60 rupees a month at 20 commands a day, control mode included. Haiku 5.5 does most of it ($0.10 per million input tokens, $0.50 per million output
+  tokens, cached input is cheaper). Sonnet 5.6 ($2 / $10) is used only for a rare second try.
 - **ElevenLabs Scribe v3 Live:** $0.22 per hour of audio sent, plus $0.08 an hour for name
-  hints. A few seconds per command is a fraction of a cent. The free plan covers a few
+  hints: about $0.25 (22 rupees) a month at 20 orders a day. The free plan covers a few
   hours a month.
 - **Local models:** free, but they use CPU, RAM and some graphics card memory.
 
 Jarvis keeps its own ledger in `data/spend.jsonl`; say "how much have we spent" to see it.
 It pauses a paid service and tells you if you run out of credit.
 
-**Fully local mode:** set `[llm] backend = "local"` and `[stt] cloud = "off"`. The brain is
-then a local Qwen model (it needs a model file in `models/`) and hearing is local Whisper
-and Parakeet. It is free but less accurate and less tested. Summaries still need Claude.
+**Local hearing:** set `[stt] cloud = "off"` to hear with Whisper and Parakeet on this PC.
+The brain is always Claude.
 
 ## Requirements
 
@@ -181,10 +180,6 @@ and Parakeet. It is free but less accurate and less tested. Summaries still need
 - Optional keys: `ELEVENLABS_API_KEY` (better hearing), `JARVIS_TELEGRAM_TOKEN` (phone
   control), `JARVIS_SINRIC_API_KEY` (IR remote scenes).
 - About 1 GB of disk for the speech and wake word models `setup_models.py` downloads.
-- Optional: the local backup brain (answers only when Claude cannot). It needs an NVIDIA
-  graphics card and about 3 GB more: run `setup_models.py --backup`, then set `[llm] backup
-  = "on_demand"` in `config.toml`. `config.example.toml` has it `"off"`, and Jarvis turns it
-  off by itself when its files are missing. `setup_models.py --remove-backup` deletes them.
 - Setup takes roughly an hour, most of it downloads.
 
 ## Install and first run
@@ -200,8 +195,7 @@ copy config.example.toml config.toml
    `[Environment]::SetEnvironmentVariable("ANTHROPIC_API_KEY", "<key>", "User")`.
    Then open a new terminal.
 2. Edit `config.toml` (see Configuration). `scripts\setup_models.py` downloads the speech
-   models into `models\` (add `--backup` for the backup brain and the llama.cpp server in
-   `runtime\`). Re-run it any time: finished files are skipped.
+   models into `models\`. Re-run it any time: finished files are skipped.
 3. Try it with no microphone and nothing opening:
    `.venv\Scripts\python -m jarvis --type --dry-run`. Type commands and watch the box.
 4. Run it for real: `.venv\Scripts\python -m jarvis`, then say "Hey Jarvis, play some
@@ -219,8 +213,9 @@ copy config.example.toml config.toml
 - Check `data\jarvis.log`: every start and every command is logged there.
 - Pick your microphone: put its name (or part of it) in `[audio] device` in `config.toml`.
 - Check the key: `ANTHROPIC_API_KEY` must be set for your user, and the terminal opened
-  after setting it. Without it, and with no local backup brain, the box says the key is
-  missing.
+  after setting it. Without it the box says the key is missing. When Claude cannot be reached
+  (no internet, out of credit) the box says why and nothing is done; simple fixed commands
+  still work.
 - No `config.toml` yet: Jarvis uses `config.example.toml` as it is until you copy it.
 - Not on Windows, it stops at once with one line that says so. A Python without tkinter
   stops at start with an import error: use the python.org installer for Windows, which
@@ -234,9 +229,7 @@ copy config.example.toml config.toml
 2. If you turned on autostart, remove it:
    `.venv\Scripts\python -m jarvis.autostart task-off`, then
    `.venv\Scripts\python -m jarvis.autostart off`.
-3. If you installed the nightly review, remove it:
-   `.venv\Scripts\python scripts\install_nightly.py --remove`.
-4. Remove the keys from your user settings, in PowerShell, one line per key you set:
+3. Remove the keys from your user settings, in PowerShell, one line per key you set:
    `[Environment]::SetEnvironmentVariable("ANTHROPIC_API_KEY", $null, "User")`.
    The others are `ELEVENLABS_API_KEY`, `JARVIS_TELEGRAM_TOKEN` and `JARVIS_SINRIC_API_KEY`.
 5. Delete the Jarvis folder. `data\` holds your memory, logs, voiceprint and command
@@ -262,7 +255,7 @@ make a Jarvis-only pack from this repository. The manual steps above are the tes
 
 - `[general]`: `browser` (path to your browser; empty: found by itself), `search_engine`, `country_code`, `stop_word`.
 - `[audio]`: `device`, a part of your microphone's name.
-- `[llm]`: `backend` (`"claude"` or `"local"`) and `claude_model`.
+- `[llm]`: `claude_model`.
 - `[screens]`: `by_refresh`, your screens listed by refresh rate in Hz. Screen 1 is the
   first number in the list. Left empty, screens are numbered left to right.
 - `[voice]`: `enabled`, the owner-voice check, after voice setup.

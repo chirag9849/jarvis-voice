@@ -13,7 +13,7 @@ from unittest import mock
 
 import office_python
 
-from jarvis import catalog, commands, control_gate, extras, filecheck, learnlocal, nearcmd, selflearn
+from jarvis import catalog, commands, control_gate, extras, filecheck
 from jarvis.chats import BoxOnly
 
 FRONT = 100
@@ -228,9 +228,6 @@ class Words(Case):
         self.assertIn("filecheck", extras.MODULES)
         self.assertEqual(catalog.FEATURE_MODULES["jarvis.filecheck"], filecheck.ACTIONS)
         self.assertEqual(control_gate.TOOLS["check_file"], control_gate.HARMLESS)
-        self.assertIn("check_file", nearcmd._NEVER_TOOLS)
-        for m in (learnlocal, selflearn):
-            self.assertIn('"check_file"', Path(m.__file__).read_text(encoding="utf-8"))
         self.world(PPT)
         for c in filecheck.COMMANDS[:1]:
             for text in c["say"]:

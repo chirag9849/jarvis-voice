@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from unittest import mock
 from pathlib import Path
 
+from jarvis import control_start
 from suite import cli, contract, friend, icons, keytest, manage, status
 from suite.context import make_ctx
 from suite.state import State
@@ -946,10 +947,11 @@ ConvertTo-Json @($out)
 """, {"SuiteApp.ps1": ["Download-Words"]})
         self.assertEqual(got, [" It downloads more than 1 GB.", " It downloads more than 4 GB.", ""])
 
-    def test_the_price_on_the_key_page_is_the_measured_one(self):
+    def test_the_price_on_the_key_page_is_the_one_price(self):
         about = next(o["about"] for o in json.loads((ROOT / "suite.json").read_text(encoding="utf-8"))["options"] if o["id"] == "control_mode")
-        self.assertIn("100 orders use about 10 US cents (9 rupees)", about)
-        self.assertIn("100 orders in Jarvis's control mode use about 10 US cents (9 rupees).", window_text())
+        price = about[about.index("About 60 rupees"):]
+        self.assertIn("\u20b960 a month at 20 commands a day", control_start.COST)
+        self.assertIn("How much? " + price, window_text())
 
     def test_what_nova_sends_keeps_every_fact(self):
         whole = " ".join(friend.NOTICE)

@@ -154,10 +154,6 @@ def run():
         end_run()
 
 
-def in_run() -> bool:
-    return _depth > 0
-
-
 def release(*secrets) -> None:
     """End a keep=False hold (kept ones stay)."""
     with _lock:

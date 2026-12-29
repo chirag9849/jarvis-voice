@@ -8,7 +8,6 @@ from types import SimpleNamespace
 from unittest import mock
 
 from jarvis import browser
-from jarvis.brain import sanity_check
 from jarvis.pcaudio import OutputMeter
 from jarvis.voiceid import VoiceID
 
@@ -44,86 +43,6 @@ class VoiceCheckTest(unittest.TestCase):
         self.assertFalse(v.probably_owner(0.55))
 
 
-class AskWhichVideoTest(unittest.TestCase):
-    """A channel with no video named becomes a vague "video" request: an open matching
-    tab is played, otherwise Jarvis asks which one."""
-
-    def ask(self, text):
-        tool, args = sanity_check(text, "youtube_play", {"query": "x", "newest": True})
-        return "vague" if tool == "video" and args.get("vague") else tool
-
-    def test_channel_without_a_video_is_vague(self):
-        for text in ("Play Sideman video.", "play a sidemen video", "watch mr beast video",
-                     "Hey Jarvis, play Sidemen videos on YouTube"):
-            self.assertEqual(self.ask(text), "vague", text)
-
-    def test_specific_or_latest_plays(self):
-        for text in ("play the latest sidemen video", "play new sidemen video",
-                     "play the Sidemen among us video", "play sidemen"):
-            self.assertEqual(self.ask(text), "youtube_play", text)
-
-    def test_model_slips_seen_live(self):
-        tool, args = sanity_check("play the sideman video that I was just watching.",
-                                  "next_episode", {})
-        self.assertEqual((tool, args["query"]), ("video", "sideman"))
-        tool, args = sanity_check("Open Brave and play the sideman video.", "open_app",
-                                  {"name": "Brave"})
-        self.assertEqual((tool, args["query"]), ("video", "sideman"))
-        self.assertEqual(sanity_check("open brave", "open_app", {"name": "Brave"})[0], "open_app")
-        tool, args = sanity_check("play the sideman video that I was just watching",
-                                  "youtube_play", {"query": "SIDEMEN MAFIA | IMPRACTICAL JOKERS"})
-        self.assertEqual((tool, args["query"]), ("video", "sideman"))
-        self.assertEqual(sanity_check("play the next episode", "next_episode", {})[0],
-                         "next_episode")
-
-
-class GeneralRulesTest(unittest.TestCase):
-    """Design note: fix the general problem, not single phrases. A search must name
-    something; if the model says it can't do something Jarvis does, ask which one."""
-
-    def test_searches_that_name_nothing(self):
-        cases = [
-            ("Play Sportify.", "spotify_play", {"query": "Sportify", "kind": "artist"},
-             "spotify_resume"),
-            ("play music", "spotify_play", {"query": "Spotify Music", "kind": "playlist"},
-             "spotify_resume"),
-            ("play the music", "spotify_play", {"query": "music", "kind": "track"},
-             "spotify_resume"),
-            ("play the video", "youtube_play", {"query": "video"}, "video"),
-            ("search it up", "web_search", {"query": "it up"}, "ask"),
-            # 2026-11-24: no "What should I put on Netflix?" (his answers went nowhere):
-            # "put on" plays what's open (the flow asks there), "open" just opens it.
-            ("put on netflix", "netflix_open", {"title": "Netflix"}, "media"),
-            ("open netflix on third monitor", "netflix_open", {"title": "Netflix",
-                                                               "monitor": 3}, "open_app"),
-            ("open spotify and play", "open_app", {"name": "Spotify"}, "spotify_resume"),
-        ]
-        for text, tool, args, want in cases:
-            self.assertEqual(sanity_check(text, tool, dict(args))[0], want, text)
-        _, a = sanity_check("play the video", "youtube_play", {"query": "video"})
-        self.assertEqual(a["query"], "")
-
-    def test_named_things_still_search(self):
-        for text, tool, args in [
-            ("play arijit", "spotify_play", {"query": "Arijit Singh", "kind": "artist"}),
-            ("play kesariya", "spotify_play", {"query": "Kesariya", "kind": "track"}),
-            ("search ipl auction", "web_search", {"query": "ipl auction"}),
-            ("watch dark on netflix", "netflix_open", {"title": "Dark"}),
-            ("open spotify", "open_app", {"name": "Spotify"}),
-        ]:
-            self.assertEqual(sanity_check(text, tool, dict(args))[0], tool, text)
-
-    def test_cant_becomes_ask_when_jarvis_can(self):
-        self.assertEqual(sanity_check("wifi is so slow, switch it", "answer",
-                                      {"text": "I can't switch your Wi-Fi."}),
-                         ("wifi_connect", {"network": "?"}))
-        self.assertEqual(sanity_check("sound on the monitor please", "answer",
-                                      {"text": "I can't control that."})[0], "audio_output")
-        for text in ("shut down my laptop", "delete that video", "send hi to rohan"):
-            self.assertEqual(sanity_check(text, "answer", {"text": "I can't do that."})[0],
-                             "answer", text)
-
-
 class VideoTabsTest(unittest.TestCase):
     """tools._video: an open matching YouTube tab wins; several and none on screen ->
     ask which; nothing open -> ask (vague) or search YouTube."""
@@ -139,7 +58,7 @@ class VideoTabsTest(unittest.TestCase):
         return {"title": title, "selected": selected, "z": z, "win": None, "tab": None}
 
     def test_one_open_match_is_played(self):
-        p = self.plan([self.tab("SIDEMEN MAFIA IS BACK")], query="sideman", vague=True)
+        p = self.plan([self.tab("SIDEMEN MAFIA IS BACK")], query="sideman")
         self.assertIn("SIDEMEN MAFIA IS BACK", p.label)
         self.assertIsNone(p.ask)
 
@@ -156,7 +75,6 @@ class VideoTabsTest(unittest.TestCase):
         self.assertIn("MANSION", p.ask)
 
     def test_nothing_open(self):
-        self.assertIn("Which sidemen video", self.plan([], query="sidemen", vague=True).ask)
         self.assertEqual(self.plan([], query="avengers trailer"), ("search", "avengers trailer",
                                                                   False))
 

@@ -4,8 +4,7 @@ import json
 import unittest
 from datetime import datetime
 
-from jarvis import control_timer, timers
-from tests.test_control_world import Base as WBase
+from jarvis import timers
 from tests.test_timers import IST, Base
 
 
@@ -15,6 +14,9 @@ def ts(day, h, m=0, s=0):
 
 
 class Repeat(Base):
+    pass
+
+
     def setUp(self):
         super().setUp()
         self.clock.t = ts(25, 11, 50)
@@ -38,6 +40,9 @@ class Repeat(Base):
 
 
 class Words(Repeat):
+    pass
+
+
     def check(self, text, repeat, at, what="drink water"):
         with self.subTest(text):
             self.assertEqual(timers.match(text), ("timer", {
@@ -168,6 +173,9 @@ class Words(Repeat):
 
 
 class Runs(Repeat):
+    pass
+
+
     def test_box_and_list_say_it_repeats(self):
         self.assertEqual(self.run_plan("remind me every day at 6 to drink water"),
                          "Every day at 6:00 pm: drink water (next: today).")
@@ -308,6 +316,9 @@ class Runs(Repeat):
 
 
 class Cancel(Repeat):
+    pass
+
+
     def test_each_way_ends_the_series(self):
         for words in ("cancel the water reminder", "stop the daily reminder",
                       "cancel the reminder", "cancel the daily water reminder",
@@ -475,72 +486,35 @@ class Files(Repeat):
 
 
 class ControlMode(Repeat):
+    pass
+
+
     def test_the_instant_lane_sets_the_series(self):
-        """Control mode's own way for timers knows no repeat: it would ring once."""
-        import inspect
+        """Control mode uses the same timers as normal Jarvis, repeats too."""
         from unittest import mock
 
         from jarvis import control_talk
-        owner = next(c for _, c in inspect.getmembers(control_talk, inspect.isclass)
-                     if "_instant" in vars(c) and "_timer" in vars(c))
-        for words, own in (("remind me every weekday at 9 to stand up", False),
-                           ("remind me at 6 to call mom", True)):
+
+        def lane(words):
+            me = mock.MagicMock()
+            me.control.hold_step.return_value = me.app._starts_media.return_value = False
+            me.app._plan_for = lambda name, args, *a, **k: timers.plan(name, args)
+            me.app._run_plan.side_effect = lambda plan, *a, **k: plan.run()
+            with mock.patch.object(control_talk.Old, "_allowed_all", lambda n, a, s: a):
+                control_talk.Talk._instant(me, words, timers.match(words), {}, {"gen": 1})
+        for words, repeat in (("remind me every weekday at 9 to stand up", "every weekday"), ("remind me at 6 to call mom", None)):
             with self.subTest(words):
-                me = mock.MagicMock()
-                me._timer.side_effect = lambda *a: None
-                me.control.hold_step.return_value = me.app._starts_media.return_value = False
-                me.app._plan_for = lambda name, args, *a, **k: timers.plan(name, args)
-                me.app._run_plan.side_effect = lambda plan, *a, **k: plan.run()
-                with mock.patch.object(control_talk.Old, "_allowed_all", lambda n, a, s: a):
-                    owner._instant(me, words, timers.match(words), {}, {"gen": 1})
-                self.assertEqual(me._timer.called, own)
-                self.assertEqual([t.get("repeat") for t in timers.active()],
-                                 [] if own else ["every weekday"])
+                lane(words)
+                self.assertEqual([t.get("repeat") or None for t in timers.active()], [repeat])
                 self.clear()
         for words in ("cancel the daily reminders", "stop the daily reminder"):
             # Its own cancel took every reminder for the first, and found none for the second.
             with self.subTest(words):
                 self.run_plan("remind me every day at 6 to drink water")
                 self.run_plan("remind me at 6 to call mom")
-                owner._instant(me, words, timers.match(words), {}, {"gen": 1})
+                lane(words)
                 self.assertEqual([t["text"] for t in timers.active()], ["call mom"])
                 self.clear()
-
-
-class ControlCancel(WBase):
-    """Control mode's own cancel: a daily one goes only when he names it or says reminder."""
-    WORLD = {"windows": [{"id": "w1", "exe": "brave.exe", "title": "Gmail", "front": True}],
-             "tabs": [{"id": "t1", "win": "w1", "pos": 1, "site": "gmail", "title": "Inbox",
-                       "showing": True}],
-             "timers": [{"minutes": 10, "name": "pasta", "text": ""},
-                        {"minutes": 200, "name": "", "text": "call the bank"},
-                        {"minutes": 300, "name": "", "text": "drink water", "repeat": "every day",
-                         "at": "18:00"}]}
-
-    def off(self, words, args, only_series=False):
-        self.make(self.WORLD)
-        if only_series:
-            self.pc.timers_list = self.pc.timers_list[2:]
-        got = self.do("timer", {"do": "cancel", **args}, words)
-        return [t["name"] or t["text"] for t in self.pc.timers_list], got
-
-    def test_it_stays(self):
-        for words in ("stop everything", "cancel all timers", "stop the timer", "cancel all reminders"):
-            for args in ({}, {"all": True}, {"name": "drink water"}):
-                for only in (True, False):
-                    with self.subTest(words, args=args, only=only):
-                        self.assertIn("drink water", self.off(words, args, only)[0])
-        self.assertIn("cancel the daily reminders", self.off("cancel all reminders", {"all": True})[1].text)
-
-    def test_it_goes(self):
-        for words, args in (("cancel the water reminder", {"name": "water"}),
-                            ("stop the daily reminder", {"name": "daily"}),
-                            ("cancel the daily reminders", {"all": True}),
-                            ("stop reminding me to drink water", {"name": "drink water"}),
-                            ("cancel that", {"name": "drink water"})):
-            with self.subTest(words):
-                self.assertEqual(self.off(words, args)[0], ["pasta", "call the bank"])
-        self.assertEqual(self.off("cancel the reminder", {}, True)[0], [])
 
 
 class Hunt(Repeat):
@@ -644,37 +618,6 @@ class Hunt(Repeat):
                      "How long is left on the reminder?", "Show me the timer.", "Show me my reminders."):
             with self.subTest(text):
                 self.assertEqual(timers.match(text), ("timer", {"op": "left"}))
-
-
-class ControlWords(unittest.TestCase):
-    """jarvis.control_timer, same hunt."""
-    NOW = datetime(2026, 12, 25, 11, 50)
-
-    def test_weeks_and_dates(self):
-        for words, day in (("Remind me in 2 weeks at 9", (2027, 1, 8)), ("Remind me in one week at 9", (2027, 1, 1)),
-                           ("do hafte baad yaad dilana 9 baje", (2027, 1, 8)),
-                           ("Remind me a week from Monday at 9", (2027, 1, 4)),
-                           ("Remind me on 31/12 at 9", (2026, 12, 31)), ("Remind me in 2 days at 9", (2026, 12, 27))):
-            with self.subTest(words):
-                self.assertEqual(control_timer.due([words], "09:00", self.NOW), (datetime(*day, 9), ""))
-        for words in ("Remind me this weekend at 9", "Remind me in a couple of weeks at 9",
-                      "Remind me at the end of the month at 9"):
-            with self.subTest(words):
-                self.assertEqual(control_timer.due([words], "09:00", self.NOW), (None, "Which day should I remind you?"))
-        self.assertEqual(control_timer.due(["Remind me at 6 to plan the weekend"], "18:00", self.NOW,
-                                           "plan the weekend"), (None, ""))
-
-    def test_all_but_one(self):
-        recs = [{"id": str(i), "kind": k, "name": n, "text": t, "label": n or t} for i, (k, n, t) in enumerate(
-            (("timer", "pasta", ""), ("timer", "rice", ""), ("reminder", "", "keep milk out")))]
-        for words in ("Cancel all timers except pasta", "Cancel all but the pasta timer",
-                      "Keep the pasta timer and cancel the rest", "Saare timer band karo pasta chhod ke"):
-            with self.subTest(words):
-                got, why, _ = control_timer.meant(recs, "", True, [words])
-                self.assertEqual(([r["name"] for r in got], why), (["rice"], ""))
-        self.assertEqual(control_timer.meant(recs[:1], "", True, ["Cancel all except pasta"])[0], [])
-        self.assertEqual(control_timer.meant(recs, "keep milk out", False, ["Cancel the reminder to keep milk out"])[0],
-                         recs[2:])
 
 
 if __name__ == "__main__":

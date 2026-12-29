@@ -8,7 +8,6 @@ clock of its own but `today`.
 from __future__ import annotations
 
 import re
-from datetime import date
 
 _TOKEN = re.compile(r"\d{1,3}(?:,\d{2,3})+(?![\d,])(?:\.\d+)?|\d+(?:\.\d+)?|[^\W\d_]+\d*[^\W_]*"
                     r"|(?<![\w.)])-(?=\s?\d)")
@@ -154,129 +153,6 @@ def values(text: str) -> set[float]:
     return {v for ends in numbers(tokens(text)).values() for _, v in ends}
 
 
-def said_text(text: str, words: str) -> bool:
-    """The text, whole and in a row, in his words, with its numbers in any form."""
-    a, b = tokens(text), tokens(words)
-    na, nb = numbers(a), numbers(b)
-    if not a or not na and not nb:
-        return False
-
-    def match(i: int, j: int) -> bool:
-        if i == len(a):
-            return True
-        if j >= len(b):
-            return False
-        if any(v == w and match(e, f) for e, v in na.get(i, ()) for f, w in nb.get(j, ())):
-            return True
-        return i not in na and a[i] == b[j] and match(i + 1, j + 1)
-    return any(match(0, j) for j in range(len(b)))
-
-
 # ---- dates and times -----------------------------------------------------------------------
 
-_DAYS = "monday tuesday wednesday thursday friday saturday sunday".split()
-_DAY_HI = {"somvar": 0, "mangalvar": 1, "budhvar": 2, "guruvar": 3, "shukravar": 4,
-           "shanivar": 5, "ravivar": 6, "itvar": 6}
-_MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
-_MON = r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
-_ORDINAL = {w: i for i, w in enumerate(
-    "first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth "
-    "thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth".split(),
-    1)} | {"thirtieth": 30}
 
-
-def _date(y: int | None, m: int, d: int, today: date) -> date | None:
-    try:
-        if y is not None:
-            return date(y + 2000 if y < 100 else y, m, d)
-        near = [date(today.year + k, m, d) for k in (-1, 0, 1)]
-        return min(near, key=lambda x: abs((x - today).days))
-    except ValueError:
-        return None
-
-
-def as_date(value: str, today: date) -> date | None:
-    """A value that is one date: 2026-12-24, 24/12/2026 (day first), 24 Dec, Thu 24 Dec."""
-    v = " ".join(str(value or "").lower().replace(",", " ").split())
-    v = re.sub(rf"^(?:{'|'.join(d[:3] for d in _DAYS)})[a-z]*\.? ", "", v)
-    m = re.fullmatch(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})", v)
-    if m:
-        return _date(int(m[1]), int(m[2]), int(m[3]), today)
-    m = re.fullmatch(r"(\d{1,2})[-/.](\d{1,2})(?:[-/.](\d{4}|\d{2}))?", v)
-    if m and (m[3] or "." not in v):
-        a, b = int(m[1]), int(m[2])
-        d, mo = (b, a) if b > 12 else (a, b)
-        return _date(int(m[3]) if m[3] else None, mo, d, today)
-    m = re.fullmatch(rf"(\d{{1,2}})(?:st|nd|rd|th)?[ -]{_MON}(?:[ -](\d{{4}}|\d{{2}}))?", v)
-    if m:
-        return _date(int(m[3]) if m[3] else None, _MONTHS.index(m[2]) + 1, int(m[1]), today)
-    m = re.fullmatch(rf"{_MON} (\d{{1,2}})(?:st|nd|rd|th)?(?: (\d{{4}}))?", v)
-    if m:
-        return _date(int(m[3]) if m[3] else None, _MONTHS.index(m[1]) + 1, int(m[2]), today)
-    return None
-
-
-def said_date(value: str, words: str, today: date | None = None) -> bool:
-    today = today or date.today()
-    d = as_date(value, today)
-    if d is None:
-        return False
-    w, off = str(words or "").lower(), (d - today).days
-    near = {0: r"today|aaj|tonight|आज", 1: r"(?<!after )tomorrow|kal|कल", -1: r"yesterday|kal|कल",
-            2: r"day after tomorrow|parso|परसों", -2: r"day before yesterday|parso|परसों"}
-    if off in near and re.search(rf"(?:\b|(?<!\w))(?:{near[off]})(?!\w)", w):
-        return True
-    for name in [_DAYS[d.weekday()], *(k for k, n in _DAY_HI.items() if n == d.weekday())]:
-        for m in re.finditer(rf"(?:\b(next|coming|this|last|past|agle|pichhle)\s+)?\b{name}\b", w):
-            lo, hi = {"next": (1, 14), "agle": (1, 14), "coming": (1, 7), "last": (-14, -1),
-                      "past": (-14, -1), "pichhle": (-14, -1)}.get(m[1] or "", (-7, 7))
-            if lo <= off <= hi:
-                return True
-    month = _MONTHS[d.month - 1]
-    named = re.search(rf"\b{month}[a-z]*\b", w)
-    if not named and (re.search(rf"\b{_MON}\b", w) or abs(off) > 31):
-        return False
-    ts = tokens(re.sub(r"(\d)(?:st|nd|rd|th)\b", r"\1", w))
-    days = {int(v) for ends in numbers(ts).values() for _, v in ends if v == int(v)}
-    for i, t in enumerate(ts):
-        if t in _ORDINAL:
-            n = _ORDINAL[t]
-            days.add(n + _TENS[ts[i - 1]] if n < 10 and i and ts[i - 1] in _TENS else n)
-    ordinal = re.search(r"\d(?:st|nd|rd|th)\b", w) or any(t in _ORDINAL for t in ts)
-    return d.day in days and bool(named or ordinal)
-
-
-def said_time(value: str, words: str) -> bool:
-    """17:30 for "five thirty pm" or "half past five"."""
-    m = re.fullmatch(r"\s*(\d{1,2}):(\d{2})(?::00)?\s*(am|pm)?\s*", str(value or ""), re.I)
-    if not m:
-        return False
-    h, mi = int(m[1]), int(m[2])
-    if m[3]:
-        h = h % 12 + (12 if m[3].lower() == "pm" else 0)
-    ts = tokens(re.sub(r"\b([ap])\.?\s?m\b\.?", r"\1m", str(words or "").lower()))
-    n = [int(v) if (v := _small(ts, i, True)) is not None and v == int(v) else None
-         for i in range(len(ts))]
-    at = lambda i: ts[i] if 0 <= i < len(ts) else ""
-    for i, hour in enumerate(n):
-        if hour is None or not 0 <= hour <= 23:
-            continue
-        j, minute = i + 1, 0
-        if at(i - 1) == "past" and at(i - 2) in ("half", "quarter"):
-            minute = 30 if at(i - 2) == "half" else 15
-        elif j < len(ts) and n[j] is not None and 10 <= n[j] <= 59:
-            minute, j = n[j], j + 1
-            if minute in _TENS.values() and j < len(ts) and at(j) in _ONES and 0 < n[j] < 10:
-                minute, j = minute + n[j], j + 1
-        half = at(j) if at(j) in ("am", "pm") else ""
-        clock = half or minute or at(j) in ("baje", "o", "oclock") or at(i - 1) in ("at", "past")
-        hours = {hour} if hour > 12 else {hour % 12 + 12} if half == "pm" else \
-            {hour % 12} if half == "am" else {hour % 12, hour % 12 + 12}
-        if clock and minute == mi and h in hours:
-            return True
-    return False
-
-
-def same(value: str, words: str, today: date | None = None) -> bool:
-    """The whole value in another form of his own."""
-    return said_text(value, words) or said_date(value, words, today) or said_time(value, words)

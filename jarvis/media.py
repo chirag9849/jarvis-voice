@@ -36,7 +36,6 @@ MEDIA_IDS = ("spotify", "brave", "chrome", "msedge", "firefox", "opera", "vlc", 
              # The Apple TV app (AppleInc.AppleTVWin_...!App; jarvis.appletv, 2026-11-21).
              "appletv")
 BROWSERS = ("brave", "chrome", "msedge", "firefox", "opera")
-SITES = ("netflix", "prime video", "hotstar", "jiocinema")
 # The names Session.matches takes for a site -> its Session.site word.
 _SITE_WANTS = {"netflix": "netflix", "prime": "prime video", "prime video": "prime video",
                "amazon prime": "prime video", "hotstar": "hotstar", "jiohotstar": "hotstar",
@@ -341,7 +340,8 @@ def shared() -> MediaSessions:
 
 
 def warm_up() -> None:
-    """Start the helper in the background (loading WinRT takes ~1 s)."""
+    """Start the helper in the background (loading WinRT takes ~1 s), and load the page reader, whose
+    first import (~0.9 s) made the first "play the second one" miss its look at the page."""
     def go() -> None:
         try:
             t = time.monotonic()
@@ -349,4 +349,5 @@ def warm_up() -> None:
             log.info("media sessions ready in %.1f s", time.monotonic() - t)
         except Exception:
             log.warning("media sessions unavailable; using the media keys", exc_info=True)
+        from . import control_hands  # noqa: F401
     threading.Thread(target=go, daemon=True, name="media-warmup").start()

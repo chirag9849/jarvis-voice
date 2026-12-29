@@ -49,7 +49,7 @@ from datetime import datetime, time as clock_time, timedelta, tzinfo
 from pathlib import Path
 from typing import Callable
 
-from .config import DATA_DIR
+from .config import DATA_DIR, save_json
 
 log = logging.getLogger("jarvis.timers")
 
@@ -59,7 +59,7 @@ FILE = DATA_DIR / "timers.json"
 DEFAULTS = {
     "enabled": True,
     # Longest timer or same-day reminder. Anything later is a Guardian task.
-    "max_hours": 24,
+    "max_hours": 48,
     # Most timers and reminders at once.
     "max_timers": 20,
     # While a GPU game runs, how often to check whether it ended (a waiting box only).
@@ -68,29 +68,6 @@ DEFAULTS = {
     "busy_check_s": 1.0,
     # A box shown this much after its end says how late it is.
     "late_note_s": 90,
-}
-
-# The tool Claude sees (the coordinator adds it to tools.py's specs).
-TOOL_SPEC = {
-    "name": "timer",
-    "description": ("Timers and same-day reminders shown in the box. op: set (seconds, "
-                    "optional name), left (optional name), cancel (optional name, or "
-                    "all=true), remind (text plus seconds from now, or at = 'HH:MM' 24-hour "
-                    "today). repeat: 'every day', 'every weekday' or 'every monday and "
-                    "thursday', with at. A reminder for another day is add_task, not this."),
-    "input_schema": {
-        "type": "object",
-        "properties": {
-            "op": {"type": "string", "enum": ["set", "left", "cancel", "remind"]},
-            "seconds": {"type": "integer"},
-            "name": {"type": "string"},
-            "at": {"type": "string"},
-            "text": {"type": "string"},
-            "repeat": {"type": "string"},
-            "all": {"type": "boolean"},
-        },
-        "required": ["op"],
-    },
 }
 
 COMMANDS = [
@@ -116,7 +93,7 @@ COMMANDS = [
              "set a reminder for 5:30 to leave"],
      "does": "A reminder later today, shown in an orange box at that time. 'At 6' means "
              "6 pm; say 'morning' for am.",
-     "notes": ["today only: 'remind me tomorrow ...' adds a Guardian task instead",
+     "notes": ["today only: 'remind me tomorrow ...' adds a task to your list instead, when that is set up",
                "no sound, box only"]},
     {"bucket": "timers", "action": "timer",
      "say": ["remind me every day at 6 to drink water",
@@ -279,12 +256,8 @@ def _save() -> None:
         return
     with _lock:
         data = {"timers": list(_timers), "pending": list(_pending), **({"routines": list(_jobs)} if _jobs else {})}
-    p = Path(FILE)
     try:
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(p)
+        save_json(Path(FILE), data)
     except Exception:
         log.warning("timers: couldn't save %s", FILE, exc_info=True)
 
@@ -461,9 +434,9 @@ def add(seconds: float, name: str = "", kind: str = "timer", text: str = "", mos
     seconds = int(round(seconds))
     if seconds < 1:
         raise ValueError("How long should the timer be?")
-    most = int(float(_cfg.get("max_hours", 24)) * 3600)
+    most = int(float(_cfg.get("max_hours", 48)) * 3600)
     if seconds > max(most, most_days * 86400):
-        raise ValueError(f"Timers go up to {_plural(int(_cfg.get('max_hours', 24)), 'hour')}. "
+        raise ValueError(f"Timers go up to {_plural(int(_cfg.get('max_hours', 48)), 'hour')}. "
                          "For later, ask me to add a task.")
     with _lock:
         if len(_timers) >= int(_cfg.get("max_timers", 20)):

@@ -49,6 +49,7 @@ class Keys:
                  front=HWND, up=True):
         self.events: list = []
         self.address = before
+        self.draft = False                    # text stands in a box of the page
         self.typing = False
         self.focus_fails = focus_fails
         self.extra = extra                    # inline autocompletion Chromium adds
@@ -99,6 +100,9 @@ class Keys:
     def url(self, win):
         return self.address
 
+    def drafts(self, hwnd):
+        return self.draft
+
     def sleep(self, s):
         self.t += s
         if self.lag_reads and not self.typing:
@@ -117,8 +121,8 @@ def entries(*wins):
 
 class Base(unittest.TestCase):
     def setUp(self):
-        browser.forget_tabs()
-        self.addCleanup(browser.forget_tabs)
+        browser._LAST_TABS.clear()
+        self.addCleanup(browser._LAST_TABS.clear)
 
 
 # ---- which tab ----------------------------------------------------------------------------
@@ -213,6 +217,12 @@ class NavigateTest(Base):
         self.assertTrue(browser.navigate_tab(w, w.tabs[0], self.URL, "youtube", keys=k))
         self.assertEqual(k.events[:4], ["up", "ctrl+l", "esc", "ctrl+l"])
         self.assertEqual(k.events[-1], "enter")
+
+    def test_a_tab_with_his_text_in_a_box_is_left_alone(self):
+        w, k = Win(["Old - YouTube"]), Keys()
+        k.draft = True
+        self.assertFalse(browser.navigate_tab(w, w.tabs[0], self.URL, "youtube", keys=k))
+        self.assertEqual(k.events, ["up"])
 
     def test_no_address_bar_means_nothing_typed(self):
         w = Win(["Old - YouTube"])
@@ -427,20 +437,6 @@ class ToolsWiringTest(Base):
             out = t._youtube_search_play("lofi").run()
         self.assertIsNone(out)                       # not "switched to its tab"
         self.assertTrue(op.call_args.kwargs["reuse"])
-
-    def test_netflix_play_id_opens_through_the_reusing_browse(self):
-        from jarvis import netflix_flow
-        t = self.tools()
-        opened = []
-        d = mock.Mock()
-        d.sessions.return_value = []
-        d.netflix_window.return_value = None
-        with mock.patch.object(tools.Tools, "_browse_how",
-                               side_effect=lambda *a, **k: opened.append((a, k)) or "reused"):
-            netflix_flow.play_id("80100172", t._browse, d=d)
-        self.assertEqual(opened, [(("https://www.netflix.com/watch/80100172", None),
-                                   {"reuse": True})])
-
 
 if __name__ == "__main__":
     unittest.main()

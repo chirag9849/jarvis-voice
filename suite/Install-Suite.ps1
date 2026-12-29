@@ -506,7 +506,7 @@ function New-HelperWindow($more) {
     <StackPanel>
       <TextBlock Text="First, one free helper" FontSize="26" FontFamily="Segoe UI Light"/>
       <TextBlock x:Name="Words" TextWrapping="Wrap" Margin="0,6,0,0"
-                 Text="Nova needs a free program called Python. This installs it for you. There is nothing to choose, and it takes a minute or two."/>
+                 Text="Nova needs a free program called Python. This installs it for you. There is nothing to choose, and it takes a few minutes."/>
       <TextBlock x:Name="More" TextWrapping="Wrap" FontSize="12" Foreground="$($c[2])" Margin="0,8,0,0"/>
       <ProgressBar x:Name="Bar" Height="6" IsIndeterminate="True" Foreground="$($c[3])" Background="$($c[4])" BorderThickness="0" Margin="0,20,0,0" Visibility="Collapsed"/>
       <Button x:Name="Go" Content="Install it" HorizontalAlignment="Left" Margin="0,18,0,0" FontWeight="SemiBold" Foreground="#FFFFFF" Cursor="Hand">
@@ -536,7 +536,7 @@ function New-HelperWindow($more) {
         $h.asked = $true
         $h.window.FindName("Go").Visibility = "Collapsed"
         $h.window.FindName("Bar").Visibility = "Visible"
-        $h.window.FindName("Words").Text = "Installing Python. Nova opens by itself when it is done, in a minute or two."
+        $h.window.FindName("Words").Text = "Installing Python. Nova opens by itself when it is done, in a few minutes."
         try {
             $h.run = Start-Process -FilePath "winget.exe" -WindowStyle Hidden -PassThru -ArgumentList @("install", "-e", "--id",
                 "Python.Python.3.12", "--architecture", "x64", "--scope", "user", "--accept-source-agreements", "--accept-package-agreements")

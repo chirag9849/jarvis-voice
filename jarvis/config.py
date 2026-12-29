@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import copy
+import json
+import logging
 import tomllib
 from pathlib import Path
 
@@ -35,22 +37,18 @@ DEFAULTS: dict = {
         # "model": the AI model decides every command (only the safety rules are fixed);
         # "rules": hard-coded phrases first. Owner chose "model" for now (2026-11-17).
         "mode": "model",
-        # A plain "pause" with one thing playing skips the model (design note, speed).
-        # Off unless set here: hand-made test configs must never read his real media.
-        "fast_pause": True,
         "log": "data/command_log.jsonl",   # every command, to hard-code later from real use
     },
     "overlay": {
         "position": "bottom",
         "screen": "active",      # active (screen you're using) | mouse | primary
         "width": 760,
-        "font_size": 20,
         "hold_ms": 900,
         "opacity": 1.0,
         "margin": 28,
         # In screen shares and recordings: "calls" (while a call has the mic: Meet,
-        # Zoom), "always" or "never" (design note). Outside those the box keeps
-        # live glass, which needs it out of captures.
+        # Zoom), "always" or "never" (design note). Outside those the box stays
+        # out of captures.
         "in_screen_shares": "calls",
         # A small "..." pill on every other screen while the box is up (rule 83, owner
         # 2026-11-28). Off unless set: test configs never draw on his real screens.
@@ -183,7 +181,7 @@ DEFAULTS: dict = {
         "min_age_days": 4,    # only files nothing has touched for this long
     },
     # Claude's answer sooner (jarvis.speed, 2026-12-02). Off: switch on only after its
-    # PC test (scripts/bench_decide_speed.py).
+    # PC test.
     "speed": {
         "keepalive_s": 0.0,
     },
@@ -222,45 +220,17 @@ DEFAULTS: dict = {
         # Names the speech model mishears, for the AI model to correct. Off: it didn't
         # help in testing (2026-11-17, see config.toml).
         "names": [],
-        "server_exe": "runtime/llama/llama-server.exe",
-        "model_path": "models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
-        # 8775, not 8765 (Relay v4, 2026-11-28): the Relay server holds 8765, so the
-        # backup brain could never start there. (The idle replay's own server: 8777.)
-        "port": 8775,
-        # 8192, not 4096: the prompt grew to ~4,900 tokens (2026-11-18: the system prompt
-        # alone is 4,202), past 4096, so every local request would have failed.
-        "context": 8192,
         # How long Claude keeps the brain's fixed prompt (design note, "start the
-        # savings thing"): "1h" (default; his commands are often 5-60 min apart, and the
-        # 5-minute copy kept expiring: 58 of 340 calls paid to store it again) or "5m".
-        "claude_cache_ttl": "1h",
-        # Claude's backup (backend = "claude"; design note: "only
-        # when it's required", gone within 3 s, at most ~2-2.5 GB of graphics memory,
-        # ~1.5 s a command, never while a game runs): "on_demand" loads it when Claude
-        # fails, is slow or is out of credit (kept ready while Claude is out of credit or
-        # down); "always" keeps it loaded and asks it every command; "off" = none.
-        "backup": "on_demand",
+        # savings thing"): "1h", "5m", or "auto" (default since 28 Dec 2026): 5 minutes, and
+        # an hour when his last order was less than an hour ago.
+        "claude_cache_ttl": "auto",
         # Second route to Claude when a network blocks api.anthropic.com (college Wi-Fi):
         # a Cloudflare AI Gateway base URL, "" = none (nothing changes). Tried only when
         # the direct call fails to connect; then kept for claude_fallback_stick_s.
         "claude_fallback_url": "",
         "claude_fallback_stick_s": 1800,
         "claude_connect_timeout_s": 3.0,   # direct connect limit, used only with a URL set
-        "backup_idle_s": 2.5,          # unload this long after its last use
-        "backup_warm_after_s": 4.0,    # Claude silent this long: load it (owner 03:40: 4 s)
         "second_try_after_s": 3.0,     # no first token by then: the same request once more (0 = off)
-        # The light model, 20 of its 36 layers on the GPU: measured 2026-11-18 ~2.06 GB
-        # of graphics memory, ready in ~1.1 s, ~1.0-1.35 s a command once primed (22
-        # layers: 2.2 GB, ~0.1 s faster; all of it doesn't fit in 2.5 GB).
-        "backup_model": "models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
-        "backup_gpu_layers": 20,
-        # 12288, not 8192 (2026-12-13): on 13 Dec the prompt reached 8,273-8,305 tokens
-        # and llama-server refused it four times, so both brains failed. ~4,096 more
-        # tokens of q8_0 cache is about 0.3 GB, ~0.18 GB of it on the GPU (20 of 36 layers).
-        "backup_context": 12288,
-        "backup_kv_type": "q8_0",
-        # No warm-up run (the prime does it), no automatic fitting (-0.15 s), no mmap.
-        "backup_args": ["--no-warmup", "-fit", "off", "-lm", "none"],
     },
     # The screen agent (jarvis.agent; design note: "do haiku and sonnet if
     # stuck ... anything that's not on this list ... start solving for it"): Claude Haiku
@@ -301,7 +271,7 @@ DEFAULTS: dict = {
     # Games (jarvis.games; design note: "if I'm playing ... Counter-Strike 2 or
     # Fortnite or FIFA ... make sure it doesn't use the backup model which takes my
     # graphics card ... it has to be a hard rule"). While a GPU-heavy game runs, the
-    # backup brain, local Whisper and the Whisper trainer stay off the graphics card.
+    # local model, local Whisper and the Whisper trainer stay off the graphics card.
     # The built-in lists (known games, never-a-game apps) are in jarvis/games.py.
     "games": {
         "extra": [],          # more game .exe names, e.g. ["MyGame.exe"]
@@ -328,94 +298,16 @@ DEFAULTS: dict = {
         # 2026-11-24): move it 1 px and back, look, nudge harder if still blank.
         "unblank": True,
     },
-    # Learning from confirmed commands (jarvis.confirm / learnlocal / idlereplay / pace;
-    # design note: "train the model on it, the local one ... reduce our
-    # dependency on the online model"; 10:25: "do 2,4"). Every command is labelled
-    # confirmed / wrong / unknown in data/confirmed.jsonl ~35 s after it ran.
-    "learn": {
-        "enabled": True,
-        # Words confirmed `memorize_after` times in the same situation, never marked
-        # wrong (memorize_max_wrong 0.0), run from the store with no model (owner's OK
-        # 10:25). Never: screen tasks, chats, either safety tier, answers, several
-        # steps, settings, unsure wakes, answers to Jarvis's questions.
-        "memorized": True,
-        "memorize_after": 3,
-        "memorize_max_wrong": 0.0,
-        # The local model decides a kind of command alone only after min_commands of
-        # that kind at min_agreement with Claude, and only while it's loaded anyway.
-        # Off: no kind qualifies yet (2026-11-18: best "play" 9 of 10, "pause" 8 of 9).
-        "local_first": False,
-        "min_commands": 30,
-        "min_agreement": 0.97,
-        # Replay confirmed commands through the backup brain when he's away (owner
-        # 02:12: "Automatically when idle"): no keyboard / mouse for replay_away_s, no
-        # game, Jarvis idle, graphics memory for the model + replay_margin_mb, and
-        # replay_min_new new confirmed commands (or replay_min_new_day after a day).
-        "auto_replay": True,
-        "replay_away_s": 600,
-        "replay_min_new": 20,
-        "replay_min_new_day": 5,
-        "replay_margin_mb": 1024,
-        # The smart wait before an action (jarvis.pace, his 02:12 default): none for
-        # what one word undoes (pause, full screen, volume), 0.3 s to start something,
-        # the full overlay.hold_ms for the rest and after an unsure wake.
-        "smart_wait": True,
-    },
-    # The habit lane (design note: "finding what the common things I do are ...
-    # zero cost for the most common ones"; jarvis.habits): his own history decides his
-    # most common commands with no model, after the feature lane and the fast lane,
-    # before Claude, for spoken and Telegram commands. data/habits.json is rebuilt from
-    # the logs at start-up and as new commands come in (a low-priority thread).
-    # min_uses: clean uses (ran, not undone) a phrase needs, with one action only.
+    # The smart wait before an action (jarvis.pace, his 02:12 default): none for what one word
+    # undoes (pause, full screen, volume), 0.3 s to start something, the full overlay.hold_ms
+    # for the rest and after an unsure wake.
+    "learn": {"smart_wait": True},
     # The last day of the paid Claude credit, "YYYY-MM-DD"; the box says it once a day in its last week ("" = nothing).
     "spend": {"credit_ends": ""},
     # The quick lane (jarvis.quicklane, design note "make it even faster ... without
     # losing any quality"): full screen Brave, move an app to a screen, open a known app,
     # search X, play my liked songs, decided with no model when both hearings agree.
     "quick": {"enabled": True},
-    # His habits as context for Claude and "play my usual" (jarvis.patterns, owner
-    # 2026-11-24), learnt from data/command_log.jsonl into data/patterns.json / .md.
-    "patterns": {"enabled": True},
-    # Fixes learnt from his retries (jarvis.selflearn, design note): a command that
-    # failed, then a retry within window_s that worked for the same thing, saves "these
-    # words -> that action" in data/learned_fixes.json; the next time those words decide
-    # it at once (after habits, before the quick lane). The nightly review
-    # (scripts/nightly_review.py, 04:30) adds more from the day's log.
-    "learned": {"enabled": True, "window_s": 90.0, "min_words": 2, "soundalike": True},
-    # From the ambition round (2026-12-03). "shadow = true" only writes what it would
-    # have done into the command log ("near" / "askgate") and changes nothing.
-    # [nearcmd] (jarvis.nearcmd): two mishearings repaired by sound to a phrase he
-    # usually says, then decided by the local lanes; also answers to option questions.
-    # ON since 2026-12-04 (owner: "do the repair by sound thing"); enabled = false
-    # turns it off. Its table is rebuilt on a background thread, never in a command.
-    "nearcmd": {"enabled": True, "shadow": False, "answers": True},
-    # [askgate] (jarvis.askgate): words with no command word, question, wish, name or
-    # number in any hearing are ignored before the model is called. In SHADOW since
-    # 2026-12-04 (owner: "lets test this for a week"): it only logs what it would have
-    # dropped; scripts/askgate_week.py reads the week. shadow = false stops the logging.
-    "askgate": {"enabled": False, "shadow": True, "max_words": 8},
-    "habits": {
-        "enabled": True,
-        "min_uses": 2,
-        "max_wrong_share": 0.34,
-        "templates": True,
-        "days": 30,
-    },
-    # Several parts in one request (design note, jarvis.split): "pause Spotify
-    # and what's the weather in Tokyo". Parts a local lane knows run with no model; only
-    # the other parts go to Claude, which thinks while the local ones run.
-    "split": {
-        "enabled": True,
-    },
-    # Answers to Jarvis's own questions read WITH the request they answer (sprint
-    # 2026-12-03, rule 61, jarvis.followup): "Set Spotify audio to-" / "What volume?" /
-    # "40%" is decided as "Set Spotify audio to 40%"; "Do you want me to total what you
-    # spent?" / "Yes" as "total what I spent"; a pick from a listed choice as that choice.
-    # ON since 2026-12-04 (owner: "just implement it directly"). A reply close to one of
-    # the listed choices ("NBX YL" for "NBX-YL") is matched for free (jarvis.replypick),
-    # else the AI model picks from the list (ai_pick; about $0.00003 a call on Haiku).
-    # enabled = false: nothing of this runs; ai_pick = false: the free match only.
-    "followup": {"enabled": True, "ai_pick": True},
     # Second Brain (design note: "whenever I say that activate my second brain to
     # Jarvis, it will open ..."): a separate app (its own folder and venv) that Jarvis
     # starts, stops and feeds what it hears (jarvis.secondbrain). enabled false: the four
@@ -475,6 +367,40 @@ LOADED_FROM: Path | None = None
 # missing config.toml there runs on DEFAULTS, as it always has (owner's rule: the public
 # work never changes his install). The public copy turns it on (.publicreplace).
 EXAMPLE_FALLBACK = True
+
+
+def load_dict(path: Path) -> dict:
+    """A saved JSON object; {} when it is missing, broken or not an object."""
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_text(path: Path, text: str) -> None:
+    """The whole file or the old one, never half."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+
+
+def save_json(path: Path, data, indent: int | None = 1) -> None:
+    save_text(path, json.dumps(data, ensure_ascii=False, indent=indent))
+
+
+def save_setting(path: Path, key: str, value) -> None:
+    """One key of data/settings.json. A broken file is kept as .bad and started again, so it never
+    blocks a later save (stress test 2026-11-18)."""
+    data = load_dict(path)
+    if not data and path.exists() and path.read_text(encoding="utf-8", errors="replace").strip() != "{}":
+        logging.getLogger("jarvis").warning("settings: %s isn't readable; starting it again", path.name)
+        try:
+            path.replace(path.with_name(path.name + ".bad"))
+        except OSError:
+            pass
+    save_json(path, {**data, key: value}, None)
 
 
 def load_config(path: Path | None = None) -> dict:

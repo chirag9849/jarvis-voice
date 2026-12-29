@@ -29,11 +29,10 @@ import re
 import threading
 import time
 from datetime import datetime, timedelta
-from pathlib import Path
 from typing import Callable
 
 from . import whichbrowser
-from .config import DATA_DIR
+from .config import DATA_DIR, load_dict, save_json
 
 log = logging.getLogger("jarvis.brief")
 
@@ -187,19 +186,8 @@ def asks(text: str) -> tuple[str, dict] | None:
 
 # ---- small file helpers ---------------------------------------------------------------------
 
-def _load() -> dict:
-    try:
-        d = json.loads(FILE.read_text(encoding="utf-8"))
-        return d if isinstance(d, dict) else {}
-    except Exception:
-        return {}
-
-
 def _save(d: dict) -> None:
-    FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = FILE.with_name(FILE.name + ".tmp")
-    tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(FILE)
+    save_json(FILE, d)
 
 
 def _memory() -> dict:
@@ -227,7 +215,7 @@ def _http(url: str, params: dict | None = None):
 def city() -> dict | None:
     """{"city", "lat"?, "lon"?} he told Jarvis: data/brief.json, else a memory fact
     ("my city is Pune"). Never guessed."""
-    d = _load()
+    d = load_dict(FILE)
     if d.get("city"):
         return d
     for f in reversed(_memory().get("facts") or []):
@@ -262,7 +250,7 @@ def set_city(name: str) -> str:
         return f"I couldn't find a place called {name}. Say 'my city is ...' with a bigger city nearby."
     hit["set_at"] = time.strftime("%Y-%m-%d %H:%M")
     with _lock:
-        d = _load()
+        d = load_dict(FILE)
         d.update(hit)
         if "lat" not in hit:
             d.pop("lat", None)
@@ -295,7 +283,7 @@ def weather_line() -> str:
         c = dict(c, **hit)
         try:
             with _lock:
-                d = _load()
+                d = load_dict(FILE)
                 d.update({k: c[k] for k in ("city", "lat", "lon", "country") if k in c})
                 _save(d)
         except Exception:
@@ -601,7 +589,7 @@ APP_HELP: dict[str, tuple[str, list[str], tuple[str, ...]]] = {
     "outlook": ("email", ["email Rohan that I'm running late (left as a draft for you to send)",
                           "open my email", "open Wispr Flow"], ("outlook", "email", "mail")),
     "brave": ("web", ["summarize this", "search for cheap flights to Goa", "open YouTube",
-                      "compare these two tabs", "close this tab (asks 'allowed, allowed')"],
+                      "compare these two tabs", "close this tab"],
               ("brave", "browser", "tab")),
     "vlc": ("videos", ["pause", "skip 30 seconds", "full screen", "play the next episode",
                        "turn VLC up to 80"], ("vlc", "player")),

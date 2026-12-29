@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest import mock
 import unittest
 
-from jarvis import control_live, early
+from jarvis import control_live
 from test_control_live import Base
 
 

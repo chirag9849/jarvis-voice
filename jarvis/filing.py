@@ -24,6 +24,8 @@ import re
 import shutil
 import stat
 
+from .scroll import _Win32
+
 log = logging.getLogger("jarvis.filing")
 
 ACTIONS = frozenset({"move_file"})
@@ -138,7 +140,7 @@ def match(text: str, alt: str | None = None):
 
 # ---- Windows (tests replace WORLD) -------------------------------------------------------
 
-class World:
+class World(_Win32):
     def downloads(self) -> str:
         """Windows' own Downloads folder, also when he moved it (as in control_hands)."""
         try:
@@ -155,15 +157,8 @@ class World:
 
     def front_folder(self) -> int:
         """The folder window in front, else 0."""
-        import ctypes
-        from ctypes import wintypes as t
-        u = ctypes.WinDLL("user32")
-        u.GetForegroundWindow.restype = t.HWND
-        u.GetClassNameW.argtypes = [t.HWND, t.LPWSTR, ctypes.c_int]
-        hwnd = u.GetForegroundWindow()
-        buf = ctypes.create_unicode_buffer(256)
-        u.GetClassNameW(hwnd, buf, 256)
-        return int(hwnd or 0) if buf.value == "CabinetWClass" else 0
+        hwnd = self.foreground()
+        return hwnd if self.class_name(hwnd) == "CabinetWClass" else 0
 
     def selected_files(self, hwnd: int) -> list[str] | None:
         """What is selected in this folder window (control_hands.selected_files). None: it
@@ -194,15 +189,6 @@ class World:
             return None
         items = tabs[0].Document.SelectedItems()
         return [str(items.Item(i).Path) for i in range(items.Count)]
-
-    def title(self, hwnd: int) -> str:
-        import ctypes
-        from ctypes import wintypes as t
-        u = ctypes.WinDLL("user32")
-        u.GetWindowTextW.argtypes = [t.HWND, t.LPWSTR, ctypes.c_int]
-        buf = ctypes.create_unicode_buffer(1024)
-        u.GetWindowTextW(hwnd, buf, 1024)
-        return buf.value
 
     @contextlib.contextmanager
     def hold(self, path: str):

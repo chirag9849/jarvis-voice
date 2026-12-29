@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from jarvis import app, eyes, listener, speechmodels
+from jarvis import app, eyes, speechmodels
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -51,35 +51,18 @@ class MainOrder(unittest.TestCase):
 
 
 class Models(unittest.TestCase):
-    def test_speech_and_voice_load_side_by_side(self):
-        both = threading.Barrier(2, timeout=5)      # broken when one waits for the other
-
-        def part(name):
-            return lambda cfg: both.wait() is None or name
-        with mock.patch.object(speechmodels, "start_models", part("speech")), \
-                mock.patch("jarvis.voiceid.VoiceID", part("voice")):
-            speech, voice = app._load_early({"stt": {}, "voice": {}})
-            self.assertEqual((speech.result(5), voice.result(5)), ("speech", "voice"))
+    def test_the_voice_check_loads_early_and_no_speech_model(self):
+        with mock.patch("jarvis.voiceid.VoiceID", lambda cfg: "voice"), \
+                mock.patch.object(speechmodels.SpeechModels, "_load_online", side_effect=AssertionError), \
+                mock.patch.object(speechmodels.SpeechModels, "_load_final", side_effect=AssertionError):
+            self.assertEqual(app._load_early({"stt": {}, "voice": {}}).result(5), "voice")
 
     def test_a_model_that_fails_is_told_to_the_start(self):
         def broken(cfg):
             raise OSError("damaged model")
-        with mock.patch.object(speechmodels, "start_models", broken), \
-                mock.patch("jarvis.voiceid.VoiceID", lambda cfg: "voice"):
-            speech, _ = app._load_early({"stt": {}, "voice": {}})
+        with mock.patch("jarvis.voiceid.VoiceID", broken):
             with self.assertRaises(OSError):
-                speech.result(5)
-
-    def test_what_loads_them_keeps_the_word_pieces(self):
-        def final(self):
-            self._pieces = {"a"}
-            return "final"
-        with mock.patch.object(speechmodels.SpeechModels, "_load_online", lambda self: "online"), \
-                mock.patch.object(speechmodels.SpeechModels, "_load_final", final):
-            part, online, fin, _ = speechmodels.start_models({"threads": 1})
-            self.assertEqual((online.result(5), fin.result(5)), ("online", "final"))
-        self.assertEqual(part._pieces, {"a"})
-        self.assertIsNone(listener.Listener._pieces)
+                app._load_early({"stt": {}, "voice": {}}).result(5)
 
     def test_loading_them_does_not_wait_for_the_listener(self):
         code = ("import sys, jarvis.speechmodels as s\n"
@@ -96,23 +79,23 @@ class StartupOrder(unittest.TestCase):
         src = inspect.getsource(app.Jarvis._startup).replace(
             "self._ready(msg, notes, brain_thread)", inspect.getsource(app.Jarvis._ready))
         at = [src.index(s) for s in (
-            "make_scribe(", "self._start_learning()", "self._start_habits()",
+            "make_scribe(", "quicklane.enable(",
             "from .listener import Listener", "self.extras_on = True",
-            "self.listener.start(self)", "        if brain_thread:\n            brain_thread.join()",
-            "self._start_replay()")]
+            "self.listener.start(self)", "        if brain_thread:\n            brain_thread.join()")]
         self.assertEqual(at, sorted(at))
 
 
 class FirstCommand(unittest.TestCase):
     def setUp(self):
         self.app = app.Jarvis.__new__(app.Jarvis)
-        self.app.brain, self.app._cancel = None, threading.Event()
+        self.app.brain, self.app.small, self.app._cancel = None, "small", threading.Event()
 
     def starting(self, brain, after=0.3):
         def work():
             time.sleep(after)
             self.app.brain = brain
-        t = self.app._brain_starting = threading.Thread(target=work, daemon=True)
+        t = threading.Thread(target=work, daemon=True)
+        self.app._brain_starting = (t,)
         t.start()
         self.addCleanup(t.join)
 
@@ -135,7 +118,7 @@ class FirstCommand(unittest.TestCase):
     def test_no_wait_later_or_in_tests(self):
         self.assertFalse(self.app._brain_up())
         self.app.brain = "claude"
-        self.app._brain_starting = mock.Mock(side_effect=AssertionError)
+        self.app._brain_starting = (mock.Mock(is_alive=lambda: False, join=mock.Mock(side_effect=AssertionError)),)
         self.assertTrue(self.app._brain_up())
 
 

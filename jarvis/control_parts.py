@@ -40,7 +40,7 @@ goes on with. The core runs it; nothing is asked of Claude meanwhile (control_wa
 Three ways a step can end: ok; ok=False (it did not happen, it may be tried again); ok=False
 with unsure=True: the click, key or call was already sent when the error or timeout came, so it
 may have happened. Say so for everything after the first thing sent. The core then refuses to
-repeat it before something was read, and never hands the whole request to the backup brain. An
+repeat it before something was read, and never hands the whole request to another model. An
 exception that leaves run() of a tool that doesn't only read counts as unsure.
 
 halt: something nobody asked for came up because of the step or during it (a dialog, another
@@ -77,38 +77,9 @@ until the mode closes. No part writes them to a log or a file; the core logs the
 """
 from __future__ import annotations
 
-import importlib
-import logging
 import time
-from abc import ABC
 from dataclasses import dataclass, field
-from functools import lru_cache
-from typing import Any, Callable, Protocol, runtime_checkable
-
-
-log = logging.getLogger("jarvis")
-PRIVATE = "read a private page"
-
-
-class Own(str):
-    """A sentence that Jarvis's own code wrote for this result. The one way in for words that count
-    as Jarvis's: every other text a tool gives back is somebody else's (control_brain._from)."""
-
-
-class Marks(ABC):
-    """A part whose results say themselves which words were read (Done.untrusted), checked one by
-    one by the tests. A new one is added in reviewed() only when its tests check that; until then all
-    it gives back counts as somebody else's words."""
-
-
-@lru_cache(maxsize=1)
-def reviewed() -> None:
-    for module, name in (("world", "World"), ("see", "See"), ("hands", "Hands"), ("risky", "Risky"),
-                         ("talk", "SavedPassword")):
-        try:
-            Marks.register(getattr(importlib.import_module(f".control_{module}", __package__), name))
-        except Exception:
-            log.exception("control mode: %s is missing", name)
+from typing import Any, Callable
 
 
 @dataclass(frozen=True)
@@ -168,6 +139,8 @@ class Done:
     menu: bool = False                     # a right click's menu is open: Claude goes on with it
     box: bool = False                      # a click that only went into a text box: nothing is written or sent by it
     his: str = ""                          # with ok=False or menu: the same for his box, when text is written for Claude
+    result: str = ""                       # "confirmed", "unconfirmed" (it may have worked), "failed"; "" while it only asks
+    seen: str = ""                         # what shows that, in a few words from the screen: "the page is now ..."
 
 
 class Said(str):
@@ -245,20 +218,3 @@ def last_act() -> float:
     return _LAST[0]
 
 
-@runtime_checkable
-class State(Protocol):
-    """What is open at one moment. Every item has an id that stays the same while the thing
-    exists (w3 a window, t12 a tab) and is never given to another thing."""
-    version: int                 # another one whenever something changed
-    front: str                   # the id of the window in front, "" when none
-    showing: str                 # the id of the tab showing in front, "" when none
-    opened: list[str]            # what this session opened and is still there, newest last
-
-    def text(self, max_chars: int = 2500) -> str: ...
-
-
-@runtime_checkable
-class Part(Protocol):
-    def specs(self) -> list[dict]: ...
-
-    def run(self, name: str, args: dict, said: str, cancel) -> Done: ...

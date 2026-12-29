@@ -9,7 +9,7 @@ from unittest import mock
 
 import numpy as np
 
-from jarvis import agent, appvolume, brain, inputwatch, tools
+from jarvis import agent, appvolume, inputwatch, tools
 from jarvis import app as app_mod
 from jarvis.listener import Listener
 
@@ -86,20 +86,6 @@ class AppSliderTest(unittest.TestCase):
         self.assertEqual(plan.label, "VLC volume 30% (was 100%)")
 
 
-class HeardTest(unittest.TestCase):
-    def test_open_cloud_is_claude(self):
-        self.assertEqual(brain.sanity_check("OpenCloud.", "open_app", {"name": "OneDrive"},
-                                            None, alt="Open Cloud"),
-                         ("open_app", {"name": "Claude"}))
-        for said in ("Open OneDrive.", "Open my cloud drive."):
-            self.assertEqual(brain.sanity_check(said, "open_app", {"name": "OneDrive"},
-                                                None), ("open_app", {"name": "OneDrive"}))
-
-    def test_enter_goes_to_the_screen_agent(self):
-        self.assertTrue(tools._screen_can("I won't press Enter: it can send.", "Enter"))
-        self.assertFalse(tools._screen_can("I won't press ctrl+w: it can close.", "ctrl+w"))
-
-
 class AllowedAheadTest(unittest.TestCase):
     def test_split(self):
         cases = {"Send hi to Priya on WhatsApp, allowed allowed.":
@@ -121,7 +107,7 @@ class AllowedAheadTest(unittest.TestCase):
 
     def test_the_ok_given_ahead_is_used_up_to_the_cap(self):
         a = self.bare_app()
-        confirm = SimpleNamespace(question="Press Enter in Claude?", resume=lambda: None)
+        confirm = tools.Confirm("Press Enter in Claude?", lambda: None)
         meta, entry = {"pre_allowed": True}, {}
         for _ in range(a.PRE_ALLOWED_MAX):
             a._ask_confirm("press enter", confirm, entry, meta)
@@ -217,18 +203,6 @@ class InputWatchTest(unittest.TestCase):
         inputwatch.own("any", clock=clock)              # SendInput in jarvis.agent
         self.assertFalse(w.event("click", (5, 5)))
 
-    def test_the_eyes_click_registers_before_it_sends(self):
-        from jarvis import eyes
-        inputwatch._own.clear()
-        self.addCleanup(inputwatch._own.clear)
-        seen = []
-        fake = SimpleNamespace(
-            SetCursorPos=lambda x, y: seen.append(("pos", inputwatch.is_own("click", (x, y)))),
-            mouse_event=lambda *a: None)
-        with mock.patch.object(eyes, "user32", fake), mock.patch.object(eyes.time, "sleep"):
-            eyes._click(136, 716)
-        self.assertEqual(seen, [("pos", True)])
-
     def bare_app(self, state="idle", busy=False, taken=None):
         a = app_mod.Jarvis.__new__(app_mod.Jarvis)
         a._stopping, a.follow_up = False, None
@@ -286,12 +260,6 @@ class WisprTerminateTest(unittest.TestCase):
 class WhatsAppAndTaskbarTest(unittest.TestCase):
     """14:39-14:42: "click on the Spotify icon in the taskbar" went nowhere; "text Ankit
     Chakraborty on WhatsApp" only said it had no number."""
-    def test_taskbar_is_open_app(self):
-        self.assertEqual(brain.sanity_check(
-            "Click on the Spotify icon in the taskbar.", "screen_task",
-            {"goal": "Click on the Spotify icon in the taskbar", "app": "taskbar"}, None),
-            ("open_app", {"name": "Spotify"}))
-        self.assertIsNone(brain.taskbar_app("click the icon in the taskbar", {}))
 
     def make(self, number=None):
         t = tools.Tools.__new__(tools.Tools)
@@ -304,16 +272,9 @@ class WhatsAppAndTaskbarTest(unittest.TestCase):
         t._run_screen = mock.Mock(return_value="Ankit's chat is open.")
         return t
 
-    def test_no_number_searches_whatsapp(self):
+    def test_no_number_opens_whatsapp_and_leaves_the_chat_to_the_agent(self):
         t = self.make()
-        with mock.patch.object(t.cancel, "wait", return_value=False):
-            out = t.plan("whatsapp_open", {"contact": "Ankit Chakraborty"}).run()
-        self.assertEqual(out, "Ankit's chat is open.")
-        goal, app, grants = t._run_screen.call_args.args
-        self.assertEqual(app, "whatsapp")
-        self.assertEqual(grants, [{"kind": "open_chat", "to": "Ankit Chakraborty",
-                                   "host": "web.whatsapp.com"}])
-        self.assertIn("Never type in the message box", goal)
+        self.assertIsInstance(t.plan("whatsapp_open", {"contact": "Ankit Chakraborty"}).run(), tools.Failed)
         t._browse_how.assert_called_once_with("https://web.whatsapp.com", "WhatsApp")
 
     def test_a_saved_number_opens_the_chat_directly(self):

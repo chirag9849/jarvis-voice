@@ -37,7 +37,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote, unquote, unquote_plus
 
-from jarvis.config import DATA_DIR
+from jarvis.config import DATA_DIR, save_text
 
 from . import livestate, timing, titlemask, whichbrowser
 
@@ -366,9 +366,7 @@ def _write(row: dict, now: float) -> None:
 
 
 def _rewrite(lines: list[str]) -> None:
-    tmp = FILE.with_suffix(".jsonl.tmp")
-    tmp.write_text("".join(lines), encoding="utf-8")
-    os.replace(tmp, FILE)
+    save_text(FILE, "".join(lines))
 
 
 def rotate(now: float | None = None) -> int:
@@ -430,14 +428,6 @@ def stop() -> None:
         t.join(timeout=1.0)
 
 
-def stats() -> dict:
-    r = _rec
-    if r is None:
-        return {}
-    return {"calls": r.calls, "writes": r.writes,
-            "avg_ms": round(1000 * r.spent_s / max(1, r.calls), 2)}
-
-
 # ---- reading it back ------------------------------------------------------------------------
 
 def read_lines() -> list[dict]:
@@ -461,7 +451,6 @@ _WATCH_RX = re.compile(
     r"(?:youtube\.com/watch|youtu\.be/|youtube\.com/shorts/|netflix\.com/(?:[a-z-]+/)?watch/|"
     r"primevideo\.com/.*(?:detail|watch)|amazon\.[a-z.]+/gp/video/|hotstar\.com/.*watch|"
     r"jiocinema\.com/|hotstar\.com/[a-z]{2}/(?:shows|movies)/)", re.I)
-_SHOW_RX = re.compile(r"netflix\.com|primevideo|amazon\.[a-z.]+/gp/video|hotstar|jiocinema", re.I)
 _VIDEO_EXT = (".mp4", ".mkv", ".avi", ".mov", ".wmv", ".webm", ".m4v", ".flv", ".mpg", ".ts")
 _DOC_EXT = (".docx", ".doc", ".pptx", ".ppt", ".xlsx", ".xls", ".csv", ".txt", ".md", ".epub")
 GENERIC = {"youtube", "new tab", "netflix", "google", "spotify", "brave", "home",

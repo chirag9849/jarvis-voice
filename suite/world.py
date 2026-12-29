@@ -150,6 +150,11 @@ class World:
         """Download Microsoft's x64 redistributable, check Microsoft signed it, run it quietly. (ok, what it said)."""
         return False, "This PC cannot install the Microsoft Visual C++ runtime from here."
 
+    def notify(self, icon: str, xml: str, command: str) -> bool:
+        """One Windows notification under Nova's name and logo; command is what its "Update now" button runs."""
+        return False
+    def notify_forget(self) -> None:
+        """Take away what notify registered."""
     def open_page(self, url: str) -> bool:
         """Open a local page (http://127.0.0.1:...) in the default browser."""
         raise NotImplementedError
@@ -172,6 +177,19 @@ def platform_name() -> str:
     if sys.platform == "darwin":
         return "mac"
     return "linux"
+
+
+# "Nova.Window" is the window's own taskbar id (SuiteApp.ps1), so both are one "Nova" to Windows
+NOTIFY_APP = r"Software\Classes\AppUserModelId\Nova.Window"
+NOTIFY_LINK = r"Software\Classes\nova-update"          # notice.LINK
+# The notification itself travels in an environment variable, never inside the command text
+TOAST_SCRIPT = ("$ErrorActionPreference = 'Stop'; "
+                "$null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, "
+                "ContentType = WindowsRuntime]; "
+                "$null = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom, ContentType = WindowsRuntime]; "
+                "$x = New-Object Windows.Data.Xml.Dom.XmlDocument; $x.LoadXml($env:SUITE_TOAST); "
+                "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Nova.Window').Show("
+                "(New-Object Windows.UI.Notifications.ToastNotification $x)); 'ok'")
 
 
 class RealWorld(World):
@@ -537,6 +555,39 @@ class RealWorld(World):
             return False
         return True
 
+    def notify(self, icon, xml, command):
+        if self.platform() != "windows":
+            return False
+        import winreg
+        # Windows takes the notification's name and logo, and what a button runs, from this person's own registry.
+        # No "%1" in the command: nothing that opens the link can add words to it.
+        keys = {NOTIFY_APP: {"DisplayName": "Nova", "IconUri": icon},
+                NOTIFY_LINK: {"": "URL:Nova update", "URL Protocol": ""},
+                NOTIFY_LINK + r"\shell\open\command": {"": command}}
+        try:
+            for sub, values in keys.items():
+                with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, sub, 0, winreg.KEY_SET_VALUE) as key:
+                    for name, value in values.items():
+                        winreg.SetValueEx(key, name, 0, winreg.REG_SZ, value)
+            done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", TOAST_SCRIPT],
+                                  env=dict(os.environ, SUITE_TOAST=xml), capture_output=True, text=True, timeout=60,
+                                  check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return done.returncode == 0 and (done.stdout or "").strip().endswith("ok")
+
+    def notify_forget(self):
+        if self.platform() != "windows":
+            return
+        import winreg
+        root = winreg.HKEY_USERS if self.sid else winreg.HKEY_CURRENT_USER
+        for sub in (NOTIFY_APP, NOTIFY_LINK + r"\shell\open\command", NOTIFY_LINK + r"\shell\open",
+                    NOTIFY_LINK + r"\shell", NOTIFY_LINK):
+            try:
+                winreg.DeleteKey(root, (self.sid + "\\" if self.sid else "") + sub)
+            except OSError:
+                pass                    # never registered
+
     def open_page(self, url):
         import webbrowser
         try:
@@ -628,15 +679,20 @@ class RealWorld(World):
 
     # ---- the network
     def http(self, method, url, body=None, headers=None, timeout=30, max_bytes=4 << 20):
-        try:
-            return self._http_once(method, url, body, headers, timeout, max_bytes)
-        except NetworkError as err:
-            # A fresh Windows holds only a few root certificates and fetches the rest when Windows' own web code
-            # first needs one. Python checks against what is already there, so the first HTTPS call can fail
-            # (Sandbox test, 2026-12-10). One Windows web request makes it fetch the root; then try once more.
-            if not (err.cert_failed and self.platform() == "windows" and self._fetch_root(url)):
-                raise
-            return self._http_once(method, url, body, headers, timeout, max_bytes)
+        return self._with_root(url, lambda: self._http_once(method, url, body, headers, timeout, max_bytes))
+
+    def _with_root(self, url, call):
+        """call(), tried up to three times while the server's certificate can't be checked. A fresh Windows holds only a
+        few root certificates and fetches the rest when Windows' own web code first needs one; Python only checks against
+        what is there (Sandbox, 2026-12-10). One such fetch is not always enough (Sandbox, 2026-12-29)."""
+        for wait in (0, 3, None):
+            try:
+                return call()
+            except NetworkError as err:
+                if wait is None or not (err.cert_failed and self.platform() == "windows"):
+                    raise
+            self._fetch_root(url)
+            self.sleep(wait)
 
     def _http_once(self, method, url, body, headers, timeout, max_bytes):
         request = urllib.request.Request(url, data=body, method=method, headers=dict(headers or {}))
@@ -657,19 +713,16 @@ class RealWorld(World):
             # URLError is an OSError; a bad address is a ValueError; an answer cut half way (IncompleteRead) is neither
             raise NetworkError(str(err), cert_failed=cert_failed(err)) from None
 
-    def _fetch_root(self, url) -> bool:
+    def _fetch_root(self, url) -> None:
         """Ask Windows to reach the site once (its own web code fetches a missing root certificate). Only the
-        site's https address is passed, as one quoted argument. True when that request went through."""
+        site's https address is passed, as one quoted argument."""
         origin = https_origin(url)
         if origin is None:
-            return False
+            return
         quoted = "'" + origin.replace("'", "''") + "'"
-        ran = self.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                        "$ProgressPreference = 'SilentlyContinue'; "
-                        f"try {{ $null = Invoke-WebRequest -UseBasicParsing -Method Head -TimeoutSec 20 -Uri {quoted}; 'ok' }} "
-                        "catch { if ($_.Exception.Response) { 'ok' } else { 'no' } }"],
-                       timeout=40)
-        return ran.code == 0 and (ran.out or "").strip() == "ok"
+        self.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                  "$ProgressPreference = 'SilentlyContinue'; "
+                  f"$null = Invoke-WebRequest -UseBasicParsing -Method Head -TimeoutSec 20 -Uri {quoted}"], timeout=40)
 
     # ---- the Microsoft Visual C++ runtime (Sandbox pass 2, 2026-12-10)
     def vc_runtime_ok(self):
@@ -682,12 +735,7 @@ class RealWorld(World):
         folder = Path(tempfile.mkdtemp(prefix="suite-vc-"))
         exe = folder / "vc_redist.x64.exe"
         try:
-            try:
-                self._download(VC_RUNTIME_URL, exe, 80 << 20)
-            except NetworkError as err:
-                if not (err.cert_failed and self._fetch_root(VC_RUNTIME_URL)):
-                    return False, f"The download did not work: {err}"
-                self._download(VC_RUNTIME_URL, exe, 80 << 20)
+            self._with_root(VC_RUNTIME_URL, lambda: self._download(VC_RUNTIME_URL, exe, 80 << 20))
             quoted = "'" + str(exe).replace("'", "''") + "'"
             sig = self.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
                             f"$s = Get-AuthenticodeSignature -LiteralPath {quoted}; "

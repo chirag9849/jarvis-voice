@@ -135,7 +135,7 @@ class FullAccessTest(HooksBase):
         h, app, _ = self.hooks(("screen_task", {"goal": "close every tab"}))
         app._run_decided = a._run_decided
         out = h.run_command("close every tab", "telegram")
-        self.assertIn("more OKs than one command gets", out)
+        self.assertIn("I stopped here and didn't do it", out)
         self.assertIn("Close it?", out)
 
     def test_question_back_is_its_text(self):
@@ -453,6 +453,24 @@ class VoiceNoteOkTest(HooksBase):
         self.assertFalse(agent.confirms(words))
 
 
+class SmallAgentYesAheadTest(HooksBase):
+    """The small agent's order from Telegram: typed words keep the yes ahead, a voice note has it only when he said "allowed"."""
+    SMALL = ("screen_task", {"goal": "play that film", "small": True})
+
+    def test_typed_heard_and_heard_with_allowed(self):
+        for text, heard, ahead in (("play that film", False, True), ("play that film", True, False), ("play that film, allowed", True, True),
+                                   ("play that film, allowed, allowed", True, True), ("is it allowed to play that film", True, False)):
+            h, app, seen = self.hooks(self.SMALL, lambda *_: "Done." if seen[-1]["pre_allowed"] else Confirm("Shall I do this: play it?", lambda: "Done."))
+            out = h.run_command(text, "telegram", heard=heard)
+            self.assertEqual(seen[-1]["pre_allowed"], ahead, (text, heard))
+            self.assertEqual(out, "Done." if ahead else "Shall I do this: play it? Send it again with allowed, allowed.", (text, heard))
+
+    def test_the_older_way_is_unchanged(self):
+        h, app, seen = self.hooks()
+        h.run_command("pause", "telegram", heard=True)
+        self.assertTrue(seen[-1]["pre_allowed"])
+
+
 class LimitedModeLogTest(HooksBase):
     """`[telegram_link] full_access = false`: the words are logged only when they can't
     hold a password (the full-access path already did this)."""
@@ -601,38 +619,9 @@ class ToolsDeleteTest(unittest.TestCase):
         self.assertEqual(FakeTask.made, [])
 
 
-class SettingsRouteTest(ToolsDeleteTest):
-    """"Open extend monitor settings" goes to Windows Settings, not the window in front."""
-    def test_settings_page(self):
-        for goal, want in (("Open extend monitor settings", "display"),
-                           ("turn on bluetooth in settings", "bluetooth"),
-                           ("open sound settings", "sound"), ("open settings", ""),
-                           ("open youtube settings", None), ("open brave settings", None),
-                           ("extend my monitors", None)):
-            self.assertEqual(tools.settings_page(goal), want, goal)
-
-    def test_goes_to_settings_on_that_page(self):
-        opened = []
-        with mock.patch.object(tools.Tools, "_open_settings", staticmethod(opened.append)), \
-                mock.patch.object(control, "find_window", return_value=55):
-            out = self.t.plan("screen_task", {"goal": "Open extend monitor settings"}).run()
-            if isinstance(out, Confirm):
-                out = out.resume()
-        self.assertEqual(out, "Deleted.")             # FakeTask's own line
-        self.assertEqual(opened, ["display"])
-        (task,) = FakeTask.made
-        self.assertEqual(task.window, 55)
-
-    def test_a_named_app_is_kept(self):
-        with mock.patch.object(tools.Tools, "_open_settings") as o:
-            self.t.plan("screen_task", {"goal": "open settings", "app": "youtube"}).run()
-        o.assert_not_called()
-
-
 # ---- the agent: deleting controls with a delete grant -----------------------------------------
 
 HWND = 4242
-H = agent.HAIKU
 
 
 def block(kind, **kw):
@@ -809,15 +798,17 @@ class AgentDeleteTest(unittest.TestCase):
 
 
 class RulesTest(unittest.TestCase):
-    def test_hard_kinds_and_delete_only(self):
+    def test_hard_kinds_and_ok_d_deletes(self):
+        ok_d = tools.Tools.__new__(tools.Tools)
+        ok_d.delete_allowed = True
         self.assertEqual(agent.hard_kinds("delete my account"), ["delete", "security"])
         self.assertEqual(agent.hard_kinds("hello there"), [])
         for t in ("delete the old screenshots folder", "remove this song from my playlist",
                   "clear my browsing history", "trash the draft notes file"):
-            self.assertTrue(agent.delete_only(t), t)
+            self.assertTrue(ok_d._hard_ok(t), t)
         for t in ("delete my account", "buy this", "uninstall discord",
-                  "format the d drive", "delete this then post it", "play music"):
-            self.assertFalse(agent.delete_only(t), t)
+                  "format the d drive", "delete this then post it"):
+            self.assertFalse(ok_d._hard_ok(t), t)
 
     def test_hard_request_is_unchanged(self):
         for t, want in (("delete my account", "delete"), ("buy this", "money"),
@@ -1608,7 +1599,7 @@ class JoinFixesTest(HooksBase):
         seen_in_run = []
 
         def result(name, args, said):
-            seen_in_run.append((redact.held("spotify"), redact.in_run(),
+            seen_in_run.append((redact.held("spotify"), redact._depth > 0,
                                 redact.mask("Typed spotify into the box")))
             return "Typed spotify into the box"       # a reply that would show it
         h, app, seen = self.hooks(("type_text", {"text": "my password spotify"}),
@@ -1619,7 +1610,7 @@ class JoinFixesTest(HooksBase):
         self.assertEqual(out, f"Typed {redact.DOTS} into the box")     # masked in the reply
         self.assertNotIn("spotify", "\n".join(cm.output).lower())      # and in the log
         # The run ended: the ordinary word works again, and nothing shows it as dots.
-        self.assertFalse(redact.in_run())
+        self.assertEqual(redact._depth, 0)
         self.assertFalse(redact.held("open spotify"))
         self.assertEqual(redact.mask("Playing Spotify Wrapped on netflix"),
                          "Playing Spotify Wrapped on netflix")
@@ -1638,7 +1629,7 @@ class JoinFixesTest(HooksBase):
         h, app, seen = self.hooks(("type_text", {"text": "my password spotify"}), result=boom)
         with self.assertRaises(RuntimeError):
             h.run_command("type my password spotify", "telegram")
-        self.assertFalse(redact.in_run())
+        self.assertEqual(redact._depth, 0)
         self.assertFalse(redact.held("open spotify"))
 
     def test_m2_a_password_like_secret_stays_held_for_good(self):

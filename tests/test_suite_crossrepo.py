@@ -61,7 +61,7 @@ class Own(unittest.TestCase):
             shutil.copy(ROOT / "config.example.toml", folder / "config.example.toml")
             subprocess.run([sys.executable] + step[1:], cwd=folder, check=True)
             made = (folder / "config.toml").read_text(encoding="utf-8")
-            self.assertIn('backend = "claude"', made)
+            self.assertEqual(made, (ROOT / "config.example.toml").read_text(encoding="utf-8"))
             (folder / "config.toml").write_text("# mine\n", encoding="utf-8")
             subprocess.run([sys.executable] + step[1:], cwd=folder, check=True)
             self.assertEqual((folder / "config.toml").read_text(encoding="utf-8"), "# mine\n")

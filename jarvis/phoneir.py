@@ -53,6 +53,8 @@ import re
 import threading
 import time
 
+from .commands import normalize_or_empty as _norm
+
 log = logging.getLogger("jarvis.phoneir")
 
 ACTIONS = frozenset({"phone_scene"})
@@ -177,11 +179,6 @@ _FORMS = [
      "speaker", "Off"),
 ]
 _RX = [(re.compile(rf"^{_POL}(?:{p}){_END}$"), scene, state) for p, scene, state in _FORMS]
-
-
-def _norm(text: str) -> str:
-    from .commands import normalize
-    return normalize(text or "")
 
 
 def _match_one(t: str) -> tuple[str, dict] | None:

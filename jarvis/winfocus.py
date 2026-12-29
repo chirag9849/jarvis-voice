@@ -8,6 +8,7 @@ menus (see the author's private notes).
 from __future__ import annotations
 
 import ctypes
+import time
 
 import psutil
 
@@ -17,6 +18,23 @@ user32 = ctypes.windll.user32
 
 
 SW_SHOWMAXIMIZED, SW_MINIMIZE, SW_RESTORE = 3, 6, 9
+
+
+def seen(ok, wait_s: float = 1.0, sleep=None, step: float = 0.05) -> bool:
+    """The one read-back: is it really so? Looked at once, then until it is or wait_s is over. Windows'
+    own yes only means that the order went in (28 Dec 2026)."""
+    for _ in range(round(wait_s / step)):
+        if ok():
+            return True
+        (sleep or time.sleep)(step)
+    return bool(ok())
+
+
+def admin_line(hwnd: int, name: str, what: str) -> str:
+    """Why Windows won't do it there, or "": keys and orders to a program that runs as administrator are
+    dropped without a word."""
+    from . import control
+    return f"{name} runs as administrator, so Windows doesn't let me {what}" if hwnd and control.as_admin(hwnd) else ""
 
 
 def bring_to_front(hwnd: int, force: bool = False) -> bool:
@@ -41,23 +59,21 @@ def bring_to_front(hwnd: int, force: bool = False) -> bool:
         user32.SetForegroundWindow(hwnd)
         user32.BringWindowToTop(hwnd)
         user32.AttachThreadInput(me, fg_thread, False)
-    if user32.GetForegroundWindow() != hwnd and force:
+    if not seen(lambda: user32.GetForegroundWindow() == hwnd, 0.1) and force:
         zoomed = bool(user32.IsZoomed(hwnd))
         user32.ShowWindow(hwnd, SW_MINIMIZE)
         user32.ShowWindow(hwnd, SW_SHOWMAXIMIZED if zoomed else SW_RESTORE)
         user32.SetForegroundWindow(hwnd)
-    return user32.GetForegroundWindow() == hwnd
+    return seen(lambda: user32.GetForegroundWindow() == hwnd, 0.1 if force else 0)
 
 
 def bring_up(hwnd: int, tries: int = 3, sleep=None) -> bool:
-    """bring_to_front, checked, a few tries 0.2 s apart; the last one the hard way."""
-    import time
-    sleep = sleep or time.sleep
+    """bring_to_front, checked, a few tries; the last one the hard way."""
     for i in range(tries):
         if bring_to_front(hwnd, force=i == tries - 1):
             return True
-        if i < tries - 1:
-            sleep(0.2)
+        if i < tries - 1 and seen(lambda: user32.GetForegroundWindow() == hwnd, 0.1, sleep):
+            return True                          # it came a moment late: no second push
     return False
 
 

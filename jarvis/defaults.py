@@ -13,12 +13,11 @@ enable it point FILE at a temp file.
 """
 from __future__ import annotations
 
-import json
 import logging
 import re
 import threading
 
-from .config import DATA_DIR
+from .config import DATA_DIR, load_dict, save_setting
 
 log = logging.getLogger("jarvis")
 FILE = DATA_DIR / "settings.json"
@@ -76,21 +75,11 @@ def resolve(kind: str, name: str | None) -> str | None:
     return key if key in KINDS[kind] else None
 
 
-def _read() -> dict:
-    try:
-        data = json.loads(FILE.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
-    except Exception:
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
 def get(kind: str, cfg: dict | None = None) -> str:
     """His default app for this kind."""
     saved = None
     if _enabled:
-        d = _read().get("defaults")
+        d = load_dict(FILE).get("defaults")
         saved = d.get(kind) if isinstance(d, dict) else None
     else:
         saved = _memory.get(kind)
@@ -125,25 +114,8 @@ def set_default(kind: str, app: str) -> str:
         if not _enabled:
             _memory[kind] = key
             return key
-        data = {}
-        if FILE.exists():
-            try:
-                data = json.loads(FILE.read_text(encoding="utf-8"))
-            except Exception:
-                data = None
-            if not isinstance(data, dict):
-                log.warning("settings: %s isn't readable; starting it again", FILE.name)
-                try:
-                    FILE.replace(FILE.with_name(FILE.name + ".bad"))
-                except OSError:
-                    pass
-                data = {}
-        d = data.get("defaults")
-        d = dict(d) if isinstance(d, dict) else {}
-        d[kind] = key
-        data["defaults"] = d
-        FILE.parent.mkdir(parents=True, exist_ok=True)
-        FILE.write_text(json.dumps(data), encoding="utf-8")
+        d = load_dict(FILE).get("defaults")
+        save_setting(FILE, "defaults", {**(d if isinstance(d, dict) else {}), kind: key})
     log.info("default for %s is now %s", kind, key)
     return key
 

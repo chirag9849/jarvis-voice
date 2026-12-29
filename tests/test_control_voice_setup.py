@@ -31,6 +31,11 @@ OFF_DAY = (0.55, 0.65)      # not enough for the old one, 0.85 like the new line
 OTHER = (0.20, 0.80)
 
 
+def forget():
+    """No model and no voiceprint loaded."""
+    cv._voice = cv._loading = None
+
+
 class FakeVoice:
     enrolled = True
 
@@ -184,8 +189,8 @@ class UseTest(Base):
             return cv._load()
 
     def ask(self, kind):
-        cv.forget()
-        self.addCleanup(cv.forget)
+        forget()
+        self.addCleanup(forget)
         with mock.patch.object(cv, "_base", lambda: FakeVoice([kind])):
             cv.warm(wait=True)
             return cv.his_voice(speech_take(5, 3.0), 4.8)
@@ -267,10 +272,10 @@ class ShortcutTest(unittest.TestCase):
     def test_it_goes_in_the_training_folder_and_starts_this_setup(self):
         with tempfile.TemporaryDirectory() as d, \
                 mock.patch.object(cs, "SHORTCUT_DIR", Path(d) / "Jarvis_training"), \
-                mock.patch.object(cs.subprocess, "run") as ran:
+                mock.patch.object(cs, "_make_shortcut") as made:
             lnk = cs.make_shortcut()
         self.assertEqual((lnk.parent.name, lnk.suffix), ("Jarvis_training", ".lnk"))
-        self.assertIn("-m jarvis.control_voice_setup", ran.call_args[0][0][-1])
+        self.assertEqual(made.call_args[0][2], "-m jarvis.control_voice_setup")
 
 
 if __name__ == "__main__":

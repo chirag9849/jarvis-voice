@@ -14,6 +14,7 @@ from __future__ import annotations
 import difflib
 import functools
 import re
+import unicodedata
 
 _VOWELS = set("aeiouy")
 # Letter pairs first, longest first ("sch" before "ch"): what they sound like.
@@ -63,7 +64,10 @@ def _word_code(word: str, first: bool) -> str:
 
 def words(text: str) -> list[str]:
     """The words of a text, lower case, apostrophes and hyphens dropped."""
-    return re.findall(r"[a-z0-9]+", (text or "").lower().replace("'", "").replace("’", ""))
+    low = (text or "").lower().replace("'", "").replace("\u2019", "")
+    if not low.isascii():                    # "caf\u00e9" = "cafe"
+        low = unicodedata.normalize("NFKD", low).encode("ascii", "ignore").decode()
+    return re.findall(r"[a-z0-9]+", low)
 
 
 @functools.lru_cache(4096)
@@ -197,13 +201,29 @@ def best_window(text: str, name: str, extra: int = 1) -> tuple[str, float]:
 _SPOKEN = {"1": "one", "2": "two", "3": "three", "4": "four", "5": "five", "6": "six",
            "ii": "two", "iii": "three", "iv": "four", "vi": "six"}
 _KINDS = {"headphones", "headphone", "speakers", "speaker"}
+_FILL = {"my", "the", "a", "which", "that", "are", "is", "called", "named", "to", "one", "ones", "pair"}
 DEVICE_MIN = 0.75
 DEVICE_MARGIN = 0.15
 
 
+def _part(said: str, name: str) -> bool:
+    """Is everything he said in the name: whole words, or a model number with letters left out
+    ("the headphones which are WXM4" = "WH-1000XM4")?"""
+    said_w = [w for w in words(said) if w not in _KINDS | _FILL]
+    have = [_SPOKEN.get(w, w) for w in words(name)]
+    if len("".join(said_w)) < 3:
+        return False
+    model = "".join(_COUNT.get(w, w) for w in said_w)
+    letters = iter("".join(words(name)))
+    return all(_SPOKEN.get(w, w) in have for w in said_w) or \
+        len(model) >= 4 and re.search(r"[a-z]", model) is not None and re.search(r"\d", model) is not None and \
+        all(c in letters for c in model)
+
+
 def pick_device(said: str, names) -> str | None:
-    """The one of `names` the whole of `said` sounds like, clearly ahead of the next, else
-    None. Numbers and roman numerals count as said words; "headphones" may be left out."""
+    """The one of `names` the whole of `said` sounds like, clearly ahead of the next, or the only one it is a
+    part of, else None. Numbers and roman numerals count as said words; "headphones" may be left out."""
+    names = list(names)
     def spoken(ws):
         return " ".join(_SPOKEN.get(w, w) for w in ws)
     q = spoken(words(said))
@@ -215,7 +235,8 @@ def pick_device(said: str, names) -> str | None:
     scored.sort(key=lambda s: -s[0])
     if not scored or scored[0][0] < DEVICE_MIN or \
             (len(scored) > 1 and scored[0][0] - scored[1][0] < DEVICE_MARGIN):
-        return None
+        parts = [n for n in names if _part(said, n)]
+        return parts[0] if len(parts) == 1 else None
     return scored[0][1]
 
 

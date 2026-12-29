@@ -30,9 +30,9 @@ from .config import DATA_DIR
 from .control import ACTION_NAMES
 from .files import (AUDIO, VIDEO, FileIndex, NoDrive, direct_place, next_episode,
                     next_in_folder, place_words, safe_to_open, split_drive)
+from .island import ownlook
 from .memory import NOT_KEPT, Memory, keeps_out
 from .names import name_words
-from .sites import plain
 
 log = logging.getLogger("jarvis")
 user32 = ctypes.windll.user32
@@ -64,7 +64,6 @@ VK = {"play_pause": 0xB3, "next": 0xB0, "previous": 0xB1, "mute": 0xAD,
 APP_BLOCKLIST = re.compile(r"uninstall|remove|reset|format|recovery|cleanup|clean up|"
                            r"registry|regedit|diskpart|bitlocker", re.I)
 MAX_ARG = 200
-PICKER_LOOK_S = 2.0      # Netflix's search just opened: how long OCR looks for "Who's watching?"
 
 
 class ToolError(Exception):
@@ -85,16 +84,27 @@ class Failed(str):
     """An action's result that says it did NOT reach the goal: nothing found, nothing
     played, couldn't do it (design note: "Fred again top 10 songs" searched,
     found nothing and just stopped). A plain str to everything that doesn't know it (the
-    box shows it as a message); `app` gives it one second try with another approach
-    (jarvis.second_try). Never for a safety refusal, a stop ("terminate", his click), an
+    box shows it as a message); the small agent goes on from there
+    (app._hand_over). Never for a safety refusal, a stop ("terminate", his click), an
     answer or a question: those stay ordinary text / Question. `tried`: what was tried
-    and how it failed, for the second try's prompt."""
+    and how it failed."""
 
     def __new__(cls, text: str, tried=(), reason: str = "not_found"):
         s = super().__new__(cls, text)
         s.tried = [str(t) for t in tried if t]
         s.reason = reason
         return s
+
+
+# What an action says when it may have worked and nobody could see it (jarvis.winfocus.seen).
+_UNSEEN = re.compile(r"\bbut (?:I )?couldn't see (?:it|a text box)\b|\bdoesn't say whether it did\b")
+
+
+def unconfirmed(result) -> bool:
+    """Neither done nor failed: it says so itself (.result, control_parts.Done) or in its words."""
+    if getattr(result, "result", "") == "unconfirmed":
+        return True
+    return isinstance(result, str) and len(result) < 300 and bool(_UNSEEN.search(result))
 
 
 @dataclass
@@ -119,17 +129,21 @@ class Question:
 @dataclass
 class Confirm:
     """Returned by Plan.run: an easier-tier action (design note: sending a
-    chat message, signing in, settings, like / subscribe, closing...) that needs his
+    chat message, signing in, settings, subscribe, closing windows...) that needs his
     separate "allowed, allowed" first. The app asks `question`; on "allowed, allowed"
     it calls resume() once (which may return a message, a Question or another Confirm).
     Anything else, silence or "terminate": nothing is done. `given`: his spoken command in
-    control mode was the OK, he never said "allowed" (app._control_gives, 2026-12-22)."""
+    control mode was the OK, he never said "allowed" (app._control_gives, 2026-12-22). `ahead`: how many such
+    questions of one command an "allowed" said ahead in it answers; 0: he must see this one first. `at_once`: a like,
+    follow, save or one tab: the app calls resume() without asking (app._at_once)."""
     question: str
     resume: Callable[[], object]
     kind: str = ""
     given: bool = False
     # What a closing closes: (hwnd, the tab's title, "" = the whole window) each; () = it isn't known.
     closes: tuple = ()
+    ahead: int = 4
+    at_once: bool = False
 
 
 def _q(text: str) -> str:
@@ -161,20 +175,8 @@ def top_songs_of(query: str) -> tuple[str, int] | None:
     return None
 
 
-_PICK_FAILED = re.compile(r"^I don't see a |^I couldn't open the ")
-
-
 SWITCHED_NOTE = "That video was already open, so I switched to its tab."
 SWITCHED_PAGE = "That page was already open, so I switched to its tab."
-
-
-def _failed_pick(out, where: str, nth: str):
-    """pick_on_page's "no such video / couldn't open it" as a Failed (the stop and the
-    "my eyes aren't on" lines stay plain)."""
-    if isinstance(out, str) and _PICK_FAILED.match(out):
-        return Failed(out, [f"looked at the YouTube page{' for ' + where if where else ''} "
-                            f"to open the {nth} video: {out}"])
-    return out
 
 
 def _tap(vk: int, times: int = 1) -> None:
@@ -186,103 +188,9 @@ def _tap(vk: int, times: int = 1) -> None:
         time.sleep(0.01)
 
 
-class ListGuard:
-    """page_ok for the eyes on a song list (audit 2026-12-04 17:17: a double-click on a
-    song's row landed on its album link and the page became the album). Once a song list
-    shows, a different list or no list after an action means a wrong click: the job
-    stops ("left the list") and the caller goes back and tries once more. Never blocks
-    an action itself, so opening the list from the library still works."""
-
-    def __init__(self, win=None, world=None, expect: str = ""):
-        self.win, self.world = win, world
-        self.expect = expect.strip().lower()   # the list he named: the one to stay on
-        self.list_name = ""
-
-    def __call__(self, hwnd) -> bool:
-        return True
-
-    def _grid_name(self) -> str:
-        if self.world is not None:
-            return self.world(self.win)
-        from . import spotify
-        g = spotify.track_grid(self.win)
-        return (g.Name or "").strip() if g is not None else ""
-
-    def after_act(self, hwnd) -> None:
-        from . import eyes
-        try:
-            now = self._grid_name()
-        except Exception:
-            return
-        if not self.list_name:
-            # With a named list, only that list is the one to stay on (the first looks
-            # may still show Home while the library row is clicked).
-            if now and (not self.expect or now.lower() == self.expect):
-                self.list_name = now
-        elif now != self.list_name:
-            raise eyes.Stop("left the list")
-
-
-NTH_ROW_RULE = ("Click only on the song's row number at the far left of the row (the "
-                "number turns into a play triangle when the mouse is over it) or on the "
-                "play triangle itself, with a single click. Never click a song's title, "
-                "an artist's name or an album's name (they are links that leave the "
-                "list), and do not double-click.")
-
-
-def _spotify_eyes(job: str, what: str, tried=(), guard: bool | str = False) -> str | None:
-    """Spotify's own buttons didn't start it: the eyes look at Spotify and click. None if
-    music plays afterwards, else a message for the box. guard: on a song list, a click
-    that leaves the list is undone (Spotify's own Go back) and tried once more."""
-    from . import eyes, spotify
-    from .media import shared
-    from .winfocus import bring_to_front
-    fail = Failed("Opened Spotify, but couldn't start it. Press play there.",
-                  tried, "not_started")
-    try:
-        win = spotify._spotify_window()
-    except Exception:
-        win = None
-    if win is None or eyes.get() is None:
-        return fail
-    hwnd = win.NativeWindowHandle
-    bring_to_front(hwnd)
-    time.sleep(0.3)
-
-    def playing() -> bool:
-        end = time.monotonic() + 3.0
-        while time.monotonic() < end:
-            try:
-                if any(s.playing for s in shared().sessions() if s.matches("spotify")):
-                    return True
-            except Exception:
-                return False
-            time.sleep(0.4)
-        return False
-    expect = guard if isinstance(guard, str) else ""
-    pg = ListGuard(win, expect=expect) if guard else None
-    worked, res = eyes.fallback(job, hwnd, check=playing, page_ok=pg, what=what)
-    if worked:
-        return None
-    if guard and res is not None and res.stopped == "left the list":
-        log.info("eyes: a click left the song list for %s; going back, one more try", what)
-        try:
-            spotify.go_back(win)
-            time.sleep(0.8)
-        except Exception:
-            log.debug("spotify: couldn't go back", exc_info=True)
-        pg = ListGuard(win, expect=expect)
-        worked, res = eyes.fallback(job, hwnd, check=playing, page_ok=pg, what=what)
-        if worked:
-            return None
-    tried = list(tried) + [f"the eyes looked at Spotify for {what}: "
-                           f"{'nothing matched' if res is not None and res.said == 'NOT_FOUND' else 'clicking did not start it'}"]
-    if res is not None and res.said == "NOT_FOUND":
-        return Failed(f"Spotify didn't find {what}.", tried)
-    if res is None:
-        return fail
-    return Failed("Spotify didn't start, even after I clicked. Press play there.", tried,
-                  "not_started")
+def _spotify_failed(tried=()) -> "Failed":
+    """Spotify's own buttons didn't start it: the small agent goes on (app._hand_over)."""
+    return Failed("Opened Spotify, but couldn't start it. Press play there.", tried, "not_started")
 
 
 def _first_youtube_video(query: str, newest: bool = False) -> tuple[str, str] | None:
@@ -314,55 +222,6 @@ def _first_youtube_video(query: str, newest: bool = False) -> tuple[str, str] | 
     return (m.group(1), "") if m else None
 
 
-def _youtube_channel(query: str) -> str | None:
-    """The channel's videos page when YouTube's top search results include a channel
-    with that name ("think school" / "thinkschool" -> youtube.com/@ThinkSchool/videos),
-    else None. No API key, like _first_youtube_video. A channel he is subscribed to
-    (jarvis.vocab, data/vocab.json) wins at once, without asking YouTube."""
-    import difflib
-    from . import vocab
-    sub = vocab.subscribed_channel(query)
-    handle = str((sub or {}).get("handle", ""))
-    if re.fullmatch(r"@[\w.\-]+", handle):
-        log.info("youtube: %r is his subscription %s", query, sub.get("name"))
-        return f"https://www.youtube.com/{handle}/videos"
-    r = requests.get("https://www.youtube.com/results", params={"search_query": query},
-                     headers={"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9"},
-                     timeout=6)
-    m = re.search(r"var ytInitialData = (\{.*?\});</script>", r.text, re.S)
-    if not m:
-        return None
-    want = "".join(name_words(plain(query)))
-    if len(want) < 3:
-        return None
-    stack, seen = [json.loads(m.group(1))], 0
-    while stack and seen < 3:                         # only the top results
-        node = stack.pop()
-        if isinstance(node, dict):
-            cr = node.get("channelRenderer")
-            if isinstance(cr, dict):
-                seen += 1
-                name = (cr.get("title") or {}).get("simpleText", "")
-                nav = cr.get("navigationEndpoint") or {}
-                path = ((nav.get("browseEndpoint") or {}).get("canonicalBaseUrl") or
-                        ((nav.get("commandMetadata") or {}).get("webCommandMetadata") or {})
-                        .get("url") or "")
-                have = {"".join(name_words(plain(name))),
-                        "".join(name_words(plain(path)))}
-                if path.startswith("/") and (want in have or any(
-                        len(h) >= 5 and difflib.SequenceMatcher(None, want, h).ratio() >= 0.85
-                        for h in have)):
-                    return f"https://www.youtube.com{path}/videos"
-                continue
-            if isinstance(node.get("videoRenderer"), dict):
-                seen += 1
-                continue
-            stack.extend(reversed(list(node.values())))
-        elif isinstance(node, list):
-            stack.extend(reversed(node))
-    return None
-
-
 def _note_list(query: str, url: str) -> None:
     """Remember a YouTube list page Jarvis opens (its tab is titled by the search, or the
     channel's name), so it's never taken for a video later (browser.video_tabs)."""
@@ -377,30 +236,6 @@ def _plain(text: str) -> str:
     text = text.lower().replace("’", "'").replace("'s ", " ").replace("'s", "")
     return " ".join(name_words(text))
 
-
-# A goal that sends a chat message to a named person ("text Rohan", "send a message to
-# Priya on Discord", "tell Mom"). Opening or checking a chat starts with another verb.
-_NAME = r"(?!(?:me|my|the|a|an|this|that|it|him|her|them)\b)(?P<n>[^\W\d_][\w.'-]*(?: [\w.'-]+){0,1}?)"
-_ON_APP = r"(?:\s+(?:on|in|via|over|using|through)\s+[\w ]+)?"
-_CHAT_GOALS = [
-    re.compile(rf"^(?:please\s+)?(?:text|message|msg|dm|whatsapp|ping|tell)\s+{_NAME}{_ON_APP}$", re.I),
-    re.compile(rf"^(?:please\s+)?send\s+(?:a\s+|an\s+)?(?:\w+\s+)?(?:message|msg|text|dm)\s+"
-               rf"to\s+{_NAME}{_ON_APP}$", re.I),
-    re.compile(rf"^(?:please\s+)?send\s+{_NAME}\s+(?:a\s+|an\s+)?(?:\w+\s+)?"
-               rf"(?:message|msg|text|dm){_ON_APP}$", re.I),
-]
-_CHAT_APPS = ("whatsapp", "instagram", "telegram", "discord", "slack", "teams", "messenger",
-              "signal")
-
-
-# A message that points at copied text instead of being the text ("the latest text that
-# was copied on Wispr Flow", "what's on my clipboard", "the thing I dictated").
-_COPIED_REF = re.compile(
-    r"^(?:the|my|that|this|what|whatever)\s+(?:(?:latest|last|same|new|recent)\s+)?"
-    r"(?:(?:text|message|thing|words|note|line|stuff)\s+)?(?:(?:that|which)\s+)?"
-    r"(?:(?:i|i've|i\s+just|you|was|is|got|has\s+been|just)\s+)*(?:copied|dictated)\b"
-    r"|\bclipboard\b|\bwispr\b", re.I)
-COPIED_FRESH_S = 600.0          # Wispr's own last text counts this long
 
 # Windows Settings pages for screen goals with no app (2026-11-28: "Open extend monitor
 # settings" from Telegram went to the YouTube window in front and gave up).
@@ -428,39 +263,6 @@ def settings_page(goal: str) -> str | None:
         if re.search(rf"\b(?:{words})\b", g, re.I):
             return page
     return ""
-
-
-def copied_text(message: str | None) -> str | None:
-    """The copied text a message points at ("" when nothing is copied), or None when the
-    message is the words themselves."""
-    if not message or len(message.split()) > 14 or not _COPIED_REF.search(message):
-        return None
-    from . import wispr
-    low = message.lower()
-    last = wispr.LAST
-    if ("wispr" in low or "dictat" in low) and last.get("text") and \
-            time.monotonic() - float(last.get("at", -1e9)) <= COPIED_FRESH_S:
-        return " ".join(str(last["text"]).split())
-    try:
-        return " ".join(wispr.clipboard_text().split())
-    except Exception:
-        log.debug("couldn't read the clipboard", exc_info=True)
-        return ""
-
-
-def chat_target(goal: str, app: str | None = None) -> str | None:
-    """The person a goal sends a chat message to, when the goal is one (None for opening
-    or checking a chat, or an app that isn't a chat app)."""
-    text = " ".join(str(goal or "").split()).rstrip(".?!")
-    a = str(app or "").lower().strip()
-    if a and a not in ("it", "this", "screen", "window", "front", "current") \
-            and not any(w in a for w in _CHAT_APPS):
-        return None
-    for rx in _CHAT_GOALS:
-        m = rx.match(text)
-        if m:
-            return m.group("n").strip()
-    return None
 
 
 # 2026-11-18: "open my Downloads folder" won the file index by a thin margin over other
@@ -715,7 +517,8 @@ CHAT_WEB = {"Telegram": "telegram", "Discord": "discord", "Slack": "slack", "Tea
 # "open File Explorer" means a new window.
 _APP_EXES = {"brave": "brave.exe", "claude": "claude.exe", "spotify": "spotify.exe",
              "vlc media player": "vlc.exe", "steam": "steam.exe", "discord": "discord.exe",
-             "outlook": "olk.exe", "whatsapp": "whatsapp.root.exe"}
+             "outlook": "olk.exe", "whatsapp": "whatsapp.root.exe",
+             "notepad": "notepad.exe"}
 
 
 def _app_exe(app: dict) -> str | None:
@@ -886,441 +689,117 @@ def _short_device(name: str) -> str:
     return kind
 
 
-SPECS: list[dict] = [
-    {"name": "web_search",
-     "description": "Search the web in the browser. site: only when the user names a "
-                    "website to search on (Amazon, Flipkart, Behance, YouTube, Reddit, "
-                    "Google Maps, Gmail, Google Drive...): that site's own search for the "
-                    "query. It only shows results; it never buys or types into a page.",
-     "parameters": {"query": {"type": "string"}, "site": {"type": "string"}},
-     "required": ["query"]},
-    {"name": "youtube_search", "description": "Show YouTube search results for a query.",
-     "parameters": {"query": {"type": "string"}}, "required": ["query"]},
-    {"name": "youtube_play",
-     "description": "Find the best-matching YouTube video and start playing it. Set newest to "
-                    "true when the user wants the latest / newest upload.",
-     "parameters": {"query": {"type": "string"}, "newest": {"type": "boolean"},
-                    "monitor": {"type": "integer", "max": 9}},
-     "required": ["query"]},
-    {"name": "netflix_open", "description": "Open a show or film on Netflix in the browser.",
-     "parameters": {"title": {"type": "string"}, "monitor": {"type": "integer", "max": 9}}, "required": ["title"]},
-    {"name": "spotify_play",
-     "description": "Play a song, artist, album or playlist on Spotify. For an artist's "
-                    "most popular songs ('play X's top 10 songs', 'top songs by X', 'on "
-                    "X's page play the top songs') use kind top_songs with query = just "
-                    "the artist's name (every word of it, 'Fred again') and count = how many "
-                    "(default 10); never put 'top 10 songs' in the query.",
-     "parameters": {"query": {"type": "string"},
-                    "kind": {"type": "string", "enum": ["track", "artist", "album", "playlist",
-                                                        "top_songs"]},
-                    "count": {"type": "integer", "max": 50}},
-     "required": ["query"]},
-    {"name": "spotify_resume",
-     "description": "Open Spotify and start playing where it left off. Use when the user "
-                    "wants music but names no song, artist, mood or playlist: 'play "
-                    "Spotify', 'open Spotify and play', 'play some music', 'start the music'.",
-     "parameters": {}, "required": []},
-    {"name": "open_app",
-     "description": "Open an app or website by name. Websites and web services (WhatsApp, "
-                    "email / Gmail, YouTube, Netflix, ChatGPT, Behance, Amazon, tasks, "
-                    "calendar...) open in the browser; File Explorer, VLC, Claude and "
-                    "Spotify open as apps.",
-     "parameters": {"name": {"type": "string"}, "monitor": {"type": "integer", "max": 9}}, "required": ["name"]},
-    {"name": "open_place",
-     "description": "Open a folder or file, by a name the user saved or by searching the drives.",
-     "parameters": {"query": {"type": "string"},
-                    "kind": {"type": "string", "enum": ["folder", "file", "any"]},
-                    "monitor": {"type": "integer", "max": 9}},
-     "required": ["query"]},
-    {"name": "whatsapp_open",
-     "description": "Open WhatsApp, or the chat with a person (saved or not: Jarvis "
-                    "searches WhatsApp). Also the answer to 'read/check my messages': the "
-                    "user reads them. voice_note true: they asked to play / listen to that "
-                    "person's voice note (it plays in WhatsApp). Never sends anything.",
-     "parameters": {"contact": {"type": "string"}, "voice_note": {"type": "boolean"}},
-     "required": []},
-    {"name": "next_episode",
-     "description": "Play the next episode: Netflix's next episode when a Netflix show is "
-                    "playing (or paused in front), else the episode after the last one the "
-                    "user opened from their drives.",
-     "parameters": {}, "required": []},
-    {"name": "media",
-     "description": "Play, pause, resume or skip what an app is playing or has paused "
-                    "(\"Right now\" lists them). app: the app or site, e.g. netflix, "
-                    "spotify, youtube, vlc; leave it out for whatever is playing. 'Play "
-                    "Netflix', 'resume Spotify', 'pause the video', 'next song'.",
-     "parameters": {"action": {"type": "string",
-                               "enum": ["play", "pause", "play_pause", "next", "previous",
-                                        "mute"],
-                               # Jarvis's own words for it, not offered to the model.
-                               "own": ["unmute"]},
-                    "app": {"type": "string"},
-                    # "skip two songs" (brain._song_count); never offered to the model.
-                    "times": {"type": "integer", "max": 10, "hidden": True}},
-     "required": ["action"]},
-    {"name": "volume",
-     "description": "Change a volume. level is 0-100, only for set. app: the app whose own "
-                    "volume to change when the user names one (\"Spotify volume to 40\", "
-                    "\"turn YouTube down\"): spotify, youtube / brave (the browser), vlc; "
-                    "empty for the PC's volume. \"Change it back\" after a volume change: "
-                    "set it to the level it was (Recent commands say \"was N%\").",
-     "parameters": {"direction": {"type": "string", "enum": ["up", "down", "set"],
-                                  # Jarvis's own words for it (brain._volume_amount).
-                                  "own": ["half", "double"]},
-                    "level": {"type": "integer"}, "app": {"type": "string"},
-                    # Set to level, but only this way from now (brain._volume_amount).
-                    "way": {"type": "string", "enum": ["up", "down"], "hidden": True}},
-     "required": ["direction"]},
-    {"name": "remember",
-     "description": "Save something the user wants remembered. For a contact give name and "
-                    "number, for a place give name and path, for a show give title and URL, "
-                    "for a device give the nickname as name and the device as text "
-                    "('my headphones are the Sound Slick'). kind rule: the user explains "
-                    "how something works or how they want it done; text = one short "
-                    "instruction to yourself that you will follow every time.",
-     "parameters": {"text": {"type": "string", "len": 400},
-                    "kind": {"type": "string",
-                             "enum": ["fact", "contact", "place", "show", "device", "rule"]},
-                    "name": {"type": "string"}},
-     "required": ["text"]},
-    # Answers and questions keep every word (design note: "Text is still cutting
-    # out after 3, 4 lines": validate cut every string at MAX_ARG = 200 characters).
-    {"name": "answer", "description": "Reply in one or two short sentences, shown on screen.",
-     "parameters": {"text": {"type": "string", "len": 2000}}, "required": ["text"]},
-    {"name": "ask",
-     "description": "Ask the user ONE short question when the request is too vague to act on, "
-                    "e.g. 'play a video' with no topic ('Which video, and from where?'). "
-                    "Jarvis then listens for the answer without the wake word.",
-     "parameters": {"question": {"type": "string", "len": 600}}, "required": ["question"]},
-    {"name": "audio_output",
-     "description": "Switch the PC's speaker / sound output device, e.g. to headphones.",
-     "parameters": {"device": {"type": "string"}}, "required": ["device"]},
-    {"name": "wifi_connect",
-     "description": "Switch the internet / Wi-Fi to another saved network.",
-     "parameters": {"network": {"type": "string"}}, "required": ["network"]},
-    {"name": "app_control",
-     "description": "Change HOW an open app is playing or showing things, with its own "
-                    "controls: full screen, captions, subtitles, going forward or back some "
-                    "seconds, speed, theatre mode, next / previous video, shuffle, repeat, "
-                    "zoom, tabs. Never for choosing WHAT to play (a video, song or show: "
-                    "youtube_play, spotify_play, spotify_resume) or for play / pause "
-                    "(media). app: youtube = the YouTube video in Brave; netflix = Netflix "
-                    "in Brave; brave = the browser itself (tabs, page zoom, reload, page "
-                    "back); spotify; video player = "
-                    "VLC playing a file from the drives. seconds: how far for forward / "
-                    "back. speed: keys = the speed asked for ('1.5x', 'normal'). "
-                    "skip_intro: Netflix's Skip Intro. next_episode: Netflix's next episode "
-                    "(netflix next does the same). Brave tab by number: tab_1 .. tab_8 "
-                    "('the second tab' = tab_2), last_tab; next_tab / previous_tab only "
-                    "for 'next / previous tab'. Netflix subtitles / captions turn its "
-                    "subtitles on or off. For anything else that app does by keyboard, "
-                    "action other with keys = its shortcut.",
-     "parameters": {"app": {"type": "string",
-                            "enum": ["youtube", "netflix", "spotify", "video player",
-                                     "brave"]},
-                    "action": {"type": "string", "enum": ACTION_NAMES},
-                    "seconds": {"type": "integer", "max": 600},
-                    "keys": {"type": "string"}},
-     "required": ["app", "action"]},
-    {"name": "window",
-     "description": "Maximize, minimize, restore or bring to the front an app's window; "
-                    "move it to another screen (action move + monitor = the screen's number "
-                    "from 'Screens' in Right now); or identify: show each screen's number. "
-                    "app is the app's name; leave it out for the window in front.",
-     "parameters": {"action": {"type": "string",
-                               "enum": ["maximize", "minimize", "restore", "front", "move",
-                                        "identify"]},
-                    "app": {"type": "string"}, "monitor": {"type": "integer", "max": 9}},
-     "required": ["action"]},
-    {"name": "theme",
-     "description": "Change how Jarvis's box looks: glass (light liquid glass) or sui (black "
-                    "with blue blocks); next = switch to the other one.",
-     "parameters": {"name": {"type": "string", "enum": ["glass", "sui", "next"]}},
-     "required": ["name"]},
-    {"name": "dictate",
-     "description": "Start Wispr Flow hands-free dictation: it records until the user goes "
-                    "quiet, then the text is written out and copied to the clipboard. For "
-                    "\"open Wispr Flow\" (the user's name for this, not opening its window), "
-                    "\"start Wispr\", \"dictate\", \"let me dictate\", \"type what I say\".",
-     "parameters": {}, "required": []},
-    {"name": "screen_task",
-     "description": "Do something in an open app that no other tool does, by looking at "
-                    "its window and using the mouse and keys step by step: a setting or "
-                    "menu (Netflix's audio language, the episodes list, YouTube's video "
-                    "quality or its search filters, VLC's subtitle or audio track by "
-                    "language, Spotify's queue, Windows sound / Bluetooth / display "
-                    "settings), a button or pop-up the user names (skip ad, 'not now'), "
-                    "picking something shown on the page, liking / subscribing / adding to "
-                    "a playlist, closing a tab or window, signing in with a saved account, "
-                    "or sending a chat message to a person (WhatsApp, Instagram DM, "
-                    "Telegram, Discord, Slack, Teams): then message = exactly the words "
-                    "the user said to send, to = the person. Jarvis asks the user to "
-                    "confirm those before doing them. goal: what the user wants done, in "
-                    "their words, names spelled right. app: where (netflix, youtube, "
-                    "spotify, vlc, whatsapp, settings, brave...), empty for the window in "
-                    "front. Never for what another tool does (play, pause, search, open "
-                    "apps / sites / files / a chat, volume, full screen, captions on / off, "
-                    "seeking, speed, next video, moving windows).",
-     "parameters": {"goal": {"type": "string", "len": 600}, "app": {"type": "string"},
-                    "message": {"type": "string", "len": 300}, "to": {"type": "string"}},
-     "required": ["goal"]},
-    {"name": "ignore",
-     "description": "The words are not a request to you: chatter, half a sentence, the "
-                    "user talking to someone else, or garbled speech-to-text you can't make "
-                    "sense of. Jarvis does nothing and stops listening.",
-     "parameters": {}, "required": []},
-    {"name": "jarvis_shutdown",
-     "description": "Turn Jarvis itself off completely. Only when the user asks Jarvis to shut "
-                    "down, turn off or stop listening. This never shuts down the computer.",
-     "parameters": {}, "required": []},
-    # Design note: "open ChatGPT and get an email draft" was refused; "go up to
-    # the stage of the email being typed and ready ... the sending is done by me".
-    {"name": "ai_ask",
-     "description": "Ask an AI chat something for the user: it opens in the browser with "
-                    "the prompt sent (\"ask ChatGPT to draft an email to my professor that "
-                    "I missed the quiz\", \"ask the AI what ...\"). prompt: the request in "
-                    "the user's words, names spelled right. app: the AI the user named "
-                    "(ChatGPT, Claude, Perplexity), else empty for their default.",
-     "parameters": {"prompt": {"type": "string", "len": 1000}, "app": {"type": "string"}},
-     "required": ["prompt"]},
-    {"name": "email_draft",
-     "description": "Write an email for the user and leave it ready in a Gmail compose "
-                    "window (\"email Rohan that I'm running late\", \"send a mail to my "
-                    "professor saying ...\", \"draft an email to ...\"). Jarvis never "
-                    "presses Send: the user checks it and sends it. to: an email address "
-                    "only if the user said one, else empty; name: who it is for; subject "
-                    "and body: a short, plain email saying what the user asked, in their "
-                    "voice, no name in the sign-off, only the email itself (no notes or "
-                    "guesses for the user). app: Gmail or Outlook only if the user named "
-                    "one, else empty for their default.",
-     "parameters": {"to": {"type": "string"}, "name": {"type": "string"},
-                    "subject": {"type": "string"},
-                    "body": {"type": "string", "len": 2000}, "app": {"type": "string"}},
-     "required": ["subject", "body"]},
-    {"name": "forget_rule",
-     "description": "Forget a rule the user taught you: \"forget that rule\" (about: "
-                    "empty, the newest one), \"forget the rule about Spotify volume\" "
-                    "(about: its words).",
-     "parameters": {"about": {"type": "string"}}, "required": []},
-    {"name": "set_default",
-     "description": "Change which app Jarvis uses by default from now on: \"make Outlook my "
-                    "default for email\", \"use Claude instead of ChatGPT from now on\", "
-                    "\"set my search engine to Bing\". kind: email, ai (AI chat) or search "
-                    "(web search). app: the app the user named.",
-     "parameters": {"kind": {"type": "string", "enum": ["email", "ai", "search"]},
-                    "app": {"type": "string"}},
-     "required": ["kind", "app"]},
-    # Second Brain (design note), the user's companion app: jarvis.secondbrain.
-    {"name": "start_second_brain",
-     "description": "Start Second Brain, the user's companion app (a side panel that "
-                    "watches the screen and suggests): \"activate my second brain\", "
-                    "\"start / open / turn on second brain\". Never open_app for it.",
-     "parameters": {}, "required": []},
-    {"name": "stop_second_brain",
-     "description": "Close Second Brain only: \"close / stop / turn off / deactivate second "
-                    "brain\". Jarvis stays on: never jarvis_shutdown or screen_task for these.",
-     "parameters": {}, "required": []},
-    {"name": "second_brain_ask",
-     "description": "Ask or tell Second Brain something; it answers in its own panel: \"ask "
-                    "second brain what's wrong with this model\", \"second brain, how should "
-                    "I phrase this email\", \"tell second brain the WACC is 10.5 percent\". "
-                    "text: the user's own words, without \"second brain\" or \"ask / tell "
-                    "second brain\".",
-     "parameters": {"text": {"type": "string", "len": 1000}}, "required": ["text"]},
-    {"name": "second_brain_do",
-     "description": "Have Second Brain carry out the suggestion it shows with an Implement "
-                    "button: \"second brain implement that\", \"implement that suggestion\", "
-                    "\"implement the second one\". which: the card number the user said (1, "
-                    "2, 3), else 0 for the newest. Never for a bare \"do it\" or \"play it\".",
-     "parameters": {"which": {"type": "integer", "max": 9}}, "required": []},
-    {"name": "second_brain_control",
-     "description": "Press a button on Second Brain's panel. action: pause / resume (stop "
-                    "or restart Second Brain watching the screen), search (search the notes "
-                    "of articles the user read, matches show in its panel), clear (remove "
-                    "every card from the panel), bring_back (undo the last clear or "
-                    "removal), show_me (point at the newest suggestion on the screen he "
-                    "works on), open_note (open the note behind the newest card), note "
-                    "(\"note this\", \"note that ...\": save his words with what is on "
-                    "screen), review (\"my day / week in review\"), tour (\"start the model "
-                    "tour\", \"walk them through the model\"), presenter (\"presenter mode "
-                    "on / off\"). Only when "
-                    "the user names Second Brain (\"second brain, pause\", \"clear the "
-                    "second brain panel\") or, for search, his notes (\"search my notes "
-                    "for ...\", \"what I've read\"). Never for a bare pause, resume, search, "
-                    "clear, show me, open, review or remember. text: search: the words to "
-                    "search for; note: his words after \"note this / that\" (empty for "
-                    "none); review: day or week; presenter: on, off or empty; else empty.",
-     "parameters": {"action": {"type": "string",
-                               "enum": ["pause", "resume", "search", "clear", "bring_back",
-                                        "show_me", "open_note", "note", "review", "tour",
-                                        "presenter"]},
-                    "text": {"type": "string", "len": 1000}},
-     "required": ["action"]},
-    # The Guardian, sub-agent 01 (jarvis.guardian, design note): his task list.
-    {"name": "add_task",
-     "description": "Add a task to the user's to-do list (Google Tasks, through the "
-                    "Guardian, which also books time for it): \"add a task to call "
-                    "Vikram on Friday at 5\", \"remind me to submit the L2 form "
-                    "tomorrow\", \"put the bill split on my to-do list\", \"set up a task "
-                    "for ...\". title: the task in a few words, as the user said it, "
-                    "without the date words. when: the user's own words for when it is "
-                    "due, exactly as said (\"tomorrow\", \"Friday 5 pm\", \"in 2 hours\", "
-                    "\"by the 25th\"), empty if none; never work out a date yourself. "
-                    "minutes: only if the user said how long it takes. priority: P1 only "
-                    "if they said urgent / important / top priority, else empty.",
-     "parameters": {"title": {"type": "string", "len": 200},
-                    "when": {"type": "string", "len": 80},
-                    "minutes": {"type": "integer", "max": 600},
-                    "priority": {"type": "string", "len": 4}},
-     "required": ["title"]},
-    # General tools with live state (rebuild 2026-11-27, part A; jarvis.livestate): the
-    # open Brave tabs and windows are in Claude's request with ids. cloud_only: the local
-    # backup brain never sees the ids, so it isn't offered these. "snap" (hidden from
-    # Claude) is the snapshot the ids come from, filled in by cloud_brain.
-    {"name": "browser", "cloud_only": True,
-     "description": "Act on a Brave tab from the open-tabs list (\"Open now\") by its id "
-                    "(t1, t2 ...): switch = show that tab and bring Brave up (\"go to / "
-                    "open / switch to the X tab\", the tab whose title fits his words, "
-                    "even roughly: Hinglish, misheard words); close = close it (Jarvis "
-                    "asks the user first); reload, back, forward = that tab's page; "
-                    "full_screen = show it, then full screen; navigate = send that tab "
-                    "(no tab_id: the tab showing) to url, or to a web search for query; "
-                    "new_tab = a new tab with url or a search for query. No tab_id with "
-                    "switch / close: query = the tab's name as he said it. Prefer this "
-                    "over app_control keys or screen_task for a tab he names. Only these "
-                    "ops: next / previous tab, a tab by its number, reopening a closed "
-                    "tab and page zoom are app_control brave (next_tab, previous_tab, "
-                    "tab_1 .. tab_8, reopen_closed_tab, zoom_in); \"open X on YouTube\" "
-                    "is X's channel, not a tab.",
-     "parameters": {"op": {"type": "string",
-                           "enum": ["switch", "close", "navigate", "reload", "back",
-                                    "forward", "full_screen", "new_tab"]},
-                    "tab_id": {"type": "string", "len": 8},
-                    "url": {"type": "string", "len": 500},
-                    "query": {"type": "string"},
-                    "snap": {"type": "string", "len": 16, "hidden": True}},
-     "required": ["op"]},
-    {"name": "window_ctl", "cloud_only": True,
-     "description": "Act on a window from the open-windows list (\"Open now\") by its id "
-                    "(w1, w2 ...): focus = bring it to the front; minimize, maximize, "
-                    "restore; move = to screen monitor (the user's screen numbers); close "
-                    "= close that app's window (Jarvis asks the user first; never Jarvis, "
-                    "File Explorer or a game). No window_id: the window in front. Prefer "
-                    "this over window or screen_task when the window is listed.",
-     "parameters": {"op": {"type": "string",
-                           "enum": ["focus", "close", "minimize", "maximize", "restore",
-                                    "move"]},
-                    "window_id": {"type": "string", "len": 8},
-                    "monitor": {"type": "integer", "max": 9},
-                    "snap": {"type": "string", "len": 16, "hidden": True}},
-     "required": ["op"]},
-    {"name": "keys", "cloud_only": True,
-     "description": "Press a key or shortcut on the window in front, times times (1-10), "
-                    "with no question: \"press f\", \"hit escape twice\", \"page down\", "
-                    "\"ctrl+shift+t\". keys: one key or modifiers + one key. Enter alone "
-                    "works (Jarvis asks first where it would send a message). Never "
-                    "Delete, Backspace, the Windows key or keys that close, save or paste "
-                    "(Jarvis refuses them). For an app's named control (full screen, "
-                    "captions, seeking) use app_control.",
-     "parameters": {"keys": {"type": "string", "len": 40},
-                    "times": {"type": "integer", "max": 10}},
-     "required": ["keys"]},
-    # Internal (not offered to the model): a video request that should prefer a video
-    # already open in Brave. vague: no particular video named, so ask if none is open.
-    {"name": "video", "internal": True, "description": "",
-     "parameters": {"query": {"type": "string"}, "newest": {"type": "boolean"},
-                    "vague": {"type": "boolean"}},
-     "required": []},
-    # Internal (brain.nth_pick): a video by its place, "play the third video on this
-    # list". tab: the tab the owner named; screen: his words point at a list on screen;
-    # tabs: "the third YouTube tab", the Nth open tab; query: something to open on
-    # YouTube first ("open Think School on YouTube and play the second video").
-    {"name": "pick_video", "internal": True, "description": "",
-     "parameters": {"n": {"type": "integer", "max": 20}, "tab": {"type": "string"},
-                    "screen": {"type": "boolean"}, "tabs": {"type": "boolean"},
-                    "query": {"type": "string"}, "monitor": {"type": "integer", "max": 9}},
-     "required": ["n"]},
-    # Internal (brain.nth_song): "play the third song on the list" in Spotify: the Nth
-    # row of the song list showing; no list on the page: the eyes (2026-11-18 10:59).
-    {"name": "pick_song", "internal": True, "description": "",
-     "parameters": {"n": {"type": "integer", "max": 50}, "list": {"type": "string"}},
-     "required": ["n"]},
-    # Internal (jarvis.playlists, design note): "play Echo from my liked songs": a
-    # named song from one of his own lists, found with that list's "Search in playlist"
-    # box, never a search of all Spotify. also: Claude's spelling of the song.
-    {"name": "playlist_song", "internal": True, "description": "",
-     "parameters": {"song": {"type": "string"}, "list": {"type": "string"},
-                    "also": {"type": "string"}, "monitor": {"type": "integer", "max": 9}},
-     "required": ["song", "list"]},
-    # Internal (brain): "open Think School on YouTube": that channel's videos, or the
-    # search when it isn't a channel. monitor: the screen to put it on, like open_app.
-    {"name": "youtube_open", "internal": True, "description": "",
-     "parameters": {"query": {"type": "string"}, "monitor": {"type": "integer", "max": 9}},
-     "required": ["query"]},
-    # Internal, fixed phrases only (commands.py): the owner's Claude credit. set = the
-    # balance the console shows ("87.50"); add = what he topped up ("20"); neither: how
-    # much is left.
-    {"name": "credit", "internal": True, "description": "",
-     "parameters": {"set": {"type": "string"}, "add": {"type": "string"}}, "required": []},
-    # Internal (jarvis.appletv, design note): Apple TV in its own Windows app,
-    # never tv.apple.com. Reached by its fixed phrases (a feature module), by
-    # brain.sanity_check moving Claude's Apple TV choices here, and by open_app / media
-    # naming Apple TV. Also a spec here so it runs when the feature modules are off.
-    {"name": "appletv", "internal": True, "description": "",
-     "parameters": {"op": {"type": "string", "enum": list(_ATV_OPS)},
-                    "title": {"type": "string"},
-                    "seconds": {"type": "integer", "max": 600}},
-     "required": ["op"]},
-    # Relay (design note, Relay v4): his model-suggestion helper. jarvis.relayctl.
-    {"name": "relay_control",
-     "description": "Control Relay, the user's model-suggestion helper (the chip that suggests "
-                    "a Claude model): \"pause Relay\", \"pause the model suggestions for an "
-                    "hour\", \"resume Relay\", \"shut down Relay\" / \"turn off the Relay "
-                    "chip\" (stop: pauses it and closes the desk helper; the Relay server "
-                    "stays up), \"start Relay\", \"is Relay on\" (status). action: pause, "
-                    "resume, stop, start or status. minutes: only for a timed pause (\"for "
-                    "an hour\" = 60). Only when the user names Relay or the model "
-                    "suggestions. Never jarvis_shutdown for these: \"shut down Relay\" "
-                    "leaves Jarvis on.",
-     "parameters": {"action": {"type": "string",
-                               "enum": ["pause", "resume", "stop", "start", "status"]},
-                    "minutes": {"type": "integer", "max": 10080}},
-     "required": ["action"]},
+# Jarvis's own actions and what validate() lets through; the feature modules have theirs (jarvis.extras).
+SPECS = [
+    {"name": "web_search", "required": ["query"], "parameters": {
+        "query": {"type": "string"},
+        "site": {"type": "string"}}},
+    {"name": "youtube_search", "parameters": {"query": {"type": "string"}}, "required": ["query"]},
+    {"name": "netflix_open", "required": ["title"], "parameters": {
+        "title": {"type": "string"},
+        "monitor": {"type": "integer", "max": 9}}},
+    {"name": "spotify_play", "required": ["query"], "parameters": {
+        "query": {"type": "string"},
+        "kind": {"type": "string", "enum": ["track", "artist", "album", "playlist", "top_songs"]},
+        "count": {"type": "integer", "max": 50}}},
+    {"name": "spotify_resume", "parameters": {}, "required": []},
+    {"name": "open_app", "required": ["name"], "parameters": {
+        "name": {"type": "string"},
+        "monitor": {"type": "integer", "max": 9}}},
+    {"name": "open_place", "required": ["query"], "parameters": {
+        "query": {"type": "string"},
+        "kind": {"type": "string", "enum": ["folder", "file", "any"]},
+        "monitor": {"type": "integer", "max": 9}}},
+    {"name": "whatsapp_open", "required": [], "parameters": {
+        "contact": {"type": "string"},
+        "voice_note": {"type": "boolean"}}},
+    {"name": "next_episode", "parameters": {}, "required": []},
+    {"name": "media", "required": ["action"], "parameters": {
+        "action": {"type": "string", "enum": ["play", "pause", "play_pause", "next", "previous",
+        "mute"], "own": ["unmute"]},
+        "app": {"type": "string"},
+        "times": {"type": "integer", "max": 10, "hidden": True}}},
+    {"name": "volume", "required": ["direction"], "parameters": {
+        "direction": {"type": "string", "enum": ["up", "down", "set"], "own": ["half", "double"]},
+        "level": {"type": "integer"},
+        "app": {"type": "string"},
+        "way": {"type": "string", "enum": ["up", "down"], "hidden": True}}},
+    {"name": "remember", "required": ["text"], "parameters": {
+        "text": {"type": "string", "len": 400},
+        "kind": {"type": "string", "enum": ["fact", "contact", "place", "show", "device", "rule"]},
+        "name": {"type": "string"}}},
+    {"name": "answer", "parameters": {"text": {"type": "string", "len": 2000}}, "required": ["text"]},
+    {"name": "ask", "parameters": {"question": {"type": "string", "len": 600}}, "required": ["question"]},
+    {"name": "audio_output", "parameters": {"device": {"type": "string"}}, "required": ["device"]},
+    {"name": "wifi_connect", "parameters": {"network": {"type": "string"}}, "required": ["network"]},
+    {"name": "app_control", "required": ["app", "action"], "parameters": {
+        "app": {"type": "string", "enum": ["youtube", "netflix", "spotify", "video player", "brave"]},
+        "action": {"type": "string", "enum": ACTION_NAMES},
+        "seconds": {"type": "integer", "max": 600},
+        "keys": {"type": "string"}}},
+    {"name": "window", "required": ["action"], "parameters": {
+        "action": {"type": "string", "enum": ["maximize", "minimize", "restore", "front", "move",
+        "identify"]},
+        "app": {"type": "string"},
+        "monitor": {"type": "integer", "max": 9}}},
+    *([ownlook.TOOL] if ownlook else []),
+    {"name": "dictate", "parameters": {}, "required": []},
+    {"name": "screen_task", "parameters": {"goal": {"type": "string", "len": 600}}, "required": ["goal"]},
+    {"name": "ignore", "parameters": {}, "required": []},
+    {"name": "jarvis_shutdown", "parameters": {}, "required": []},
+    {"name": "ai_ask", "required": ["prompt"], "parameters": {
+        "prompt": {"type": "string", "len": 1000}, "app": {"type": "string"}}},
+    {"name": "email_draft", "required": ["subject", "body"], "parameters": {
+        "to": {"type": "string"},
+        "name": {"type": "string"},
+        "subject": {"type": "string"},
+        "body": {"type": "string", "len": 2000},
+        "app": {"type": "string"}}},
+    {"name": "forget_rule", "parameters": {"about": {"type": "string"}}, "required": []},
+    {"name": "set_default", "required": ["kind", "app"], "parameters": {
+        "kind": {"type": "string", "enum": ["email", "ai", "search"]},
+        "app": {"type": "string"}}},
+    {"name": "start_second_brain", "parameters": {}, "required": []},
+    {"name": "stop_second_brain", "parameters": {}, "required": []},
+    {"name": "second_brain_ask", "parameters": {"text": {"type": "string", "len": 1000}}, "required": ["text"]},
+    {"name": "second_brain_do", "parameters": {"which": {"type": "integer", "max": 9}}, "required": []},
+    {"name": "second_brain_control", "required": ["action"], "parameters": {
+        "action": {"type": "string", "enum": ["pause", "resume", "search", "clear", "bring_back",
+        "show_me", "open_note", "note", "review", "tour", "presenter"]},
+        "text": {"type": "string", "len": 1000}}},
+    {"name": "add_task", "required": ["title"], "parameters": {
+        "title": {"type": "string", "len": 200},
+        "when": {"type": "string", "len": 80},
+        "minutes": {"type": "integer", "max": 600},
+        "priority": {"type": "string", "len": 4}}},
+    {"name": "keys", "required": ["keys"], "parameters": {
+        "keys": {"type": "string", "len": 40},
+        "times": {"type": "integer", "max": 10}}},
+    {"name": "playlist_song", "required": ["song", "list"], "parameters": {
+        "song": {"type": "string"},
+        "list": {"type": "string"},
+        "also": {"type": "string"},
+        "monitor": {"type": "integer", "max": 9}}},
+    {"name": "credit", "parameters": {"set": {"type": "string"}, "add": {"type": "string"}}, "required": []},
+    {"name": "appletv", "required": ["op"], "parameters": {
+        "op": {"type": "string", "enum": list(_ATV_OPS)},
+        "title": {"type": "string"},
+        "seconds": {"type": "integer", "max": 600}}},
+    {"name": "relay_control", "required": ["action"], "parameters": {
+        "action": {"type": "string", "enum": ["pause", "resume", "stop", "start", "status"]},
+        "minutes": {"type": "integer", "max": 10080}}},
 ]
 SPEC_BY_NAME = {s["name"]: s for s in SPECS}
 
-# Fixed actions whose "couldn't" gets one go with the screen agent (design note:
+# Fixed actions whose "couldn't" is handed to the small agent (design note:
 # "rather start solving for it"; rule 23: never "press play there"), and the words in
 # their messages that mean it couldn't, not "nothing to do" (isn't open / playing).
-SCREEN_FALLBACK = {"app_control", "media", "spotify_play", "spotify_resume", "netflix_open",
-                   "next_episode", "pick_video", "pick_song", "video", "youtube_play"}
+CAN_FAIL = {"app_control", "media", "spotify_play", "spotify_resume", "netflix_open", "next_episode"}
 _COULDNT = re.compile(r"\b(?:press|click) (?:play|it) there\b|\bcouldn't (?:start|pause|"
                       r"open|make|do|bring|turn|switch|change|set|skip|find netflix's)\b|"
                       r"\bdidn't (?:start|go|work|change|turn)\b", re.I)
 _NOTHING_TO_DO = re.compile(r"^I stopped\b|isn't open|not open|isn't playing|aren't on|"
                             r"isn't ready|didn't find|which one", re.I)
-# app_control can't do it, but a screen can: an action that app has no key for ("YouTube
-# has no quality"), no / an unknown shortcut, an exact speed in an app without one. Not a
-# forbidden key ("I won't press ctrl+w: it can close...") or "what speed?".
-_NO_SHORTCUT = re.compile(r"\bhas no (?!skip intro|next episode)|^Which shortcut\?|"
-                          r"^I can set an exact speed", re.I)
-
-
-def _screen_can(error: str, keys: str | None) -> bool:
-    if _NO_SHORTCUT.search(error):
-        return True
-    if not error.startswith("I won't press") or not keys:
-        return False
-    from .control import FORBIDDEN_KEYS, NAMED, BadKeys, parse_keys
-    try:
-        _, key = parse_keys(keys)
-    except BadKeys:
-        return False
-    if key in ("enter", "return"):
-        # Enter can send or submit, so no plain key press: the screen agent does it and
-        # asks for his OK first (design note: "Press enter." got "I won't").
-        return True
-    return key not in NAMED and key not in FORBIDDEN_KEYS   # a made-up key, not a banned one
 
 
 _MOVE_TARGET = {"spotify_play": "Spotify", "spotify_resume": "Spotify", "pick_song": "Spotify",
@@ -1564,11 +1043,10 @@ class Tools:
         from .guided import REFUSED, refuses
         if refuses(name, args):
             raise ToolError(REFUSED)             # his guided mic test runs: safe list only
-        monitor = args.pop("monitor", None) if name not in ("window", "window_ctl") else None
+        monitor = args.pop("monitor", None) if name != "window" else None
         plan = getattr(self, "_" + name)(**args)
-        if name in SCREEN_FALLBACK and plan.ask is None and not getattr(plan, "on_screen",
-                                                                       False):
-            plan.run = self._with_screen_fallback(plan.run, name, dict(args))
+        if name in CAN_FAIL and plan.ask is None:
+            plan.run = self._fail_if_couldnt(plan.run)
         if monitor and plan.ask is None:
             # "Play X on monitor 2" (design note): do it, then move the window that
             # came up to that screen.
@@ -1587,11 +1065,15 @@ class Tools:
                     # 00:51) moved Brave, which was in front while Spotify started.
                     try:
                         time.sleep(0.5)
-                        return out or (window("move", target, int(monitor), tabs=False) if own
-                                       else window("move", target, int(monitor)))
+                        # Whatever open said ("still loading"), a window that is there is moved.
+                        moved = (window("move", target, int(monitor), tabs=False) if own
+                                 else window("move", target, int(monitor)))
+                        return out or moved
                     except Exception as e:
+                        if out:
+                            return out       # no window of it: nothing else is moved for it
                         if own:
-                            return out or self._move_when_open(target, int(monitor), front, there)
+                            return self._move_when_open(target, int(monitor), front, there)
                         log.info("couldn't move %s by name (%s); moving the front window",
                                  target, e)
                 moved = move_front_to(int(monitor))
@@ -1731,14 +1213,14 @@ class Tools:
             f" The nearest is {near[0]}." if near else "")
 
     @staticmethod
-    def _launch_app(app: dict, stop=None) -> str | None:
+    def _launch_app(app: dict, stop=None, page: bool = True, new: bool = False) -> str | None:
         """Opens an app; one that is already running comes to the front instead. 2026-11-18
         15:28 ("when I asked it to open Brave, it didn't bring it to the foreground"):
         starting Brave again opens a second Brave window (rule 13 says never). Spotify
         started here: the box says "Starting Spotify" until its UI is drawn, then it comes
         to the front (design note; spotify.wait_opened)."""
         exe = _app_exe(app)
-        if exe:
+        if exe and not new:
             from .winfocus import app_windows, bring_up
             try:
                 wins = app_windows(exe)
@@ -1765,7 +1247,7 @@ class Tools:
         if exe == "spotify.exe":
             from . import spotify
             try:
-                return spotify.wait_opened(stop)
+                return spotify.wait_opened(stop, page=page)
             except spotify.Stopped:
                 return None
         return None
@@ -1892,42 +1374,8 @@ class Tools:
             self._browse(url)
         return Plan(f"YouTube search  ·  {query}", run)
 
-    def _youtube_play(self, query: str, newest: bool = False) -> Plan:
-        return self._video(query, newest)
-
-    @staticmethod
-    def _youtube_page(query: str) -> str:
-        """Where "open X on YouTube" goes: X's channel (its videos) when X is a channel,
-        else YouTube's search for X."""
-        try:
-            channel = _youtube_channel(query)
-        except Exception:
-            log.info("couldn't check whether %r is a channel", query, exc_info=True)
-            channel = None
-        return channel or f"https://www.youtube.com/results?search_query={_q(query)}"
-
-    def _youtube_open(self, query: str) -> Plan:
-        """"Open Think School on YouTube" (design note: Claude called it
-        open_app "YouTube ThinkSchool" and Jarvis just showed the YouTube tab): that
-        channel's videos, or the search when it isn't a channel."""
-        found: dict = {}
-
-        def prefetch() -> None:
-            found["url"] = self._youtube_page(query)
-
-        def run() -> None:
-            if "url" not in found:
-                prefetch()
-            log.info("YouTube: opening %s for %r", found["url"], query)
-            _note_list(query, found["url"])
-            self._browse(found["url"])
-        return Plan(f"YouTube  ·  {query}", run, prefetch)
-
-    def _video(self, query: str = "", newest: bool = False, vague: bool = False) -> Plan:
-        """A video the owner asked for: if a matching one is already open in Brave, go to
-        that tab and play it (2026-11-17: "play the sideman video" should go to the open
-        Sidemen tab). Several matches and none on screen: ask which. Nothing open: ask
-        when no video was named, else find it on YouTube."""
+    def _video(self, query: str = "", newest: bool = False) -> Plan:
+        """A video he named: the open tab that has it, else the first on YouTube."""
         from .browser import pick_tab, switch_and_play, video_tabs
         hits = [] if newest else video_tabs(query)
         if hits:
@@ -1936,80 +1384,9 @@ class Tools:
                 titles = [h["title"] for h in hits[:3]]
                 return self._ask("Which one: " + ", or ".join(titles) + "?")
             return Plan(f"▶  {hit['title']}", self._youtube_full(lambda: switch_and_play(hit)))
-        if vague or not query.strip():
-            who = f"{query.strip()} " if query.strip() else ""
-            return self._ask(f"Which {who}video? The latest one, or something specific?")
+        if not query.strip():
+            return self._ask("Which video? The latest one, or something specific?")
         return self._youtube_search_play(query, newest)
-
-    def _pick_video(self, n: int, tab: str = "", screen: bool = False,
-                    tabs: bool = False, query: str = "") -> Plan:
-        """A video by its place (design note: "Play the third video on this
-        list" means look at the page and click the third one). The eyes do the looking
-        (browser.pick_on_page). Something named to open ("open Think School on YouTube
-        and play the second video", 22:11): open it (channel or search), then pick from
-        that page. A named tab: its page. Words about the screen: the page in front.
-        Neither: a list page in front (search results, a channel) -> that list;
-        otherwise the Nth open YouTube tab; past the last tab, a YouTube page in front
-        -> its list."""
-        from . import browser, eyes
-        nth = browser.nth_word(n)
-        if n < 1:
-            raise ToolError("Which one?")
-        if query:
-            found: dict = {}
-
-            def prefetch() -> None:
-                found["url"] = self._youtube_page(query)
-
-            def run() -> str | None:
-                if "url" not in found:
-                    prefetch()
-                log.info("YouTube: opening %s for %r, then the %s video", found["url"],
-                         query, nth)
-                _note_list(query, found["url"])
-                self._browse(found["url"])
-                if not eyes.ready():
-                    return (f"I opened {query}. I need my eyes to pick the {nth} video, "
-                            "and they aren't on (Claude isn't ready).")
-                browser.wait_youtube_page()
-                return _failed_pick(browser.pick_on_page(n), query, nth)
-            return Plan(f"▶  {nth} video  ·  {query}", self._youtube_full(run), prefetch)
-        if tab:
-            hit = browser.tab_named(tab)
-            if hit is None:
-                raise ToolError(whichbrowser.text("I can't find a {} tab in Brave.").format(tab))
-            self._need_eyes()
-            return Plan(f"▶  {nth} video  ·  {hit['title']}",
-                        self._youtube_full(lambda: browser.pick_on_page(n, hit)))
-        page = None if tabs else browser.front_page()
-        url = page["url"] if page else ""
-        on_youtube = bool(url) and browser.is_youtube_page(url)
-        if not tabs and (screen or browser.is_youtube_list(url)):
-            if page is None:
-                raise ToolError(whichbrowser.text("Brave isn't open."))
-            if url and not on_youtube:
-                raise ToolError("That page isn't YouTube. I can only pick videos from "
-                                "YouTube pages.")
-            self._need_eyes()
-            return Plan(f"▶  {nth} video on the page", self._youtube_full(
-                lambda: _failed_pick(browser.pick_on_page(n), "", nth)))
-        hits = browser.video_tabs("")
-        if n <= len(hits):
-            hit = hits[n - 1]
-            return Plan(f"▶  {hit['title']}",
-                        self._youtube_full(lambda: browser.switch_and_play(hit)))
-        if not tabs and on_youtube and eyes.get() is not None:
-            return Plan(f"▶  {nth} video on the page",
-                        self._youtube_full(lambda: browser.pick_on_page(n)))
-        raise ToolError(f"There's no {nth} YouTube tab open." if hits else
-                        "No YouTube videos are open.")
-
-    @staticmethod
-    def _need_eyes() -> None:
-        from . import eyes
-        if not eyes.ready():
-            raise ToolError("I need my eyes to pick from the page, and they aren't on "
-                            "(Claude isn't ready).")
 
     def _youtube_search_play(self, query: str, newest: bool = False) -> Plan:
         found: dict = {}
@@ -2040,41 +1417,18 @@ class Tools:
                     self._youtube_full(run), prefetch)
 
     def _netflix_open(self, title: str) -> Plan:
-        if re.fullmatch(r"(?:the )?(?:next|agla|agle|aage ka) (?:episode|ep|one)",
-                        _plain(title)):
-            # "Agla episode laga do" -> netflix_open "next episode" (2026-11-18 probe):
-            # Netflix's next episode, not a search for those words.
+        """A link he saved himself; every other title is the small agent's, from Netflix's own search."""
+        if re.fullmatch(r"(?:the )?(?:next|agla|agle|aage ka) (?:episode|ep|one)", _plain(title)):
             return self._app_control("netflix", "next_episode")
-        from . import netflix_flow, profiles
-        def keep(run):
-            """It is "the show he watches" (for a plain "play Netflix") only once it plays."""
-            def kept():
-                save = getattr(getattr(self, "memory", None), "set_last_show", lambda name: None)
-                save("")
-                out = run()
-                if out is None:
-                    # The show, not the episode: next time it goes on where he is.
-                    save(re.sub(r"\W*\b(?:season|episode) \d+\b.*$", "", title, flags=re.I).strip())
-                return out
-            return kept
-        vid = netflix_flow.saved_id(self.memory, title)
-        if vid:
-            # A show played before (its id learned then): straight to its player, no
-            # search and no eyes (design note: "speed up the process").
-            # profiles.wrap: "Who's watching?" on the way picks his saved profile or asks.
-            return Plan(f"▶  Netflix  ·  {title}", profiles.wrap("netflix", self._then_full_screen(
-                keep(lambda: netflix_flow.play_id(vid, self._browse, cancel=self.cancel)))))
+        from . import netflix_flow
         saved = self.memory.show(title)
-        if saved and netflix_flow.id_of(saved):
-            saved = None              # a learned link of another title (an episode asked)
-        url = saved or f"https://www.netflix.com/search?q={_q(title)}"
-        from . import eyes
-        if saved or eyes.get() is None:
-            return Plan(f"▶  Netflix  ·  {title}", keep(lambda: self._browse(url)))
-        # With eyes: open the search, then look and click the show and Play (owner,
-        # 2026-11-17: "play Netflix" must actually play; Netflix's page can't be read).
-        return Plan(f"▶  Netflix  ·  {title}", profiles.wrap("netflix", self._then_full_screen(
-            keep(lambda: self._netflix_find_and_play(title, url)))))
+        if saved and not netflix_flow.id_of(saved):
+            return Plan(f"▶  Netflix  ·  {title}", lambda: self._browse(saved))
+
+        def run() -> str:
+            self._browse(f"https://www.netflix.com/search?q={_q(title)}")
+            return Failed(f"Netflix's search for {title} is open. It isn't played yet.")
+        return Plan(f"▶  Netflix  ·  {title}", run)
 
     def _credit(self, set: str | None = None, add: str | None = None) -> Plan:
         """The owner's Claude credit (design note: warn when $2-3 is left). "My
@@ -2148,117 +1502,6 @@ class Tools:
             return out
         return wrapped
 
-    def _netflix_find_and_play(self, title: str, url: str) -> str | None:
-        from . import eyes, netflix_flow, profiles
-        from .browser import netflix_picker_ok, netflix_playing, netflix_window, netflix_page_ok
-        began = time.monotonic()
-        cancel = getattr(self, "cancel", None)
-        # Run again after a profile pick (jarvis.profiles): the search already in front
-        # is used, no second tab.
-        if not (profiles.is_on() and netflix_flow.showing_search(title)):
-            self._browse(url)
-        hwnd = netflix_window(wait_s=6.0)
-        if hwnd is None:
-            return f"Opened Netflix's search for {title}. Pick it there."
-        for _ in range(15):                   # the address turns to the search first
-            if netflix_flow.showing_search(title) or self._netflix_stopped() or \
-                    time.monotonic() > began + 7.5:
-                break
-            time.sleep(0.1)
-        # "Who's watching?" first, by the free OCR look (2026-11-22 13:06: the eyes were
-        # paid only to say PROFILE): his saved profile is clicked, else he is asked.
-        # Up to 2 s more for a late picker; a page showing Netflix's own menu ends the
-        # look at once (profiles.Look.loaded), so a normal search waits ~0.2 s. A picker
-        # OCR saw but couldn't click by itself: the eyes click his saved one
-        # (profiles.handle, 2026-11-27).
-        gate = profiles.handle("netflix", hwnd=hwnd, wait_s=PICKER_LOOK_S,
-                               page_ok=netflix_picker_ok)
-        if gate is not None:
-            if not isinstance(gate, profiles.Picked) or not netflix_flow.showing_search(title):
-                return gate
-            began = time.monotonic()          # the results load after the pick
-        if self._netflix_stopped():
-            return f"I stopped. Netflix's search for {title} is open."
-        from . import progress
-        progress.say("Looking at the screen", f"Netflix: finding {title}")
-        notes = netflix_flow.IdNotes(netflix_page_ok, stop_on_details=True)
-        # The free OCR look first; the paid eyes (4 to 6 s a turn) only when it can't.
-        got = netflix_flow.open_result(hwnd, title, notes, cancel=cancel)
-        if got == "gate":
-            gate = profiles.handle("netflix", hwnd=hwnd, seen=True, page_ok=netflix_picker_ok)
-            if gate is not None:
-                return gate
-        if self._netflix_stopped():
-            if notes.found and netflix_flow.title_matches(title, notes.titles.get(notes.found, "")):
-                netflix_flow.learn(getattr(self, "memory", None), title, notes)
-            return f"I stopped. Netflix's search for {title} is open."
-        if got == "opened":
-            netflix_flow.learn(getattr(self, "memory", None), title, notes)
-            log.info("netflix: %r found by OCR as %s in %.1f s", title, notes.found,
-                     time.monotonic() - began)
-            return netflix_flow.play_id(notes.found, self._browse, cancel=cancel)
-        if got == "watch":
-            return netflix_flow.resume(netflix_flow.DESKTOP.window(hwnd),
-                                       netflix_flow.AUTOPLAY_WAIT_S, cancel=cancel)
-        # The eyes only find the title and open it (2026-11-27: Brooklyn Nine-Nine at 19:31
-        # and 23:09: they opened it, then scrolled 12 s+ until he stopped them). Its
-        # details (?jbv=<id>) end the eyes at once (IdNotes.stop_on_details), and Jarvis
-        # opens netflix.com/watch/<id> itself (where he left off, checked, full screen),
-        # and remembers the id, so the next "play <title>" goes straight there. Bounded:
-        # netflix_flow.FIND_S.
-        job = (f'This is Netflix\'s search page. Find "{title}" in the results and click '
-               "its picture once to open it; if a Play or Resume button then shows for it, "
-               "press it. Look only at the results already on the page (scroll down at "
-               "most twice). If it isn't there, answer NOT_FOUND.")
-        notes.deadline = began + netflix_flow.FIND_S
-        res = eyes.get().run(job, hwnd, page_ok=notes)
-        log.info("eyes: Netflix %r -> ok=%s said=%s stopped=%r reached=%r steps=%d "
-                 "actions=%s cost=$%.4f", title, res.ok, res.said, res.stopped,
-                 getattr(res, "reached", ""), res.steps, res.actions, eyes.get().cost_usd())
-        memory = getattr(self, "memory", None)
-        if res.ok and netflix_playing(wait_s=4.0):
-            netflix_flow.learn(memory, title, notes)
-            return None
-        if res.said == "PROFILE":
-            # OCR didn't see the picker the eyes saw (2026-11-23 22:32): the eyes click
-            # his saved profile, else he's asked which (design note).
-            got = profiles.handle("netflix", hwnd=hwnd, seen=True, page_ok=netflix_picker_ok)
-            if got is not None:
-                return got
-            return "Netflix is asking who's watching. Pick your profile, then ask me again."
-        vid = notes.found or notes._note(hwnd)       # its details may open after the last look
-        by_him = res.stopped in ("stopped by the stop word", "another window came to the front")
-        if vid and not by_him and not self._netflix_stopped():
-            # The eyes opened the title: its player, by its id (where he left off).
-            netflix_flow.learn(memory, title, notes)
-            log.info("netflix: %r opened as details %s; playing watch/%s", title, vid, vid)
-            return netflix_flow.play_id(vid, self._browse, cancel=self.cancel)
-        if vid and netflix_flow.title_matches(title, notes.titles.get(vid, "")):
-            netflix_flow.learn(memory, title, notes)      # stopped, but the right one was open
-        if res.said == "NOT_FOUND":
-            return Failed(f"I couldn't find {title} on Netflix. The search is open.",
-                          [f"opened Netflix's search for {title!r}; the eyes looked at the "
-                           "results and none matched"])
-        if res.stopped == "took too long":
-            # The results are in front of him: he picks, or says another name (the words
-            # "Netflix" and "which show" let jarvis.answers fill his answer in).
-            return Question(f"I couldn't spot {title} in {netflix_flow.FIND_S:.0f} seconds. "
-                            "Netflix's results are open: click yours there. "
-                            "Which show should I play?")
-        if res.stopped:
-            return f"I stopped ({res.stopped}). Netflix's search for {title} is open."
-        return Failed(f"I couldn't start {title}. Netflix's search for it is open.",
-                      [f"opened Netflix's search for {title!r} and clicked, but it did "
-                       "not start"], "not_started")
-
-    def _netflix_stopped(self) -> bool:
-        """The stop word ("terminate") or his own click/key stopped the command."""
-        c = getattr(self, "cancel", None)
-        try:
-            return c is not None and bool(c.is_set())
-        except Exception:
-            return False
-
     def _spotify_play(self, query: str, kind: str = "track", count: int = 0) -> Plan:
         from .playlists import spell
         query = spell(query)                     # "Seedhe Maut" (design note)
@@ -2280,12 +1523,7 @@ class Tools:
                 return None
             except Exception as e:
                 log.warning("spotify play failed: %s", e)
-                job = (f'This is the Spotify app, which should show search results for '
-                       f'"{query}". Start playing the best match: click the green play '
-                       "button on the top result (move the mouse over it first if the "
-                       "button isn't showing), or double-click the song. If nothing "
-                       "matches, answer NOT_FOUND.")
-                return _spotify_eyes(job, query, [f"Spotify's search for {query!r} "
+                return _spotify_failed([f"Spotify's search for {query!r} "
                                                   f"(kind {kind}): {e}"])
             return None
         return Plan(f"♫  Spotify  ·  {query}", run)
@@ -2324,12 +1562,7 @@ class Tools:
             except Exception as e:
                 log.warning("spotify top songs failed: %s", e)
                 tried.append(f"Spotify's own buttons: {e}")
-            job = (f'This is the Spotify app. Find the artist "{artist}": the search page '
-                   "should show them; click the artist's own result (the round picture "
-                   "or name marked Artist) to open their page. Then, under Popular, "
-                   "hover the first song and click its play button. Click nothing else. "
-                   "If there is no such artist, answer NOT_FOUND.")
-            return _spotify_eyes(job, f"{artist}'s top songs", tried)
+            return _spotify_failed(tried)
         return Plan(f"♫  Spotify  ·  {artist}'s top {count} songs", run)
 
     def _spotify_liked(self) -> Plan:
@@ -2344,51 +1577,9 @@ class Tools:
                 return None
             except Exception as e:
                 log.warning("spotify liked songs failed: %s", e)
-                job = ("This is the Spotify app, showing the user's Liked Songs. Start "
-                       "playing it: click the big green play button at the top of the "
-                       "Liked Songs page, under its title. Click nothing else.")
-                return _spotify_eyes(job, "your Liked Songs")
+                return _spotify_failed()
             return None
         return Plan("♫  Spotify  ·  Liked Songs", run)
-
-    def _pick_song(self, n: int, list: str = "") -> Plan:  # noqa: A002 (the arg's name)
-        """"Play the third song on the list" in Spotify: the Nth row of the song list on
-        its page, by the row's own Play button; checked that Spotify plays. No song list
-        (Home's tiles), too few rows or no start: the eyes at once (design note
-        10:59: "it needs eyes to be used slightly earlier in this particular type of
-        command")."""
-        from .browser import nth_word
-        n = max(1, int(n))
-        word = nth_word(n)
-        named = " ".join(str(list or "").split())
-
-        def run() -> str | None:
-            from . import spotify
-            from .media import shared
-            spotify.bind_stop(self.cancel)
-            try:
-                spotify.play_nth(n, named or None)
-                end = time.monotonic() + 3.0
-                while time.monotonic() < end:
-                    if any(s.playing for s in shared().sessions() if s.matches("spotify")):
-                        return None
-                    time.sleep(0.3)
-                log.info("spotify: song %d didn't start; the eyes look", n)
-            except spotify.Stopped:
-                return None
-            except LookupError as e:
-                log.info("spotify: %s; the eyes look for the %s song", e, word)
-            except Exception as e:
-                log.warning("spotify pick failed: %s", e)
-            where = (f"First open {named} from Your Library on the left (one click on "
-                     "it). Then play" if named else "Play")
-            job = (f"This is the Spotify app. {where} the {word} song in the list of songs, "
-                   f"counting from the top of the list. {NTH_ROW_RULE} If there is no such "
-                   "list of songs, answer NOT_FOUND. Click nothing else.")
-            return _spotify_eyes(job, f"the {word} song" + (f" of {named}" if named else ""),
-                                 guard=named or True)
-        return Plan(f"♫  Spotify  ·  the {word} song" + (f"  ·  {named}" if named else ""),
-                    run)
 
     def _playlist_song(self, song: str, list: str, also: str = "") -> Plan:  # noqa: A002
         """A named song from his Liked Songs or a playlist of his (design note:
@@ -2440,9 +1631,7 @@ class Tools:
                 return None
             except Exception as e:
                 log.warning("spotify resume failed: %s", e)
-                job = ("This is the Spotify app. Make the music play: click the round Play "
-                       "button in the player bar at the bottom. Click nothing else.")
-                return _spotify_eyes(job, "Spotify")
+                return _spotify_failed()
             return None
         return Plan("♫  Spotify  ·  play", run)
 
@@ -2665,55 +1854,22 @@ class Tools:
                               "button.", reason="not_played")
             return Plan(f"WhatsApp  ·  {contact}", by_name)
 
-        if voice_note and web and self._screen_ready():
-            # "Play the voice note from Ankit" (2026-11-18 15:19: dropped, then only the
-            # chat opened): his chat, then its newest voice note, because he asked for it
-            # (WhatsApp's own player; Jarvis reads nothing out). Clicks only: the
-            # "open_chat" grant never types a message or sends.
+        if not number or voice_note:
+            # WhatsApp's own search finds the person, and the note's play button is on the page: the small agent's.
             digits = phone_digits(number) if number else None
 
-            def play_note() -> object:
+            def show() -> str:
                 open_whatsapp(digits)
-                if self.cancel is not None and self.cancel.wait(3.0 if digits else 2.5):
-                    return None
-                find = "" if digits else (
-                    f"click the search box at the top of the chat list, type {contact}, "
-                    f"click {contact}'s chat in the results, then ")
-                goal = (f"In WhatsApp, {find}in the chat with {contact}, click the play "
-                        "button of the newest voice note (the lowest one in the chat). "
-                        "Never type in the message box and never send anything.")
-                grant = {"kind": "open_chat", "to": contact, "host": "web.whatsapp.com"}
-                return self._run_screen(goal, "whatsapp", [grant])
-            return Plan(f"WhatsApp  ·  {contact}  ·  voice note", play_note)
-        if not number and web and self._screen_ready():
-            # No saved number: WhatsApp's own search finds the person (design note
-            # 14:42: "It doesn't have to remember these numbers. You can just search on
-            # WhatsApp and then find the person"). The agent may only search and click
-            # the chat (an "open_chat" grant): it never types a message or sends.
-            def find_chat() -> object:
-                open_whatsapp()
-                if self.cancel is not None and self.cancel.wait(2.5):
-                    return None
-                goal = (f"In WhatsApp, open the chat with {contact}: click the search box "
-                        f"at the top of the chat list, type {contact}, then click "
-                        f"{contact}'s chat in the results. Never type in the message box "
-                        "and never send anything.")
-                grant = {"kind": "open_chat", "to": contact, "host": "web.whatsapp.com"}
-                return self._run_screen(goal, "whatsapp", [grant])
-            return Plan(f"WhatsApp  ·  {contact}", find_chat)
-        if not number:
-            def run() -> str:
-                open_whatsapp()
-                return (f"I don't have {contact}'s number, so I opened WhatsApp. Say "
-                        f"\"remember {contact}'s number is …\" and next time I'll open the chat.")
-            return Plan("Opening WhatsApp", run)
+                return Failed(f"WhatsApp is open, but {contact}'s " +
+                              ("voice note isn't played yet." if voice_note else "chat isn't: I don't have the number."))
+            return Plan(f"WhatsApp  ·  {contact}", show)
         digits = re.sub(r"\D", "", number)
         if len(digits) == 10:
             digits = self.cfg["general"].get("country_code", "91") + digits
         return Plan(f"WhatsApp  ·  {contact}", lambda: open_whatsapp(digits))
 
     def _chats(self):
-        """What opens a chat by its name on the page's own controls (control_chat): while control mode works on a
+        """What opens a chat by its name on the page's own controls: while control mode works on a
         request, where no picture of a chat may go out, so the screen agent can't. None: the usual way."""
         from . import eyes
         return self.chat_by_name if self.chat_by_name is not None and eyes.rule_now() is not None else None
@@ -2811,8 +1967,7 @@ class Tools:
                     return play_session(ms, pick)
                 return play_checked(ms, pick, stop=self.cancel)
             if pick.browser and pick.site == "netflix":
-                from . import profiles               # "Who's watching?" on the way
-                play_it = profiles.wrap("netflix", self._then_full_screen(play_it))
+                play_it = self._then_full_screen(play_it)
             elif pick.browser and pick.site in ("prime video", "hotstar"):
                 # Prime Video and JioHotstar that Jarvis starts go full screen too (rule
                 # 53, design note item 5; browser.player_full_screen checks first).
@@ -2864,117 +2019,38 @@ class Tools:
         if w in ("netflix",):
             return self._netflix_play()
         if w in ("youtube", "video", "the video"):
-            return self._video("", vague=True)
+            return self._video()
         if w in ("prime", "prime video", "amazon prime", "amazon prime video", "hotstar",
                  "jiohotstar", "jio hotstar"):
-            # Prime Video / JioHotstar with no player listed (2026-11-21, like Netflix):
-            # its player page clicked, a title page's own Play pressed (OCR-checked), or
-            # "Which show?" (jarvis.streaming_flow).
-            from . import streaming_flow
-            return streaming_flow.resume_plan(self, "hotstar" if "hotstar" in w else "prime")
+            url, name = ("https://www.hotstar.com", "JioHotstar") if "hotstar" in w else ("https://www.primevideo.com", "Prime Video")
+
+            def show():                       # the site's open tab, else a new one
+                self._browse(url)
+                return Failed(f"{name} is open, but nothing plays yet.")
+            return Plan(f"▶  {name}", show)
         return Plan("", lambda: f"{want.title()} isn't open." if want
                     else "Nothing is paused right now.")
 
     def _netflix_play(self) -> Plan:
-        """"Play Netflix" when Windows lists no Netflix player (design note: it
-        only opened the tab). Netflix on a show: start it. On the home page, a title's
-        details or search: bring it up and ask which show. Not open: open it and ask.
-        (A Netflix player Windows does list is played by _media before this.)
-        Nothing on screen changes until the action runs: a Netflix tab in the background
-        is only switched to then (so "terminate" and dry runs leave Brave alone).
-        2026-11-21 (netflix_flow, owner: "you know the 2-3 states Netflix is in"): a
-        show's player page is clicked in its centre, checked, before the eyes; a title's
-        details page (/title/<id>, ?jbv=<id>) opens that title's player; a profile,
-        sign-in or account page is never clicked."""
-        from . import netflix_flow, profiles
-        from .browser import active_url, netflix_page, netflix_resume, netflix_tab
+        """"Play Netflix" when Windows lists no Netflix player: an open player page's own play button. Every other page
+        is brought up, or Netflix opened, and the small agent goes on from there."""
+        from . import netflix_flow
+        from .browser import netflix_page, netflix_tab
         from .winfocus import bring_to_front
-        found = netflix_tab()
-
-        def blocked(w, url):
-            # The profile picker (2026-11-22): his saved profile (OCR, else the eyes:
-            # its address says it's the picker, profiles.handle), or "Which profile?".
-            if profiles.picker_url("netflix", url):
-                from .browser import netflix_picker_ok
-                got = profiles.handle("netflix", w, seen=True, page_ok=netflix_picker_ok,
-                                      url=url)
-                if got is not None:
-                    return got
-            return netflix_flow.blocked_message(url)
-
-        def look(w):
-            # /browse and /search can show "Who's watching?" too: the free OCR look (the
-            # eyes only when OCR saw it but couldn't click his saved one itself).
-            from .browser import netflix_picker_ok
-            return profiles.handle("netflix", w, wait_s=0.0, page_ok=netflix_picker_ok)
-        if found is None:
-            # No Netflix tab: the show that last played, when there is one (2026-12-25:
-            # 4 "play Netflix" asked, all 3 answers were the same show).
-            show = getattr(getattr(self, "memory", None), "last_show", str)()
-            if show and isinstance(show, str):
-                again = self._netflix_open(show)
-
-                def carry_on():
-                    out = again.run()
-                    return f"{show}. For another: play <name> on Netflix." if out is None else out
-                return Plan(again.label, carry_on)
-            return Plan("Netflix", lambda: None, ask="Which show?",
-                        before_ask=lambda: self._browse("https://www.netflix.com/browse"))
-        win, tab = found
-        if tab is None:                       # it's the tab showing: readable as it is
-            url = active_url(win)
-            p = netflix_flow.page(url)
-            if p.kind == "watch":
-                return Plan("▶  Netflix", profiles.wrap("netflix", self._then_full_screen(
-                    lambda: netflix_resume(win, cancel=self.cancel))))
-            if p.kind == "details":
-                return Plan("▶  Netflix", profiles.wrap("netflix", self._then_full_screen(
-                    lambda: netflix_flow.play_id(p.id, self._browse, cancel=self.cancel))))
-            if p.kind == "never":
-                def say_blocked():
-                    bring_to_front(win.NativeWindowHandle)
-                    # The address now, not at plan time: after his answer (a run again)
-                    # the picker is gone and Netflix is on its home.
-                    now = active_url(win) or url
-                    if netflix_flow.page(now).kind != "never":
-                        return Question("Which show?")
-                    got = blocked(win, now)
-                    # His profile picked: Netflix goes on to its home, so "Which show?".
-                    return Question("Which show?") if isinstance(got, profiles.Picked) else got
-                return Plan("Netflix", profiles.wrap("netflix", say_blocked))
-            def which_show():
-                # Netflix's /browse is also its "Who's watching?" page (2026-11-23 22:31:
-                # "Which show?" was asked on the picker and his "profile three" went
-                # nowhere): his profile first (free OCR look), then "Which show?".
-                bring_to_front(win.NativeWindowHandle)
-                got = look(win)
-                if got is not None and not isinstance(got, profiles.Picked):
-                    return got
-                log.info("Netflix is open on %r, not a show; asking which", url[:40])
-                return Question("Which show?")
-            return Plan("Netflix", profiles.wrap("netflix", which_show))
-        wait_s = netflix_flow.wait_after_switch(tab)
 
         def run():
-            page = netflix_page(found)        # switches to the tab, reads its address
+            found = netflix_tab()
+            page = netflix_page(found) if found else None        # switches to the tab, reads its address
             if page is None:
-                return "Netflix isn't open any more."
-            w, url = page
-            p = netflix_flow.page(url)
-            if p.kind == "watch":
-                return netflix_resume(w, wait_s=wait_s, cancel=self.cancel)
-            if p.kind == "details":
-                return netflix_flow.play_id(p.id, self._browse, cancel=self.cancel)
-            bring_to_front(w.NativeWindowHandle)
-            if p.kind == "never":
-                got = blocked(w, url)
-                return Question("Which show?") if isinstance(got, profiles.Picked) else got
-            got = look(w)                                         # /browse = the picker too
-            if got is not None and not isinstance(got, profiles.Picked):
-                return got
-            log.info("Netflix is open on %r, not a show; asking which", url[:40])
-            return Question("Which show?")
-        return Plan("▶  Netflix", profiles.wrap("netflix", self._then_full_screen(run)))
+                self._browse("https://www.netflix.com/browse")
+                return Failed("Netflix opens now. Nothing plays yet: go on with the first title in its Continue Watching row, "
+                              "and ask which show only when it has none.")
+            if netflix_flow.page(page[1]).kind == "watch":
+                wait_s = netflix_flow.wait_after_switch(found[1]) if found[1] is not None else 0.0
+                return netflix_flow.resume(page[0], wait_s=wait_s, cancel=self.cancel)
+            bring_to_front(page[0].NativeWindowHandle)
+            return Failed("Netflix is open, but nothing plays yet.")
+        return Plan("▶  Netflix", self._then_full_screen(run))
 
     ducker = None        # set by the app: jarvis.duck.Ducker (an app's own volume)
 
@@ -3368,15 +2444,8 @@ class Tools:
             app = pick_app(app, action)
             what = describe(app, action, seconds, keys)
         except BadKeys as e:
-            if self._screen_ready() and _screen_can(str(e), keys):
-                # No shortcut for it ("YouTube has no quality", a made-up key): the screen
-                # agent does it with the app's own menus instead (design note: "start
-                # solving for it").
-                goal = self.heard or self._goal_for("app_control", {
-                    "app": app, "action": action, "seconds": seconds, "keys": keys})
-                log.info("no shortcut (%s); on screen instead: %r", e, goal)
-                return self._screen_task(goal, app)
-            raise ToolError(str(e))
+            # No shortcut for it ("YouTube has no quality"): the small agent uses the app's own menus.
+            return Plan(f"{app}  ·  {str(action).replace('_', ' ')}", lambda said=str(e): Failed(said))
 
         def run() -> str | None:
             try:
@@ -3384,8 +2453,7 @@ class Tools:
             except (RuntimeError, BadKeys) as e:
                 return str(e)
         if action == "like":
-            # A like changes his account: the easier tier, only after "allowed, allowed"
-            # (design note).
+            # A like goes on his order (owner, 29 Dec 2026); the question is for app._at_once.
             question = f"Like what's playing in {app_name(app)}?"
             if app == "spotify":
                 # Never an Alt key to Spotify (it hides the whole app from accessibility,
@@ -3395,11 +2463,10 @@ class Tools:
                     from .mediaextra import _real_spotify_like
                     got = _real_spotify_like()
                     return {"liked": "Liked it on Spotify.",
-                            "already": "You already like this song.",
-                            "no_spotify": "Spotify isn't open."}.get(
-                        got, "I couldn't find Spotify's like button.")
+                            "already": "You already like this song."}.get(got) or Failed(
+                        "Spotify isn't open." if got == "no_spotify" else "I couldn't find Spotify's like button.")
             return Plan(f"{app_name(app)}  ·  {what}",
-                        lambda: Confirm(question, run, "like"))
+                        lambda: Confirm(question, run, "like", at_once=True))
         return Plan(f"{app_name(app)}  ·  {what}", run)
 
     show_screens = None          # set by the app: shows each screen's number
@@ -3440,39 +2507,8 @@ class Tools:
     # work reuses jarvis.wincontrol (tab select / bring up / full screen / checked key
     # presses / the close Confirm and its refusals).
 
-    def _search_address(self, query: str) -> str:
-        from . import defaults
-        engine = defaults.get("search", getattr(self, "cfg", None) or {})
-        return SEARCH_URLS.get(engine, SEARCH_URLS["google"]).format(_q(query))
-
     def _new_tab(self, url: str) -> None:
         self._browse_how(url)                        # no title, no reuse: a fresh tab
-
-    def _browser(self, op: str, tab_id: str = "", url: str = "", query: str = "",
-                 snap: str = "") -> Plan:
-        from . import livestate
-        what = tab_id or query or url or "this tab"
-        words = {"switch": "Tab", "close": "Close tab", "navigate": "Go to",
-                 "reload": "Reload", "back": "Back", "forward": "Forward",
-                 "full_screen": "Full screen", "new_tab": "New tab"}[op]
-        if op in ("navigate", "new_tab"):
-            what = url or query or "page"
-        label = f"{whichbrowser.text('Brave')}  ·  {words}  ·  {what}"
-
-        def run():
-            return livestate.browser_op(op, tab_id, url, query, snap,
-                                        opener=self._new_tab,
-                                        search_url=self._search_address)
-        return Plan(label, run)
-
-    def _window_ctl(self, op: str, window_id: str = "", monitor: int | None = None,
-                    snap: str = "") -> Plan:
-        from . import livestate
-        words = {"focus": "Bring up", "close": "Close", "minimize": "Minimize",
-                 "maximize": "Maximize", "restore": "Restore", "move": "Move"}[op]
-        where = f" to screen {monitor}" if op == "move" and monitor else ""
-        return Plan(f"{words}  ·  {window_id or 'this window'}{where}",
-                    lambda: livestate.window_op(op, window_id, monitor, snap))
 
     def _keys(self, keys: str, times: int | None = None) -> Plan:
         from . import livestate, wincontrol
@@ -3650,7 +2686,7 @@ class Tools:
             if self.set_theme is None:
                 return "I can't change the look from here."
             now = self.set_theme(name)
-            return f"Switched to the {'Sui' if now == 'sui' else 'glass'} theme."
+            return f"Switched to the {'Sui' if now == 'sui' else now} theme."
         return Plan(f"Theme  ·  {name}", run)
 
     # ---- the screen agent (jarvis.agent; design note: "anything that's not on
@@ -3674,12 +2710,6 @@ class Tools:
     # ([telegram_link] unrestricted, design note), else None. Set by apphooks only.
     typed = None
     agent_report: dict | None = None   # the last screen task, for the command log
-
-    def _may_delete(self, goal: str, ignore: str = "") -> bool:
-        """Deleting is OK'd for this command and is the goal's only hard-tier part."""
-        from . import agent
-        return bool(self.delete_allowed) and agent.delete_only(goal, ignore=ignore,
-                                                               screen=True)
 
     def _hard_ok(self, goal: str, ignore: str = "") -> bool:
         """Every hard-tier part of a screen goal is one this Telegram command may do:
@@ -3736,82 +2766,27 @@ class Tools:
         return bool(self.screen_allowed and eyes.get() is not None
                     and (self.cfg.get("agent") or {}).get("enabled", True))
 
-    def _screen_task(self, goal: str, app: str | None = None, message: str | None = None,
-                     to: str | None = None) -> Plan:
-        """Anything off the fixed list, done on screen by the agent. Hard-tier goals are
-        refused here too; easier-tier ones (a chat message, a setting, a like, closing,
-        signing in) ask for "allowed, allowed" before anything happens."""
+    def _screen_task(self, goal: str) -> Plan:
+        """What only a typed "allowed, allowed" opens (Telegram: deleting, sending an email, a typed password), done on
+        screen by the older agent, which knows that OK. Everything else is the small agent's (jarvis.small)."""
         from . import agent
-        goal = " ".join(str(goal).split())
-        message = " ".join(str(message or "").split()) or None
-        to = " ".join(str(to or "").split()) or None
-        goal = self._his_goal(goal, message or "")
-        if not message and self._is_front(app) and settings_page(goal) is not None:
-            app = "settings"                 # Windows Settings, not the window in front
-        copied = copied_text(message)
-        if copied is not None:
-            # "Send her the latest text that was copied on Wispr Flow" (2026-11-18 19:21:
-            # those words became the message): the copied text itself, shown in the
-            # question so he confirms the real words.
-            if not copied:
-                return self._ask("Nothing is copied right now. What should I send?")
-            limit = int(self.cfg.get("agent", {}).get("max_message_chars", 300)) \
-                if isinstance(getattr(self, "cfg", None), dict) else 300
-            if len(copied) > limit:
-                return Plan("On screen  ·  copied text", lambda: (
-                    f"The copied text is too long to send this way ({len(copied)} "
-                    f"characters, at most {limit})."))
-            log.info("screen task: %r is the copied text (%d characters)", message,
-                     len(copied))
-            message = copied
-            goal = f'Send "{copied}" to {to or "them"}' + (f" on {app}" if app else "")
+        goal = self._his_goal(" ".join(str(goal).split()))
         label = f"On screen  ·  {goal}"           # whole: the box grows (a design rule)
-        hard = agent.hard_request(goal, ignore=message or "", screen=True)
-        if hard and self._hard_ok(goal, message or ""):
+        hard = agent.hard_request(goal, screen=True)
+        if hard and self._hard_ok(goal):
             hard = None                     # OK'd from Telegram: _run_screen grants it
-        elif not hard and self.remote and not self._hard_ok(goal, message or ""):
+        elif not hard and self.remote and not self._hard_ok(goal):
             hard = "money"                  # card / CVV / UPI words from Telegram
         if hard:
             log.info("screen task %r is hard tier (%s): refused", goal, hard)
-            plan = Plan(label, lambda: agent.HARD_MSG)
-        elif not message and chat_target(goal, app):
-            # 2026-11-18: "text Rohan" went straight to the agent with nothing to say.
-            who = to or chat_target(goal, app)
-            plan = self._ask(f"What should I say to {who}?")
-        elif message and not to:
-            # The send is checked against the person it's for (review 2026-11-18), so a
-            # message with nobody named asks who first.
-            plan = Plan(label, lambda: None, ask="Who should I send it to?")
-        elif message:
-            where = self._app_label(app)
-            # A saved number under a fuller name: the question says whose chat it is, so
-            # "allowed, allowed" is for that person (2026-12-22).
-            saved = self.memory.contact_name(to) if where == " on WhatsApp" else None
-            who = saved if isinstance(saved, str) and len(saved.split()) > len(to.split()) \
-                else to
-            question = f'Send "{message}" to {who}{where}?'
-
-            def ask_send() -> Confirm:
-                # Bound now, as he's asked: the window in front and its page (when no
-                # app is named), the exact words and the person (review 2026-11-18).
-                grant = dict({"kind": "send", "text": message, "to": to}, **self._bind(app))
-                return Confirm(question, lambda: self._send_message(goal, app, message, to,
-                                                                    grant), "send")
-            plan = Plan(label, ask_send)
-        elif agent.easy_request(goal) and not self.remote:
-            plan = Plan(label, lambda: self._ask_first(goal, app))
-        else:
-            plan = Plan(label, lambda: self._run_screen(goal, app))
-        plan.on_screen = True                 # never wrapped in a second screen try
-        return plan
+            return Plan(label, lambda: agent.HARD_MSG)
+        if agent.easy_request(goal) and not self.remote:
+            return Plan(label, lambda: self._ask_first(goal, None))
+        return Plan(label, lambda: self._run_screen(goal, None))
 
     # The words for "the window in front" (no app named).
     _FRONT = ("", "it", "this", "screen", "window", "front", "this window", "current",
               "the window")
-
-    @classmethod
-    def _is_front(cls, app: str | None) -> bool:
-        return re.sub(r"[^a-z ]", "", str(app or "").lower()).strip() in cls._FRONT
 
     @staticmethod
     def _open_settings(page: str) -> None:
@@ -3856,42 +2831,6 @@ class Tools:
         if not hwnd or d.is_shell(hwnd):
             return 0, ""
         return int(hwnd), agent.page_host(d.url(hwnd))
-
-    @staticmethod
-    def _app_label(app: str | None) -> str:
-        a = str(app or "").strip()
-        if not a or a.lower() in ("it", "this", "screen", "window", "front"):
-            return ""
-        return " on " + {"whatsapp": "WhatsApp", "instagram": "Instagram",
-                         "telegram": "Telegram", "discord": "Discord", "slack": "Slack",
-                         "teams": "Teams"}.get(a.lower(), a)
-
-    def _send_message(self, goal: str, app: str | None, message: str, to: str | None,
-                      grant: dict) -> object:
-        """After "allowed, allowed": a saved WhatsApp contact's chat is opened directly
-        (an empty message box), then the agent types exactly `message` and sends it."""
-        app_l = str(app or "").lower()
-        number = self.memory.contact(to) if to and "whatsapp" in (app_l or goal.lower()) \
-            else None
-        if to and "whatsapp" in (app_l or goal.lower()) and self._chats() is not None:
-            got = self._whatsapp_open(to).run()
-            return got if isinstance(got, (Failed, Question)) else Failed(
-                f"{got or 'The chat is open.'} The message isn't written yet: type it in the message box, then send "
-                "it.", reason="not_sent")
-        if number:
-            self._whatsapp_open(to).run()
-            if self.cancel is not None and self.cancel.wait(3.0):
-                return None
-            window = None                       # the chat that just opened, in front
-            goal = (f'In the open WhatsApp chat with {to}, type exactly "{message}" and '
-                    f"send it. ({goal})")
-            # Jarvis opened this person's chat by the saved number: proof of who it's
-            # for (the agent checks it before typing and sending).
-            opened = {k: v for k, v in grant.items() if k not in ("hwnd", "host")}
-            # Not if he used the PC meanwhile (control mode): another chat may be in front.
-            from . import progress
-            return self._run_screen(goal, window, [dict(opened, opened=not progress.hold())])
-        return self._run_screen(goal, app, [grant])
 
     def _run_screen(self, goal: str, app: str | None = None,
                     grants: list | None = None) -> object:
@@ -4075,81 +3014,16 @@ class Tools:
             return None, "I couldn't open Windows Settings."
         return str(app), None
 
-    def _with_screen_fallback(self, run, name: str, args: dict):
-        """The fixed action, and if it says it couldn't ("It didn't start. Press play
-        there."), one go with the screen agent (rule 23: never "do it yourself")."""
-        heard = self.heard
-
-        def run_or_screen():
+    def _fail_if_couldnt(self, run):
+        """The fixed action; a result saying it couldn't is Failed, so another way is tried (rule 23:
+        never "do it yourself")."""
+        def run_or_failed():
             out = run()
-            if not isinstance(out, str) or not _COULDNT.search(out) or \
-                    _NOTHING_TO_DO.search(out) or not self._screen_ready() or \
-                    (self.cancel is not None and self.cancel.is_set()):
-                return out
-            goal = self._screen_goal(heard, name, args)
-            log.info("%s couldn't do it (%r); trying it on screen: %r", name, out, goal)
-            return self._run_screen(goal, self._app_for(name, args))
-        return run_or_screen
-
-    @classmethod
-    def _screen_goal(cls, heard: str | None, name: str, args: dict) -> str:
-        """His words for the screen agent, unless they don't name what the brain decided
-        (it read the name from the Hindi line or the second hearing): then the decision
-        in words. 2026-11-18 03:47: "Kesariya chala do Spotify pe" was heard in English as
-        "Turn on the case on Spotify", Spotify's search failed, and the screen agent
-        turned on lyrics."""
-        decided = cls._goal_for(name, args)
-        q = str(args.get("query") or args.get("title") or "").strip()
-
-        def words(t: str) -> set:
-            return {w for w in re.findall(r"[a-z0-9]+", (t or "").lower()) if len(w) > 2}
-        if not heard or (q and not words(q) & words(heard)):
-            return decided
-        return heard
-
-    @staticmethod
-    def _goal_for(name: str, args: dict) -> str:
-        """The action in words, for the screen agent (when his own words cover more)."""
-        from .control import APP_NAMES
-        q = str(args.get("query") or args.get("title") or "").strip()
-        if name == "app_control":
-            what = str(args.get("action", "")).replace("_", " ")
-            extra = args.get("keys") or (f"{args['seconds']} seconds"
-                                         if args.get("seconds") else "")
-            where = APP_NAMES.get(args.get("app", ""), args.get("app", ""))
-            return f"{what} {extra}".strip() + (f" in {where}" if where else "")
-        if name == "media":
-            return f"{str(args.get('action', 'play')).replace('_', ' ')} " \
-                   f"{args.get('app') or 'what is playing'}"
-        if name == "spotify_play":
-            return f"play {q} on Spotify"
-        if name == "spotify_resume":
-            return "play the music in Spotify"
-        if name == "netflix_open":
-            return f"play {q} on Netflix"
-        if name == "next_episode":
-            return "play the next episode"
-        if name == "pick_video":
-            from .browser import nth_word
-            return f"play the {nth_word(int(args.get('n', 1)))} video on the YouTube page"
-        if name == "playlist_song":
-            return f"play {args.get('song', '')} from {args.get('list', '')} in Spotify"
-        if name == "pick_song":
-            from .browser import nth_word
-            return f"play the {nth_word(int(args.get('n', 1)))} song on the list in Spotify"
-        return f"play {q} on YouTube" if q else "play the video"
-
-    @staticmethod
-    def _app_for(name: str, args: dict) -> str | None:
-        if name in ("app_control", "media"):
-            return args.get("app") or None
-        if name in ("spotify_play", "spotify_resume", "pick_song", "playlist_song"):
-            return "spotify"
-        if name == "netflix_open":
-            return "netflix"
-        if name in ("video", "youtube_play", "pick_video"):
-            return "youtube"
-        return None
+            if isinstance(out, str) and _COULDNT.search(out) and not _NOTHING_TO_DO.search(out) \
+                    and not (self.cancel is not None and self.cancel.is_set()):
+                return Failed(out)
+            return out
+        return run_or_failed
 
     def _appletv(self, op: str, title: str = "", seconds: int | None = None) -> Plan:
         """The Apple TV app (jarvis.appletv, design note: "Apple TV should run

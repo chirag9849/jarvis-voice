@@ -8,7 +8,7 @@ from unittest import mock
 
 import numpy as np
 
-from jarvis import brain, wispr
+from jarvis import wispr
 
 PTT, COPY, ESC = tuple(wispr.DEFAULTS["ptt"]), tuple(wispr.DEFAULTS["copy_last_text"]), (0x1B,)
 
@@ -342,16 +342,6 @@ class SpeechWatchTest(unittest.TestCase):
         lis._busy_step(np.zeros(1280, np.float32), app=None)
         self.assertEqual(resets, [1])                    # on the listener's own thread
         self.assertGreater(lis.last_speech_at, 0.0)
-
-
-class WisprWordsTest(unittest.TestCase):
-    def test_open_wispr_flow_is_dictation(self):
-        for said in ("Open Wispr Flow.", "open whisper flow", "Hey Jarvis, open Whisper Flow"):
-            self.assertEqual(brain.sanity_check(said, "open_app", {"name": "Wispr Flow"}),
-                             ("dictate", {}), said)
-        self.assertEqual(brain.sanity_check("let me dictate", "dictate", {}), ("dictate", {}))
-        self.assertEqual(brain.sanity_check("open ChatGPT", "open_app", {"name": "ChatGPT"})[0],
-                         "open_app")
 
 
 if __name__ == "__main__":

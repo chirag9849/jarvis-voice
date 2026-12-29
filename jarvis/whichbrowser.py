@@ -276,11 +276,6 @@ def _keep(words: set, what) -> set:
     return words
 
 
-def grounds(app: str) -> set:
-    """The extra words that name `app` outright: the browser's own, for "brave"."""
-    return {name().lower()} if app == "brave" and not is_brave() else set()
-
-
 # ---- texts and titles --------------------------------------------------------------------
 
 _NOT_SEARCH = r"(?! Search\b)"

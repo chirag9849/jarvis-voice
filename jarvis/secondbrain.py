@@ -296,14 +296,8 @@ _OFF = (r"(?:close|stop|turn\s+off|switch\s+off|shut\s*down|shut\s+off|shut|deac
 _ON = (r"(?:activate|reactivate|start|restart|open|launch|run|turn\s+on|switch\s+on|"
        r"power\s+on|enable|wake\s+up|boot(?:\s+up)?|bring\s+up|fire\s+up|kholo|"
        r"chalu\s+(?:karo|kar\s*do|kardo))")
-_STOP_RE = re.compile(
-    rf"\b{_OFF}\s+(?:up\s+)?{_THE_SB}{_NOT_APP}"
-    rf"|\b(?:turn|switch|shut|power)\s+{_THE_SB}\s+(?:off|down)\b"
-    rf"|{_THE_SB}\s+(?:off|band\s*(?:karo|kar\s*do|kardo)?|close|stop)\s*[.!]*$")
-_START_RE = re.compile(
-    rf"\b{_ON}\s+(?:up\s+)?{_THE_SB}{_NOT_APP}"
-    rf"|\b(?:turn|switch|power|fire|boot)\s+{_THE_SB}\s+(?:on|up)\b"
-    rf"|{_THE_SB}\s+(?:on|chalu)\s*(?:karo|kar\s*do|kardo)?\s*[.!]*$")
+
+
 # Carrying out a suggestion: "implement" (only Second Brain implements), or doing /
 # applying "the suggestion". A bare "do it" / "play it" keeps its old meaning.
 _IMPLEMENT = re.compile(r"\bimplement(?:s|ed|ing)?\b|\b(?:do|apply|use|accept|carry\s+out|"
@@ -340,13 +334,6 @@ def mentions(text: str) -> bool:
     return bool(SB_RE.search(_plain(text)))
 
 
-def addressed(text: str) -> bool:
-    """Are the words said TO Second Brain: "second brain, ...", "ask / tell second brain
-    ...", "..., second brain"?"""
-    low = _plain(text)
-    return bool(_ASK_LEAD.match(low) or _SB_LEAD.match(low) or _SB_TAIL.search(low))
-
-
 def strip_address(text: str) -> str:
     """His words without the address: "ask second brain what's wrong with this model" ->
     "what's wrong with this model"; "second brain, how should I phrase this email" -> "how
@@ -363,21 +350,6 @@ def strip_address(text: str) -> str:
     if m and m.start() > 0:
         s = s[:m.start()] + (m.group("p") or "")
     return s.strip(" ,;:-")
-
-
-def which_card(text: str) -> int:
-    """0 = the newest card; 1-5 when he names one ("implement the second one")."""
-    low = SB_RE.sub(" ", _plain(text))
-    m = _WHICH.search(low)
-    if not m:
-        return 0
-    return _ORD.get(m.group(1) or m.group(2) or "", 0)
-
-
-def asks_do(text: str) -> bool:
-    """The words ask Second Brain to carry out its suggestion."""
-    low = _plain(text)
-    return bool(_IMPLEMENT.search(low) or (SB_RE.search(low) and _DO_WITH_SB.search(low)))
 
 
 # ---- the panel's buttons by voice (design note: "Build voice commands") -----
@@ -401,8 +373,8 @@ _WHILE = r"(?:\s+(?:for\s+now|for\s+(?:a\s+)?(?:bit|while|minute|moment|sec|few\
 _SCREEN = r"(?:\s+(?:at\s+)?(?:my|the|this)\s+screens?)?"
 _NOTES = (r"(?:(?:my|the)\s+notes|what\s+i(?:'ve|\s+have)\s+read|(?:my|the)\s+reading|"
           r"the\s+articles\s+i(?:'ve|\s+have)?\s+read)")
-_NOTES_RE = re.compile(r"\b(?:my|the)\s+notes\b|\bwhat\s+i(?:'ve|\s+have)\s+read\b|"
-                       r"\b(?:have|did)\s+i\s+read\b")
+
+
 # Never a web / app search, even when said to Second Brain.
 _Q = (r"(?!(?:the\s+)?(?:web|internet|net|google|online|youtube|amazon|spotify|netflix)\b)"
       r"(?P<q>.+?)")
@@ -474,42 +446,12 @@ _CONTROL_FORMS: list[tuple[str, list[str]]] = [
 ]
 _CONTROL_RX = [(action, re.compile(p, re.I)) for action, forms in _CONTROL_FORMS
                for p in forms]
-# Looser check for the model's own choice (one of several actions, or a wording the
-# full-sentence forms miss): Second Brain named (or his notes, for a search) AND the
-# button's own word somewhere in what he said.
-_CONTROL_WORD = {
-    "pause": re.compile(r"\bpause\b|\bstop\s+(?:watching|looking)\b|\btake\s+a\s+break\b"),
-    "resume": re.compile(r"\bresume\b|\bunpause\b|\b(?:start|keep|continue)\s+"
-                         r"(?:watching|looking)\b|\bwatch\s+again\b"),
-    "search": re.compile(r"\bsearch\b|\blook\s+(?:up|for|through)\b|\bfind\b|\bread\b"),
-    "clear": re.compile(r"\bclear\b|\bwipe\b|\bempty\b|\b(?:remove|dismiss)\s+(?:all|every|"
-                        r"everything|(?:the\s+)?cards)\b"),
-    "bring_back": re.compile(r"\bback\b|\bundo\b|\brestore\b|\bun-?clear\b"),
-    "show_me": re.compile(r"\bshow\s+me\b|\bpoint\b|\bwhere\s+is\b"),
-    "open_note": re.compile(r"\b(?:open|pull\s+up)\b.*\bnote\b"),
-    "note": re.compile(r"\bnote\b|\bjot\b|\bwrite\s+(?:it|this|that)\s+down\b"),
-    "review": re.compile(r"\breview\b|\brecap\b|\bsum\s+up\b|\bsummari[sz]e\b"),
-    "tour": re.compile(r"\btour\b|\b(?:walk|take)\s+\w+\s+through\b"),
-    "presenter": re.compile(r"\bpresent(?:er|ation)\s+mode\b"),
-}
-# The model's choice of the 2026-11-20 actions without Second Brain named: their own
-# distinctive words must be there (a plain "review" or "presenter" never is enough).
-_LOOSE = {
-    # At the start of a part of the request: "I need to note that down later" is talk.
-    "note": re.compile(r"(?:^|[,.;:!?]\s*|\b(?:and|then|also|please|now|just)\s+)"
-                       r"(?:(?:note|jot)\s+(?:this|that|it)(?:\s+down)?\b|note\s+down\b|"
-                       r"(?:make|take)\s+a\s+(?:quick\s+)?note\b)"),
-    "review": re.compile(r"\b(?:day|week)\s+in\s+review\b|\b(?:review|recap)\s+(?:my|the|this)\s+"
-                         r"(?:day|week)\b|\b(?:daily|weekly)\s+(?:review|recap)\b"),
-    "tour": re.compile(r"\bmodel\s+tour\b|\b(?:walk|take)\s+\w+\s+through\s+(?:the|this|my|our)"
-                       r"\s+(?:\w+\s+)?model\b|\btour\s+of\s+(?:the|this|my|our)\s+(?:\w+\s+)?"
-                       r"model\b"),
-    "presenter": re.compile(r"\bpresenter\s+mode\b"),
-}
+
+
 _BARE_Q = {"it", "that", "this", "them", "something", "anything", "stuff", "things", "notes",
            "my notes", "for", "about", "on"}
-_WEB_WORDS = re.compile(r"\b(?:web|internet|google|bing|online|youtube|amazon|spotify|"
-                        r"netflix)\b")
+
+
 # "... on Google / YouTube": a web or app search after all (not his notes).
 _WEB_TAIL = re.compile(r"\b(?:on|in|from)\s+(?:the\s+)?(?:web|internet|google|youtube|amazon|"
                        r"spotify|netflix|online)$|\bonline$", re.I)
@@ -533,11 +475,6 @@ def _query(q: str) -> str:
     q = re.sub(rf"\b{_T}\b", "Second Brain", " ".join(str(q or "").split()), flags=re.I)
     q = q.strip(" '\"")
     return "" if q.lower() in _BARE_Q else q
-
-
-def reads_notes(text: str) -> bool:
-    """His words name his notes / what he read ("search my notes for ...")."""
-    return bool(_NOTES_RE.search(_plain(text)))
 
 
 # ---- "Hey Jarvis, note this" (design note: "Build the hey jarvis note this thing") --
@@ -586,18 +523,6 @@ def note_parts(text: str) -> tuple[bool, str] | None:
     rest = _NOTE_THIS.sub("", rest, count=1)
     rest = _NOTE_THAT.sub("", rest, count=1)
     return named, rest.lstrip(" ,.:;-").rstrip(" ,;:-")
-
-
-def _note_words(text: str, args: dict, multi: bool) -> str:
-    """His words for a note the model chose: from the whole sentence when it is the note,
-    else (one of several actions) from the model's text."""
-    if not multi:
-        p = note_parts(text)
-        if p is not None:
-            return p[1]
-    t = strip_address(str(args.get("text") or ""))
-    q = note_parts(t)
-    return q[1] if q is not None else " ".join(t.split())
 
 
 # Day / week in review, the model tour, presenter mode (2026-11-20). Whole-sentence
@@ -653,27 +578,6 @@ _MORE_RX: list[tuple[str, str, re.Pattern]] = (
     + [("presenter", w, re.compile(rf"{_T}\s+{_POL}(?:{p})|(?:{p})\s+(?:(?:in|on|for)\s+)?{_T}",
                                    re.I))
        for w, p in _presenter_forms(_PM_NAMED)])
-_HINT_2026_11_20 = re.compile(r"\b(?:note|jot|review|recap|tour|present(?:er|ation)|through)\b|"
-                              r"\bwrite\s+(?:it|this|that)\s+down\b")
-
-
-def _period(low: str, args: dict) -> str:
-    """ "day" or "week" for a review: his words first, then the model's text."""
-    if re.search(r"\bweek(?:ly|'s)?\b", low):
-        return "week"
-    if re.search(r"\b(?:day|today|today's|daily)\b", low):
-        return "day"
-    return "week" if "week" in str(args.get("text") or "").lower() else "day"
-
-
-def _switch(low: str, args: dict) -> str:
-    """ "on", "off" or "" (switch it) for presenter mode: his words first."""
-    if re.search(r"\b(?:off|stop|end|exit|leave|disable|deactivate|close|quit)\b", low):
-        return "off"
-    if re.search(r"\b(?:on|start|enable|enter|begin|activate|into|use)\b", low):
-        return "on"
-    t = str(args.get("text") or "").strip().lower()
-    return t if t in ("on", "off") else ""
 
 
 def _more(s: str) -> tuple[str, str] | None:
@@ -736,132 +640,3 @@ def button(text: str) -> tuple[str, dict] | None:
                 return tool, {}
     got = control(text)
     return got if got and got[0] == CONTROL and got[1]["action"] in _BUTTONS else None
-
-
-def _control_from_model(text: str, args: dict, answering: bool,
-                        multi: bool = False) -> tuple[str, dict]:
-    """The model chose second_brain_control and the full-sentence forms didn't match:
-    keep it only when Second Brain is named (or his notes, for a search) and the
-    button's own word was said, or (note, review, tour, presenter) their own distinctive
-    words were; an answer to Jarvis's question counts as asked."""
-    action = str(args.get("action") or "")
-    if action not in CONTROL_ACTIONS:
-        return "ignore", {}
-    low = _plain(text)
-    if not answering:
-        sb_named = bool(SB_RE.search(low))
-        named = sb_named or (action == "search" and bool(_NOTES_RE.search(low)))
-        loose = action in _LOOSE and bool(_LOOSE[action].search(low)) and not (
-            action == "note" and (_NOT_A_NOTE.search(low) or
-                                  re.search(r"\bnote\s+to\s+(?!self\b)\w", low)))
-        if not loose and (not named or not _CONTROL_WORD[action].search(low)):
-            return "ignore", {}
-        if action == "search" and _WEB_WORDS.search(low):
-            return "ignore", {}             # "search the web for second brain apps"
-        if action == "note" and not sb_named and not is_running():
-            # Second Brain is off and wasn't named: Jarvis's own note (a fact he keeps),
-            # or with nothing to keep the box says Second Brain isn't on.
-            words = _note_words(text, args, multi)
-            return ("remember", {"text": words, "kind": "fact"}) if words else \
-                (CONTROL, {"action": "note", "text": ""})
-    words = ""
-    if action == "note":
-        words = _note_words(text, args, multi)
-    elif action == "review":
-        words = _period(low, args)
-    elif action == "presenter":
-        words = _switch(low, args)
-    elif action == "search":
-        words = _query(re.sub(
-            rf"^(?:{_SEARCH_V})(?:\s+(?:in\s+|through\s+)?(?:{_NOTES}|{_T}))?"
-            rf"(?:\s+(?:for|about|on))?\s+", "", _control_text(str(args.get("text") or "")),
-            flags=re.I))
-        if not words:
-            return "ask", {"question": ASK_SEARCH}
-    return CONTROL, {"action": action, "text": words}
-
-
-def intent(text: str) -> tuple[str, dict] | None:
-    """The Second Brain action his words clearly ask for, or None."""
-    low = _plain(text)
-    if not low:
-        return None
-    clicked = control(text)
-    if clicked is not None:
-        return clicked              # a panel button: before start / stop / ask / implement
-    named = bool(SB_RE.search(low))
-    if named and _STOP_RE.search(low):
-        return "stop_second_brain", {}
-    if named and _START_RE.search(low):
-        return "start_second_brain", {}
-    if asks_do(low):
-        return "second_brain_do", {"which": which_card(low)}
-    if named and addressed(low):
-        words = strip_address(text)
-        if words:
-            return "second_brain_ask", {"text": words}
-        return "ask", {"question": "What should I ask Second Brain?"}
-    return None
-
-
-# "Shut down Jarvis" / "turn yourself off": Jarvis itself (which closes Second Brain too).
-_JARVIS_OFF = re.compile(r"\b(?:shut\s?down|turn|switch|power|shut)\s+(?:off\s+|down\s+)?"
-                         r"(?:jarvis|yourself|everything|both|all)\b|\b(?:jarvis|yourself)\s+"
-                         r"(?:off|down)\b|\b(?:go offline|stop listening|go to sleep)\b")
-
-
-def route(text: str, tool: str, args: dict, *, multi: bool = False,
-          answering: bool = False) -> tuple[str, dict] | None:
-    """brain.sanity_check's Second Brain check: the action to take instead of the
-    model's, or None to leave the model's choice to the usual checks.
-    - jarvis_shutdown when the words turn off Second Brain (not Jarvis): stop it.
-    - open_app / screen_task / any choice for words clearly about Second Brain: its own
-      action ("close second brain" is never the screen agent's "close an app").
-    - a Second Brain action the words don't ask for: ignore (a design rule), except as the
-      answer to Jarvis's own question.
-    multi: one of several actions; then only that action's own kind is fixed."""
-    low = _plain(text)
-    named = bool(SB_RE.search(low))
-    want = intent(text) if (named or asks_do(low) or _NOTES_RE.search(low)
-                            or _HINT_2026_11_20.search(low)) else None
-    if tool == "jarvis_shutdown":
-        if not named or _JARVIS_OFF.search(SB_RE.sub(" ", low)):
-            return None                     # Jarvis itself (shut down closes it too)
-        return want                         # "turn off second brain": never Jarvis
-    if tool in TOOLS:
-        # One of several: a search's words from the whole sentence would swallow the
-        # other request ("... for X and open Excel"), so the model's part is checked.
-        if want is not None and (not multi or (want[0] == tool and tool != CONTROL)):
-            return want                     # the words decide, the model's text aside
-        if tool == "second_brain_ask":
-            words = strip_address(str(args.get("text") or ""))
-            if (named or answering) and words:
-                return tool, {"text": words}
-            if named:
-                words = strip_address(text)
-                return (tool, {"text": words}) if words else \
-                    ("ask", {"question": "What should I ask Second Brain?"})
-            return "ignore", {}
-        if tool == "second_brain_do":
-            if answering or asks_do(low):
-                return tool, {"which": int(args.get("which") or 0)}
-            return "ignore", {}
-        if tool == CONTROL:
-            return _control_from_model(text, args, answering, multi)
-        # start / stop with no clear words: only when Second Brain is named.
-        return (tool, {}) if (named or answering) else ("ignore", {})
-    if not named:
-        if want is not None and not multi and (
-                tool in ("ignore", "ask", "answer", "screen_task", "app_control")
-                or want[0] == CONTROL):
-            return want                     # "implement the second one", "search my notes"
-        return None
-    if tool == "open_app" and SB_RE.search(str(args.get("name", "")).lower()):
-        return want if want is not None and want[0] != "second_brain_ask" else \
-            ("start_second_brain", {})
-    if tool == "screen_task" and SB_RE.search(f"{args.get('goal', '')} {args.get('app', '')}"
-                                              .lower()):
-        return want if want is not None else ("ignore", {})
-    if multi:
-        return None
-    return want

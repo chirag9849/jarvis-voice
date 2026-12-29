@@ -96,7 +96,6 @@ FORBIDDEN_COMBOS = {("alt", "f4"), ("ctrl", "w"), ("ctrl", "f4"), ("ctrl", "q"),
                     ("ctrl", "s")}
 # Spotify's own shortcut list: ctrl+s is shuffle there, not "save".
 ALLOWED_IN = {("ctrl", "s"): {"spotify"}}
-MAX_TIMES = 10
 MAX_SEEK_PRESSES = 30
 SHELL_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
 
@@ -434,10 +433,6 @@ ACTION_NAMES = sorted({a for table in ACTIONS.values() for a in table} | {"other
 APP_NAMES = {"youtube": "YouTube", "spotify": "Spotify", "video player": "Video player",
              "brave": "Brave", "netflix": "Netflix", "prime": "Prime Video",
              "hotstar": "JioHotstar", "apple tv": "Apple TV"}
-# Pages in Brave that are video players with their own keys (title word -> app). Read
-# through site_of_title (YouTube first).
-SITES = {" - YouTube": "youtube", "Netflix": "netflix", "Prime Video": "prime",
-         "Hotstar": "hotstar"}
 
 
 def netflix_can(action: str) -> bool:
@@ -633,18 +628,7 @@ def player_play_pause(action: str) -> str | None:
     time.sleep(0.4)
     if player_playing(1.0) != (action == "pause"):
         return None
-    # The key didn't do it: the eyes click the player's own button (design note
-    # 21:05: the eyes for anything the normal way doesn't manage).
-    from . import eyes
-    job = (f"This is a video player (VLC). {action.capitalize()} the video: click the "
-           "play / pause button in its control bar at the bottom (move the mouse over the "
-           "video first if the bar is hidden). Click nothing else.")
-    worked, res = eyes.fallback(job, hwnd, what="the video player",
-                                check=lambda: player_playing(1.5) == (action == "play"))
-    if worked:
-        return None
-    return f"The video player didn't {action}" + (", even after I clicked." if res else ".")
-
+    return f"The video player didn't {action}."
 
 # Each player's own full-screen keys, in the order tried (design note: full
 # screen "for VLC player or any other player"). Every one toggles, so a key is pressed
@@ -1050,17 +1034,6 @@ def monitor_of(hwnd: int, mons: list[dict] | None = None) -> int | None:
         if m["handle"] == h:
             return m["number"]
     return None
-
-
-def screens_summary() -> str:
-    """One line for the AI model: the screens and where the window in front is."""
-    mons = monitors()
-    if len(mons) < 2:
-        return ""
-    parts = [f"{m['number']} = {m['name']}" if m["name"] else str(m["number"]) for m in mons]
-    front = monitor_of(user32.GetForegroundWindow(), mons)
-    tail = f" The window in front is on screen {front}." if front else ""
-    return "Screens (the user's numbers): " + "; ".join(parts) + "." + tail
 
 
 def _show(hwnd: int, cmd: int, nowait: bool = False) -> bool:

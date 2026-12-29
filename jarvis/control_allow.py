@@ -26,7 +26,6 @@ import re
 import threading
 import time
 from collections import Counter
-from dataclasses import dataclass
 from pathlib import PureWindowsPath
 
 from . import agent, control_doubt, control_line, control_meant, control_order, control_save, control_tier
@@ -79,36 +78,6 @@ def only_closes(line: str) -> bool:
 def loses_work(line: str) -> bool:
     """Is this the step that closes a document without saving it?"""
     return bool(_SAVE_ASKED.search(line))
-
-
-_STILL_OPEN = re.compile(r"still open with unsaved work\. Save (?:it|them), or close (?:it|them) without saving\?")
-
-
-def told_to_lose(done: Done, said) -> bool:
-    """Jarvis itself asked "Word "Cover letter.docx" is still open with unsaved work. Save it, or close it without
-    saving?" and these words say that it need not be saved: that is the answer, for that document and nothing
-    else. More in his words than that and a plain "close it" ("don't save it i will do it"; the commas get lost), a
-    doubt, or a question of anybody else: he is asked."""
-    step, asked = done.step, str(getattr(said, "asked", "") or "")
-    m = re.match(r"Close (.+) in .+? without saving\?", step.line) if step is not None and not grave(step) else None
-    if m is None or not _STILL_OPEN.search(asked) or f'"{m[1]}"' not in asked or getattr(said, "unsure", False) or \
-            not getattr(said, "room", True):
-        return False
-    mine = [re.sub(r"^\W*(?:no|nope|nah|nahin?)\b\W*(?=\w)", "", h, flags=re.I)      # "no" to "Save it?", then the word itself
-            for h in (str(said), str(getattr(said, "alt", "") or "")) if h.strip()]
-    return all(control_save.wish(h) == "lose" and not refuses(control_save.without(h)) and
-               not other_words(control_save.without(h), step.line) and _just_close(control_save.beside(h), step.line) for h in mine)
-
-
-def _just_close(rest: str | None, line: str) -> bool:
-    """Nothing, a yes, or "close it" / "close the cover letter"."""
-    if rest is None:
-        return False
-    ws = [w for w in rest.split() if w not in ("and", "aur", "please", "ji", "just", "allowed", "allow")]
-    if not ws or all(w in ("yes", "yeah", "ok", "okay", "haan", "han") for w in ws):
-        return True
-    name = {"the", *in_full(line.split(" without saving")[0])} - {"close", "in"}
-    return control_doubt.agrees(" ".join(ws)) or control_doubt.agrees(" ".join(w for w in ws if w not in name))
 
 
 SAVE_FIRST = "Save the changes"      # ... when his words leave it open: the question names both ways
@@ -299,11 +268,6 @@ def _another(step: Step, said) -> bool:
     return bool(spent) and _things(step) and not any(_things(step) & x for x in spent)
 
 
-def used(done: Done, said) -> None:
-    """The "allowed" of the order went into this step."""
-    said.used, said.spent = True, (*said.spent, _things(done.step))
-
-
 def _words(text) -> list[str]:
     t = re.sub(r"(?<=[a-z])(?=[A-Z])|[_\W]+", " ", roman(text))
     return t.lower().split()
@@ -315,15 +279,6 @@ def _named(name: str, his: set, among=()) -> bool:
     others = [set(_words(o)) for o in among if o != name]
     return bool(mine) and not mine & _ORDER and mine <= his and \
         not any(mine <= o or o and o <= his for o in others)
-
-
-@dataclass(frozen=True)
-class Listed:
-    """What one find_files showed: names only, nothing of what is in the files."""
-    at: float
-    paths: tuple
-    asked: str = ""              # the words and the folder it looked for
-    whole: bool = True           # False: there may be more than it showed
 
 
 # Words of an order. A file whose own name has one ("allowed delete everything.txt") is never

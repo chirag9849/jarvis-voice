@@ -70,11 +70,10 @@ import numpy as np
 
 from . import eyes, realtime, timing, titlemask, whichbrowser
 from .config import DEFAULTS
+from .wincontrol import _words
 
 log = logging.getLogger("jarvis")
 
-HAIKU = "claude-haiku-5-5"
-SONNET = "claude-sonnet-5-6"
 # Prices: jarvis.spend.CLAUDE_PRICES, the one table (review 2026-11-18).
 
 MEMBERS = eyes.MEMBERS
@@ -465,7 +464,6 @@ EASY_WORDS = {
               r"switch account|choose an account",
     "consent": r"accept|accept all|accept cookies|allow all|allow cookies|agree|i agree",
 }
-_EASY_ALL = "|".join(EASY_WORDS.values())
 EASY_START = {k: re.compile(rf"^\W*(?:{v})\b", re.I) for k, v in EASY_WORDS.items()}
 EASY_SHORT = {k: re.compile(rf"\b(?:{v})\b", re.I) for k, v in EASY_WORDS.items()}
 EASY_EXACT = {k: re.compile(rf"^\W*(?:{v})(?:\s+(?:this|it|now|video|song|channel|all))?\W*$",
@@ -611,10 +609,6 @@ def is_search_box(focus: dict | None, hwnd: int) -> bool:
 
 def _is_edit(focus: dict | None, hwnd: int) -> bool:
     return bool(focus) and focus.get("type") in EDIT_TYPES and focus.get("hwnd") == hwnd
-
-
-def _words(text: str) -> list[str]:
-    return re.findall(r"[^\W_]+", (text or "").lower())
 
 
 def norm_text(text: str) -> str:
@@ -1176,16 +1170,6 @@ DELETE_NEVER = re.compile(r"\b(?:format|uninstall\w*|accounts?|profiles?|channel
                           r"organi[sz]ations?|subscriptions?|memberships?|plans?|cards?|"
                           r"payments?|passwords?|passkeys?|backups?|recovery|system32|"
                           r"windows folder)\b", re.I)
-
-
-def delete_only(text: str, ignore: str = "", screen: bool = False) -> bool:
-    """Is deleting the request's only hard-tier part (no money, email, posts, security,
-    system), and not a delete that stays refused (an account, a drive)? From his
-    Telegram chat such a request may run after his typed "allowed, allowed"
-    (design note)."""
-    if hard_kinds(text, ignore=ignore, screen=screen) != ["delete"]:
-        return False
-    return not DELETE_NEVER.search(_plain(text))
 
 
 # His Telegram chat with full access (design note: "Allow putting passwords
@@ -2005,10 +1989,6 @@ class TaskResult:
     steps: int = 0
     tries: list = field(default_factory=list)
     confirm: dict | None = None   # an easier-tier action waiting for "allowed, allowed"
-
-    def as_tuple(self) -> tuple[bool, str]:
-        return self.done, self.message
-
 
 FINAL = re.compile(r"\b(DONE|CANT|CAN'T|CANNOT|STUCK|NOT_FOUND)\b[ \t]*[:\-–]?[ \t]*"
                    r"([^\n]*)")
@@ -3110,14 +3090,8 @@ class ScreenTask:
         return name
 
     def _gated(self, labels: list, do: str, page: str) -> None:
-        """Control mode only: what no list above knows passes the same gate as a click by name
-        (control_gate), and waits there for his OK unless it is proven harmless."""
+        """Control mode only: what no list above knows waits for his OK."""
         if getattr(self, "_rule", None) is None:
-            return
-        from . import control_gate
-        exe, title = (self.d.exe(self.hwnd) or "").lower(), self.d.title(self.hwnd) or ""
-        r = control_gate.screen(labels, page, exe, self._host(), title, self.goal)
-        if r is None:
             return
         name = next((" ".join(n.split()) for _, n in labels if (n or "").strip()), "")
         self._easy("unknown", self._q(f'{do} "{name[:40]}"' if name else

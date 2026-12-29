@@ -1,7 +1,6 @@
 """Whisper on the GPU as the main hearing, Parakeet second (2026-11-17: 26% vs 52% word
 errors on the owner's commands through the webcam mic)."""
 import unittest
-from unittest import mock
 
 import numpy as np
 

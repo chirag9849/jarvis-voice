@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from jarvis import brain, commands, guardian
+from jarvis import commands, guardian
 
 from test_stress_helpers import FakeBrain, make_app, quiet_logs
 
@@ -119,12 +119,10 @@ class PhraseTest(unittest.TestCase):
                 m = commands.match(said, mode)
                 self.assertFalse(m and m[0] == "guardian", (said, mode))
 
-    def test_it_is_the_ninth_always_on_rule(self):
-        self.assertEqual(commands.SAFETY_RULES, 11)
-        rx, build = commands._COMPILED[8]
+    def test_it_is_an_always_on_rule(self):
+        self.assertEqual(commands.SAFETY_RULES, 10)
+        rx, build = commands._COMPILED[7]
         self.assertTrue(rx.match(commands.normalize("what's on my plate today")))
-        self.assertEqual(commands.match("how much is local now", "model"),
-                         ("local_progress", {}))
 
 
 class AsksTest(unittest.TestCase):
@@ -146,26 +144,6 @@ class AsksTest(unittest.TestCase):
     def test_no(self):
         for said in self.NO:
             self.assertIsNone(guardian.asks(said), said)
-
-    def test_sanity_check_routes_a_tasks_question_to_the_guardian(self):
-        quiet_logs(self)
-        got = brain.sanity_check("How many of my tasks are overdue?", "web_search",
-                                 {"query": "overdue tasks"})
-        self.assertEqual(got, ("guardian", {"ask": "today"}))
-        got = brain.sanity_check("What did the Guardian do today?", "answer",
-                                 {"text": "I don't have access to that."})
-        self.assertEqual(got, ("guardian", {"ask": "log"}))
-
-    def test_never_over_an_answer_or_another_choice(self):
-        quiet_logs(self)
-        got = brain.sanity_check("How many of my tasks are overdue?", "web_search",
-                                 {"query": "overdue tasks"}, answering=True)
-        self.assertNotEqual(got[0], "guardian")
-        got = brain.sanity_check("Open my Google Tasks.", "open_app", {"name": "Google Tasks"})
-        self.assertNotEqual(got[0], "guardian")
-        got = brain.sanity_check("Hmm.", "ignore", {})
-        self.assertEqual(got, ("ignore", {}))
-
 
 # ---- the answers -----------------------------------------------------------------------
 
@@ -388,21 +366,6 @@ class AddsTest(unittest.TestCase):
     def test_no(self):
         for said in self.NO:
             self.assertIsNone(guardian.adds(said), said)
-
-    def test_sanity_check_turns_a_refusal_into_the_task(self):
-        quiet_logs(self)
-        got = brain.sanity_check("Add a task to call Vikram on Friday at 5.", "answer",
-                                 {"text": "I can't set up tasks yet."})
-        self.assertEqual(got, ("add_task", {"title": "Call Vikram", "when": "on Friday at 5"}))
-        got = brain.sanity_check("Add a task to call Vikram on Friday at 5.", "answer",
-                                 {"text": "Which day?"}, answering=True)
-        self.assertNotEqual(got[0], "add_task")
-
-    def test_the_model_s_own_choice_is_kept(self):
-        quiet_logs(self)
-        args = {"title": "Call Vikram", "when": "Friday 5 pm"}
-        self.assertEqual(brain.sanity_check("Add a task to call Vikram on Friday at 5 pm.",
-                                            "add_task", dict(args)), ("add_task", args))
 
     def test_the_action_is_offered_and_checked(self):
         from jarvis import tools

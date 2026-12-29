@@ -12,6 +12,7 @@ from unittest import mock
 
 import numpy as np
 
+from tests.fakesmall import FakeSmall  # noqa: E402
 from jarvis import duck, listener
 from jarvis.tools import Plan
 
@@ -216,10 +217,11 @@ def make_app(tool="ignore", args=None, plan=None, strong=False):
     a = app_mod.Jarvis.__new__(app_mod.Jarvis)
     a.cfg = {"overlay": {"hold_ms": 0}, "general": {}, "commands": {"mode": "model"}}
     a.dry_run = False
-    a.memory = mock.Mock()
+    a.memory = mock.Mock(recent=[])
     a.overlay = mock.Mock()
     a.brain = mock.Mock()
     a.brain.decide.return_value = (tool, args or {})
+    a.small = FakeSmall(a)
     a.tools = mock.Mock()
     a.tools.plan.return_value = plan or Plan("", lambda: None)
     a.listener = None
@@ -229,11 +231,9 @@ def make_app(tool="ignore", args=None, plan=None, strong=False):
     a._pending = None
     a.follow_up = None
     a._cancel = threading.Event()
-    a._ctx = None
     a._wake_paused_at = 0.0
     a._wake_paused = None
     a._duck = None
-    a._context_now = lambda: None
     a._log_command = mock.Mock()
     a._learn = mock.Mock()
     a._pause_what_plays = mock.Mock(return_value=[YT])

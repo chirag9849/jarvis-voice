@@ -166,7 +166,7 @@ def real_app(duck=None):
     a._busy, a._cancel = threading.Lock(), threading.Event()
     a._pending, a.follow_up, a._ctx, a.listener = None, None, None, None
     a._duck, a.ducker = duck, mock.Mock()
-    a.overlay, a.memory = mock.Mock(), mock.Mock()
+    a.overlay, a.memory = mock.Mock(), mock.Mock(recent=[])
     a._log_command = mock.Mock()                 # never data/command_log.jsonl
     a.prefetch_context = lambda: None            # never reads his real tabs / media
     a.whisper = None
@@ -278,7 +278,9 @@ class RestartWhileListeningTest(unittest.TestCase):
         app = fake_app()
         lis = make_listener(app)
         start_listening(lis)
-        lis.vad.speech, lis.online.text = True, "open youtube"
+        lis.vad.speech = True                     # the live words are Scribe's
+        lis._live = mock.Mock(partial="open youtube", error=None, asked_at=None, skipped="")
+        lis._live_fed = True
         for _ in range(4):
             lis._step(block(), app)
         self.assertEqual(len(lis._audio), 4)

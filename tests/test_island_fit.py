@@ -10,10 +10,10 @@ LONG = ("You have spent about 41 rupees this month on Claude and 12 on ElevenLab
         "most on any day was the 14th with 6 rupees, and at this pace the month ends "
         "near 90, well under your 300 limit. ") * 3
 SCALES = (1.0, 1.25)
-THEMES = ("glass", "sui")
+THEMES = island.THEME_NAMES
 
 
-def make(s, theme="glass"):
+def make(s, theme="sui"):
     margin = round(28 * 0.6 * s)
     return island.Island(s, max_w=SCREEN_W - 2 * margin, theme=theme, screen_w=SCREEN_W,
                          screen_h=SCREEN_H)
@@ -177,14 +177,6 @@ class FrameTest(unittest.TestCase):
             self.assertEqual(a.getpixel((0, 0)), 0)
             self.assertGreater(a.getpixel((img.width // 2, img.height // 2)), 200)
 
-    def test_small_frames_are_still_full_resolution(self):
-        isl = make(1.25)
-        st = island.State("message", "Jarvis", "word " * 40)       # a three-line box
-        lay = isl.layout(st)
-        self.assertEqual(isl._quality(lay.w, lay.h), 1)
-        self.assertGreater(isl._quality(1700, 500), 1)
-
-
 class OverlayGrowTest(unittest.TestCase):
     """The real overlay loop with fakes: the frames grow with the text and never pass the
     screen (nothing is shown on a real screen)."""
@@ -209,7 +201,7 @@ class OverlayGrowTest(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         ov = overlay.Overlay({"position": "bottom", "screen": "active", "margin": 28,
-                              "opacity": 1.0, "live_glass": False})
+                              "opacity": 1.0, overlay.CAPTURE_KEY: False})
         self.addCleanup(ov.root.destroy)
 
         def pump(n):
@@ -310,26 +302,6 @@ class ReadableTest(unittest.TestCase):
             self.assertEqual(len(lay.lines), 2)
             self.assertEqual(" ".join(lay.lines), text)
             self.assertGreater(len(lay.lines[1]), 0.6 * len(lay.lines[0]), lay.lines)
-
-    def test_failure_words_stand_out_on_glass(self):
-        def light(c):
-            c = [v / 255 for v in c[:3]]
-            c = [v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4 for v in c]
-            return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
-
-        isl = make(1.0)
-        for behind in ((22, 24, 40), (240, 242, 248)):
-            for restricted in (False, True):
-                st = island.State("message", "Jarvis", "I couldn't find it.", error=True,
-                                  restricted=restricted)
-                lay = isl.layout(st)
-                m = isl.margin
-                bg = island.Image.new("RGB", (lay.w + 2 * m, lay.h + 2 * m), behind)
-                col, _, lum = isl._glass(st, lay.w, lay.h, isl.radius(lay.h), 1.5, -1, bg)
-                rows = col[lay.text_y:lay.text_y + lay.line_h, lay.text_x:-20].reshape(-1, 3)
-                body = sorted(light(c) for c in rows.tolist())[len(rows) // 2]
-                a, b = sorted((body, light(island._glass_warn(st, lum > 0.58))))
-                self.assertGreaterEqual((b + 0.05) / (a + 0.05), 4.5, (behind, restricted))
 
 
 if __name__ == "__main__":

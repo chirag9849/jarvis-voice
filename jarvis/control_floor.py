@@ -7,7 +7,7 @@ with it. A stop ends it the fast way (control_stop, Session). Anything else, kno
 with the step named. Nobody's words but his own start or allow anything here.
 
 `Floor` keeps the pieces of speech, `kind` says what one of them means for a step that waits. jarvis.control_live
-feeds both; control_brain._go passes every waiting step through ControlLive.door."""
+feeds both; control_brain.Conversation._go passes every waiting step through ControlLive.door."""
 from __future__ import annotations
 
 import json
@@ -91,10 +91,23 @@ def target(words: str, live) -> list[Thing]:
     return by_title if len(by_title) == 1 else []
 
 
+# His words lean on what was said or done before ("it", "the other one"): then it isn't certain what they are about.
+_LEANS = re.compile(r"\b(?:it|its|that|this|these|those|them|there|here|both|same|again|others?|another|"
+                    r"ones?|rest|back|usko|isko|woh?|yeh?|wahi|wahan|yahan|doosra|dusra)\b", re.I)
+
+
+def _ids_in(args) -> list[str]:
+    """The window and tab ids in a call's arguments, wherever they are."""
+    if isinstance(args, dict):
+        return [i for v in args.values() for i in _ids_in(v)]
+    if isinstance(args, list):
+        return [i for v in args for i in _ids_in(v)]
+    return [args] if isinstance(args, str) and re.fullmatch(r"[wte]\d+", args) else []
+
+
 def _its_own(words: str, did, live) -> list[Thing]:
     """What an order beyond SIDE is about, when that is certain: he names one open thing, nothing in the line
     points back, and Claude's calls act on no other window."""
-    from .control_brain import _LEANS, _ids_in
     if _LEANS.search(words) or cm.meaning(words)[0] or any(n in _NO_ORDER for n, _ in did if n != "say"):
         return []
     hit = target(words, live)
@@ -111,7 +124,6 @@ class About:
 
 def about(words: str, did, live=()) -> About:
     """All he and Claude's calls name in it."""
-    from .control_brain import _ids_in
     hit = {x.id for x in _its_own(words, did or [], live)} | {i for _, a in did or [] for i in _ids_in(a)}
     given = " ".join(json.dumps(a, default=str) for n, a in did or [] if n not in ("say", "search", "note"))
     return About(_name_words(words) | _name_words(given), frozenset(hit))
@@ -231,12 +243,6 @@ class Floor:
                             del self._about[i]
                     self._note(uid, now)
                 return
-
-    def dealt_with(self, uid: int) -> None:
-        """These words went into the order that runs: Claude has them, so they hold none of its steps any more."""
-        with self._lock:
-            self._read.pop(uid, None)
-            self._asked.pop(uid, None)
 
     def _note(self, uid: int, what: str) -> None:
         if what == "yes":                            # it settles what he said before it as well

@@ -4,7 +4,6 @@ Off unless `[control_mode] cached_tabs = true`: the call itself has not run on a
 from __future__ import annotations
 
 import logging
-import time
 
 log = logging.getLogger("jarvis.tab_cached")
 
@@ -39,24 +38,3 @@ def read(hwnds: list[int]) -> list[dict]:
                         "audible": sites.audible(name), "showing": bool(title) and title == showing,
                         "place": i + 1, "rid": tuple(int(x) for x in e.GetCachedPropertyValue(30000) or ()) or None})
     return out
-
-
-def trial(world, hwnds: list[int], fast=read, clock=time.perf_counter) -> list[dict]:
-    """Today's read and the cached one, once. -> today's rows. world.fast is set only when both agree on every
-    row and the cached one took less time."""
-    t0 = clock()
-    rows = world.read_tabs(hwnds)
-    t1 = clock()
-    try:
-        got = fast(hwnds)
-        t2 = clock()
-    except Exception as e:
-        log.info(f"tab read: cached=0 today_ms={(t1 - t0) * 1000:.0f} failed={type(e).__name__}")
-        return rows
-    same = bool(rows) and [[r[k] for k in SAME] for r in rows] == [[r[k] for k in SAME] for r in got]
-    use = same and t2 - t1 < t1 - t0
-    if use:
-        world.fast = fast
-    log.info(f"tab read: cached={int(use)} same={int(same)} tabs={len(rows)}/{len(got)} "
-             f"today_ms={(t1 - t0) * 1000:.0f} cached_ms={(t2 - t1) * 1000:.0f}")
-    return rows

@@ -73,9 +73,10 @@ def level(exes: set, prefer: str = "") -> int | None:
 
 
 def set_level(exes: set, level: float | None = None, step: float = 0.0, prefer: str = "",
-              settle_s: float = 0.4, sleep=time.sleep) -> tuple[int, int]:
+              settle_s: float = 0.6, sleep=time.sleep) -> tuple[int, int]:
     """Set the app's own slider: level 0-1, or step (+/-) from where it is. Returns
     (before, after) in percent; LookupError when there's no slider or it didn't move."""
+    from . import winfocus
     slider = find_slider(exes, prefer)
     if slider is None:
         raise LookupError("no volume slider")
@@ -86,8 +87,10 @@ def set_level(exes: set, level: float | None = None, step: float = 0.0, prefer: 
     want = level if level is not None else before + step
     want = round(max(0.0, min(1.0, want)), 3)
     rv.SetValue(lo + want * span)
-    sleep(settle_s)
-    now = (float(slider.GetRangeValuePattern().Value) - lo) / span
-    if abs(now - want) > 0.03:
-        raise LookupError(f"the slider didn't move ({now:.2f}, wanted {want:.2f})")
-    return round(before * 100), round(now * 100)
+
+    def now() -> float:
+        return (float(slider.GetRangeValuePattern().Value) - lo) / span
+    sleep(0.1)                                   # a slider that jumps back does it at once
+    if not winfocus.seen(lambda: abs(now() - want) <= 0.03, settle_s, sleep):
+        raise LookupError(f"the slider didn't move ({now():.2f}, wanted {want:.2f})")
+    return round(before * 100), round(now() * 100)

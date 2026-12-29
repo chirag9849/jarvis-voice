@@ -1,5 +1,5 @@
 """Media extras (owner item 10, 2026-11-20): "what song is this", Jarvis's own later list,
-"like this video / song" (after "allowed, allowed") and "continue what I was watching".
+"like this video / song" and "continue what I was watching".
 
 - song_id: the title and artist each app reports to Windows' media sessions (free). No
   paid song recognition (no AudD key): nothing reported means NO_NAME.
@@ -7,8 +7,8 @@
   Netflix / Prime Video / JioHotstar page in front, or the Spotify track playing. Listed,
   played by number (a page through browser.open_page / Tools._browse_how, a track through
   spotify.play) and removed by number.
-- like: rule 6's easier tier. Always a tools.Confirm first, bound to the window and page
-  (or the track) it was asked about; on "allowed, allowed": YouTube through
+- like: goes on his order (owner, 29 Dec 2026). A tools.Confirm(at_once=True) bound to the
+  window and page (or the track), which the app resumes without asking: YouTube through
   jarvis.labels.click_named("like") (tools.Failed when that isn't there, so the app's
   second try / screen agent takes it), Spotify through its now-playing bar's own "Add to
   Liked Songs" button (UI Automation Invoke: no key at all, so never an Alt key, see
@@ -20,14 +20,13 @@
 """
 from __future__ import annotations
 
-import json
 import logging
 import re
 import threading
 import time
 from pathlib import Path
 
-from jarvis.config import DATA_DIR
+from jarvis.config import DATA_DIR, load_dict, save_json
 
 from . import timing, whichbrowser
 
@@ -275,21 +274,13 @@ def song_now() -> str:
 
 def load() -> list[dict]:
     with _lock:
-        try:
-            d = json.loads(FILE.read_text(encoding="utf-8"))
-        except Exception:
-            return []
-    items = d.get("items", []) if isinstance(d, dict) else []
+        items = load_dict(FILE).get("items", [])
     return [i for i in items if isinstance(i, dict) and i.get("title")]
 
 
 def _save(items: list[dict]) -> None:
     with _lock:
-        FILE.parent.mkdir(parents=True, exist_ok=True)
-        tmp = FILE.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps({"items": items}, ensure_ascii=False, indent=1),
-                       encoding="utf-8")
-        tmp.replace(FILE)
+        save_json(FILE, {"items": items})
 
 
 def _name(i: dict) -> str:
@@ -403,7 +394,7 @@ def like_plan_run(target: str = ""):
     want_video = target == "video" or (not target and page and page["site"] == "youtube")
     if want_video:
         if not page or page["site"] != "youtube" or not _WATCH["youtube"].search(page["url"]):
-            return "No YouTube video is in front."
+            return tools.Failed("No YouTube video is in front.")
         hwnd, url, title = page["hwnd"], page["url"], page["title"]
 
         def resume():
@@ -421,12 +412,12 @@ def like_plan_run(target: str = ""):
                 return tools.Failed("I couldn't press like on the video.",
                                     ["jarvis.labels.click_named('like') missing or failed "
                                      f"on {url}"])
-            return out if isinstance(out, str) else f"Liked {title}."
+            return out if isinstance(out, (str, tools.Confirm)) else f"Liked {title}."
         return tools.Confirm(f"Like this YouTube video, {title}? Say 'allowed, allowed'.",
-                             resume, "like")
+                             resume, "like", at_once=True)
     s = _spotify(_sessions())
     if s is None:
-        return "Nothing is playing on Spotify."
+        return tools.Failed("Nothing is playing on Spotify.")
     key = (s.title, s.artist)
 
     def resume_song():
@@ -447,7 +438,7 @@ def like_plan_run(target: str = ""):
                             [f"Spotify now-playing bar 'Add to Liked Songs': {got}"])
     what = f"{s.title}" + (f" by {s.artist}" if s.artist else "")
     return tools.Confirm(f"Like {what} on Spotify? Say 'allowed, allowed'.", resume_song,
-                         "like")
+                         "like", at_once=True)
 
 
 # ---- continue watching -----------------------------------------------------------------------
@@ -491,7 +482,7 @@ _ORD = {"first": 1, "1st": 1, "one": 1, "second": 2, "2nd": 2, "two": 2, "third"
         "doosra": 2, "dusra": 2, "teesra": 3, "tisra": 3}
 _N = r"(?P<n>first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|sixth|seventh|eighth|" \
      r"ninth|tenth|last|\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)"
-_LIST = r"(?:my|the) (?:later list|list for later|watch later list|watch later|later)"
+_LIST = r"(?:my|the) (?:later list|list for later|later)"      # "Watch later" is YouTube's list
 _THIS = r"(?:this|that|it|this one|this video|this song|this track|this show|this page|" \
         r"this episode|this movie|this film)"
 
@@ -516,7 +507,6 @@ _SONG_RX = [re.compile(p) for p in (
 _LATER_RX = [(do, re.compile(p)) for do, p in (
     ("add", rf"^(?:save|add|put|keep) {_THIS}(?: (?:for|to|in|on|into) "
             rf"(?:later|{_LIST}))$"),
-    ("add", rf"^(?:save|add|put) {_THIS} to watch later$"),
     ("add", rf"^(?:add|put) (?:it |this |that )?(?:to|on|in) {_LIST}$"),
     ("add", r"^(?:watch|listen to) (?:this|it|this one) later$"),
     ("add", r"^(?:isko|ise|ye|yeh) (?:later list|baad ke liye) (?:mein|me) "
@@ -664,7 +654,7 @@ COMMANDS = [
      "say": ["like this video", "like this song", "add this song to my liked songs",
              "ye video like karo"],
      "does": "Likes the YouTube video in front or the Spotify song playing.",
-     "notes": ["needs 'allowed, allowed'", "already liked: says so, presses nothing"]},
+     "notes": ["goes at once", "already liked: says so, presses nothing"]},
     {"bucket": "videos", "action": "continue_watching",
      "say": ["continue what I was watching", "resume my show",
              "continue what I was watching last night", "continue watching"],

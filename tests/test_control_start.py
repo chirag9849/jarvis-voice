@@ -10,7 +10,7 @@ from unittest import mock
 
 from jarvis import control_mode as cm, control_start as st, spend
 from jarvis.control_talk import Money
-from tests import test_control_attack2 as attack2, test_control_live as live
+from tests import test_control_live as live
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -39,7 +39,7 @@ class Card(unittest.TestCase):
 
     def test_it_says_what_he_must_know(self):
         text = self.card()
-        for part in ("Claude gets your words", "blanked", "$0.10", "\u20b950", "\u20b9500", "your own Claude key", "Terminate", "\"allowed\"", "what anyone says near this PC",
+        for part in ("Claude gets your words", "blanked", "\u20b960 a month at 20 commands a day, control mode included", "\u20b950", "\u20b9500", "your own keys", "Terminate", "\"allowed\"", "what anyone says near this PC",
                      "Set up your voice", "on this PC, free, in English", "say \"Hey Jarvis, open control mode\" again"):
             self.assertIn(part, text)
         self.assertNotIn(chr(0x2014), text)
@@ -129,7 +129,7 @@ class Opens(live.Base):
         self.box.message = lambda text, status="Jarvis", error=False, full=False: self.box.calls.append(("message", text, full))
         for p in (mock.patch.object(st, "write", side_effect=lambda c, path=None: self.wrote.append(c) or True),
                   mock.patch.object(st, "READ_S", 0.01),
-                  mock.patch("jarvis.control_brain.Wire.usable", return_value=True),
+                  mock.patch("jarvis.control_brain.claude", return_value=True),
                   mock.patch("jarvis.control_talk.Talk.make", return_value=None)):
             p.start()
             self.addCleanup(p.stop)
@@ -173,7 +173,7 @@ class Opens(live.Base):
         self.assertIsNotNone(self.app.control)
 
     def test_no_claude_key(self):
-        with mock.patch("jarvis.control_brain.Wire.usable", return_value=False):
+        with mock.patch("jarvis.control_brain.claude", return_value=False):
             self.ask()
             self.ask()
         self.assertIsNone(self.app.control)
@@ -224,21 +224,6 @@ class NoVoiceSaved(unittest.TestCase):
             self.assertTrue(talk.permit.waits)
             self.assertEqual(notes, [])
         self.assertTrue(self.ask(send, st.VOICE)[0].permit.waits)
-
-
-class ThroughTheApp(attack2.SendBase):
-    """The same through the listener and the app: what opening the mode finds on this PC decides."""
-
-    def test_a_grave_step_is_told_at_once_and_an_ordinary_one_waits(self):
-        with mock.patch("jarvis.control_voice.missing", return_value=True):
-            self.begin()
-        self.part.step = {"money": True}
-        self.tell("message asha hi", [("send", {})])
-        self.assertEqual((self.talk.permit.waits, self.part.sent), (False, []))
-        self.assertIn("Set up your voice", str(self.box.calls))
-        self.part.step = {}
-        self.tell("message asha hi", [("send", {})])
-        self.assertTrue(self.talk.permit.waits)
 
 
 if __name__ == "__main__":

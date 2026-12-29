@@ -10,7 +10,7 @@ Where `offer` is false (the default in the code) nothing here changes what those
 By voice too, outside control mode or in it after "Hey Jarvis": "set the control mode limit to 300" (rupees a month for
 Claude; "no limit" takes it away) and "turn control mode off for good".
 
-Every figure on the card is measured or read from the settings; COST_100 is the measured price of 100 orders.
+Every figure on the card is read from the settings; COST is the one price of a month.
 """
 from __future__ import annotations
 
@@ -26,7 +26,9 @@ log = logging.getLogger("jarvis")
 
 AGAIN_S = 600.0              # the card was shown: this long the same words mean yes
 READ_S = 75.0                # the card stays this long; "Hey Jarvis" or "terminate" ends it sooner
-COST_100 = 0.10              # US dollars for 100 orders (23 Dec 2026: 72 orders, Haiku with Sonnet when it is stuck)
+# The one price, the same as on the invite page (PRICE in suite-pack/invite/site.js) and in suite.json.
+# Measured on 320 test commands, 29 Dec 2026: Rs 0.05 to 0.06 of Claude each, Rs 0.08 to 0.11 with online hearing; 600 a month
+COST = "About \u20b960 a month at 20 commands a day, control mode included, paid with your own keys. Long pages cost more."
 START = {"limit_rs": 500.0, "calls": "wake"}    # for a config.toml from before these were in it, as in config.example.toml
 MOST_RS = 100000             # a limit over this is a mishearing
 KEY = ("Control mode needs your Claude key, and there is none on this PC. Open Nova, press Change keys and add it, then say "
@@ -89,7 +91,7 @@ def card(cfg: dict, cloud: bool, voice: bool) -> str:
         "while I work.",
         "Claude gets your words, the names of open windows and tabs, and a page's text or picture when an order needs it. "
         "Passwords, codes and card numbers are blanked first.",
-        f"100 orders cost about {both(COST_100)} on your own Claude key; long pages cost more. {tells}",
+        f"{COST} {tells}",
         f"ElevenLabs hears you: at most {both(c['session_usd'])} a session and {both(c['day_usd'])} a day, then I hear on this PC."
         if cloud else
         "I hear you on this PC, free, in English. With a key from ElevenLabs, an online service, I hear names, "
@@ -128,7 +130,7 @@ def _keep(app, changes: dict) -> bool:
 def first(app) -> str:
     """"Open control mode" where the card comes first. "": he said it twice, so it is on now. Else what the box says."""
     from . import control_brain, control_voice
-    if not control_brain.Wire.usable(getattr(app, "brain", None)):
+    if not control_brain.claude(getattr(app, "brain", None)):
         return KEY
     mode = app.cfg.get("control_mode") or {}
     shown, now = getattr(app, "control_card_at", None), time.monotonic()

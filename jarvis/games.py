@@ -5,7 +5,7 @@ FPS, for which I require my graphics card, so like Counter-Strike 2 or Fortnite 
 ... you have to make sure it doesn't use the backup model which takes my graphics card,
 so that my FPS don't drop in the game. Like, it has to be a hard rule."
 
-Jarvis's GPU users (the backup brain, local Whisper, the Whisper trainer) ask
+Jarvis's GPU users (control mode's local model, local Whisper, the Whisper trainer) ask
 `gpu_game()` / `is_gaming()` and stay off the card while it says a game runs. Missing a
 game drops his FPS, so this leans towards "game"; but browsers, video players and
 Wallpaper Engine (under steamapps\\common, always on the GPU) never count.

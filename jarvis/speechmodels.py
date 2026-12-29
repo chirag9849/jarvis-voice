@@ -1,13 +1,14 @@
-"""Loads the two big speech models (the live one and Parakeet) for jarvis.listener.
+"""The local speech models, none of them in memory while the cloud does the hearing (29 Dec 2026).
 
-On its own so a start can begin with it (app.main, 2026-12-25): they take longest (4 s) and
-don't hold Python up, but inside listener.py they waited up to 2 s for all its imports."""
+Parakeet (~700 MB) is the backup: loaded when the cloud hearing fails and Whisper has no words, let go again some
+minutes later. The streaming model (~740 MB) is loaded only while control mode is on, whose words come from it.
+"terminate" is heard by a small keyword spotter (jarvis.stopword.SpokenStop). Loading both took 1,440 MB."""
 from __future__ import annotations
 
 import logging
 import re
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import sherpa_onnx
@@ -16,6 +17,65 @@ from .config import ROOT, final_dirs
 
 log = logging.getLogger("jarvis")
 HOTWORDS_SHERPA = (2, 0, 4)       # older ones: beam search drops words, "<unk>" names pass
+BACKUP_KEEP_S = 300.0             # an outage goes on for a while: no load for every command in it
+STREAM_KEEP_S = 60.0              # after control mode ends
+
+
+class OnDemand:
+    """A model that is loaded at its first use and let go `keep_s` after its last one. It has the model's own methods,
+    so whoever uses it does not care. A use while it loads waits for it: the sound is the caller's, nothing is lost."""
+
+    def __init__(self, name: str, load, keep_s: float):
+        self._name, self._load, self.keep_s = name, load, keep_s
+        self._model, self._used, self._held = None, 0.0, False
+        self._lock = threading.Lock()
+
+    @property
+    def loaded(self) -> bool:
+        return self._model is not None
+
+    def get(self):
+        with self._lock:
+            self._used = time.monotonic()
+            if self._model is None:
+                self._model = self._load()
+                log.info("%s loaded in %.1f s", self._name, time.monotonic() - self._used)
+                self._used = time.monotonic()
+                self._later(self.keep_s)
+            return self._model
+
+    def __getattr__(self, name: str):
+        return getattr(self.get(), name)
+
+    def warm(self) -> None:
+        """Load it on its own thread, ahead of its use."""
+        if self._model is None and not self._lock.locked():
+            def run() -> None:
+                try:
+                    self.get()
+                except Exception:
+                    log.exception("%s didn't load", self._name)
+            threading.Thread(target=run, daemon=True, name="model-load").start()
+
+    def hold(self, on: bool) -> None:
+        """on: keep it (and load it now) until hold(False)."""
+        self._held, self._used = on, time.monotonic()
+        if on:
+            self.warm()
+
+    def _later(self, wait: float) -> None:
+        timer = threading.Timer(wait, self._let_go)
+        timer.daemon = True
+        timer.start()
+
+    def _let_go(self) -> None:
+        with self._lock:
+            left = self.keep_s if self._held else self._used + self.keep_s - time.monotonic()
+            if left > 0:
+                self._later(left)
+            else:
+                self._model = None
+                log.info("%s let go", self._name)
 
 
 def _path(p: str) -> str:
@@ -25,18 +85,6 @@ def _path(p: str) -> str:
 
 def _sherpa_version() -> tuple:
     return tuple(int(x) for x in re.findall(r"\d+", sherpa_onnx.__version__)[:3])
-
-
-def start_models(stt: dict) -> tuple:
-    """Both load beside everything else from here (5.8 s one after the other, 3.4 s together,
-    2026-12-25). (what loads them, streaming, final, when), for Listener(models=...)."""
-    part = SpeechModels()
-    part.stt = stt
-    t0 = time.monotonic()
-    pool = ThreadPoolExecutor(2, thread_name_prefix="stt-load")
-    online, final = pool.submit(part._load_online), pool.submit(part._load_final)
-    pool.shutdown(wait=False)
-    return part, online, final, t0
 
 
 class SpeechModels:

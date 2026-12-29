@@ -109,16 +109,16 @@ class DotsPillTest(unittest.TestCase):
                          (round(island.DOTS_W * 1.5), round(island.DOTS_H * 1.5)))
 
     def test_both_themes_and_the_dots_move(self):
-        for theme in ("glass", "sui"):
+        for theme in island.THEME_NAMES:
             a = np.asarray(island.dots_pill(1.0, theme, 0.0))
             b = np.asarray(island.dots_pill(1.0, theme, 0.3))
             self.assertGreater(a[..., 3].max(), 200, theme)
             self.assertFalse(np.array_equal(a, b), theme)
 
     def test_opacity(self):
-        self.assertEqual(np.asarray(island.dots_pill(1.0, "glass", 0, 0.0))[..., 3].max(), 0)
-        full = np.asarray(island.dots_pill(1.0, "glass", 0, 1.0))[..., 3].max()
-        half = np.asarray(island.dots_pill(1.0, "glass", 0, 0.5))[..., 3].max()
+        self.assertEqual(np.asarray(island.dots_pill(1.0, "sui", 0, 0.0))[..., 3].max(), 0)
+        full = np.asarray(island.dots_pill(1.0, "sui", 0, 1.0))[..., 3].max()
+        half = np.asarray(island.dots_pill(1.0, "sui", 0, 0.5))[..., 3].max()
         self.assertLess(half, full)
 
 
@@ -159,7 +159,7 @@ class OtherScreensTest(unittest.TestCase):
     def test_a_pill_on_every_other_screen(self):
         w = FakeWorld(SCREENS)
         d = overlay.OtherScreens(w)
-        self.assertEqual(d.open(2, "glass"), 2)
+        self.assertEqual(d.open(2, "sui"), 2)
         self.assertEqual(w.caps, [(101, True), (102, True)])
         d.tick(0.0, 1.0)
         (h1, s1, x1, y1), (h3, s3, x3, y3) = w.drawn
@@ -181,7 +181,7 @@ class OtherScreensTest(unittest.TestCase):
     def test_redraws_only_on_a_new_frame_and_shows_once(self):
         w = FakeWorld(SCREENS)
         d = overlay.OtherScreens(w)
-        d.open(1, "glass")
+        d.open(1, "sui")
         d.tick(0.00, 1.0)
         d.tick(0.01, 1.0)                                         # same frame
         self.assertEqual(len(w.drawn), 2)
@@ -193,11 +193,11 @@ class OtherScreensTest(unittest.TestCase):
     def test_close_hides_and_windows_are_reused(self):
         w = FakeWorld(SCREENS)
         d = overlay.OtherScreens(w)
-        d.open(1, "glass")
+        d.open(1, "sui")
         d.tick(0.0, 1.0)
         d.close()
         self.assertEqual(sorted(w.hidden), [101, 102])
-        d.open(3, "glass")
+        d.open(3, "sui")
         self.assertEqual(w.made, 2)                               # no new windows
         d.close()                                                 # never shown: no hide
         self.assertEqual(len(w.hidden), 2)
@@ -205,7 +205,7 @@ class OtherScreensTest(unittest.TestCase):
     def test_one_screen_means_no_pills(self):
         w = FakeWorld({1: SCREENS[1]})
         d = overlay.OtherScreens(w)
-        self.assertEqual(d.open(1, "glass"), 0)
+        self.assertEqual(d.open(1, "sui"), 0)
         d.tick(0.0, 1.0)
         self.assertEqual((w.made, w.drawn, w.shown), (0, [], []))
 

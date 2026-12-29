@@ -6,7 +6,7 @@ Here the words are read by fixed patterns (no model), and the action `playlist_s
 the song into that list's own "Search in playlist" box (`spotify.play_from_list`). This
 module only reads words and compares names; it never touches Spotify.
 
-Two ways in: `decide` before Claude (`app._habit_lane`; the request must start with the
+Two ways in: `decide` before Claude (`app._quick_lane`; the request must start with the
 verb), and `request` after Claude (`brain._sanity`), which turns Claude's search of all of
 Spotify into the list's own search."""
 from __future__ import annotations
